@@ -331,8 +331,8 @@ message Config {
     DIRECT_COMMIT_CLOSE_BRACKET = 128;
     DIRECT_COMMIT_MIDDLE_DOT = 256;
   }
-  // Mozkey enables direct commit by default in ConfigHandler and initially
-  // selects `、。？！「」`.
+  // Mozkey disables direct commit by default in ConfigHandler but initially
+  // selects `、。？！「」` for when the feature is enabled.
   optional bool use_direct_commit = 1001 [default = false];
 
   // can't use DirectCommitKey as a type since

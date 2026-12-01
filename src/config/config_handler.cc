@@ -356,7 +356,7 @@ void ApplyMozkeyProductDefaults(Config* config) {
     config->set_show_candidate_window_on_initial_conversion(true);
   }
   if (!config->has_use_direct_commit()) {
-    config->set_use_direct_commit(true);
+    config->set_use_direct_commit(false);
   }
   if (!config->has_direct_commit_key()) {
     config->set_direct_commit_key(kMozkeyDefaultDirectCommitKey);
