@@ -2126,6 +2126,51 @@ bool EngineConverter::GetSelectedProperNounSpans(
   return !spans->empty();
 }
 
+bool EngineConverter::GetSelectedUserDictionarySpans(
+    std::vector<converter::UserDictionarySpan>* spans) const {
+  if (spans == nullptr) {
+    return false;
+  }
+  spans->clear();
+  if (!CheckState(CONVERSION) || segments_.conversion_segments_size() == 0) {
+    return false;
+  }
+
+  size_t key_offset = 0;
+  size_t value_offset = 0;
+  for (size_t i = 0; i < segments_.conversion_segments_size();
+       i += GetSegmentSpan(i)) {
+    const converter::Candidate& candidate = GetSelectedCandidate(i);
+    if (candidate.key.empty() || candidate.value.empty()) {
+      spans->clear();
+      return false;
+    }
+    if (candidate.attributes & converter::Attribute::USER_DICTIONARY) {
+      for (const converter::UserDictionarySpan& span :
+           candidate.user_dictionary_spans) {
+        // Rewriters can invalidate offsets. Verify both strings at the
+        // original offsets; never relocate a stale span by substring search.
+        if (span.key.empty() || span.value.empty() ||
+            span.key_offset > candidate.key.size() ||
+            span.value_offset > candidate.value.size() ||
+            candidate.key.compare(span.key_offset, span.key.size(),
+                                  span.key) != 0 ||
+            candidate.value.compare(span.value_offset, span.value.size(),
+                                    span.value) != 0) {
+          continue;
+        }
+        converter::UserDictionarySpan selected = span;
+        selected.key_offset += key_offset;
+        selected.value_offset += value_offset;
+        spans->push_back(std::move(selected));
+      }
+    }
+    key_offset += candidate.key.size();
+    value_offset += candidate.value.size();
+  }
+  return !spans->empty();
+}
+
 void EngineConverter::FillOutput(const composer::Composer& composer,
                                  commands::Output* output) const {
   if (!output) {

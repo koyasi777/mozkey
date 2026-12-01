@@ -412,6 +412,17 @@ class EngineConverterInterface {
     return false;
   }
 
+  // Returns positive user-dictionary path evidence for selected conversion
+  // candidates. Offsets refer to the complete selected key and value.
+  // False means no verified spans; it does not prove absence of user entries.
+  virtual bool GetSelectedUserDictionarySpans(
+      std::vector<converter::UserDictionarySpan>* spans) const {
+    if (spans != nullptr) {
+      spans->clear();
+    }
+    return false;
+  }
+
   // Commit prefix of the preedit string represented by Composer.
   // The caller should delete characters from composer based on returned
   // |committed_size|.

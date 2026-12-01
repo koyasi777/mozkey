@@ -393,6 +393,73 @@ bool HasProtectedSurfaceBoundaries(absl::string_view value, size_t pos,
   return true;
 }
 
+// A Japanese user-dictionary surface can already be attached to Japanese
+// text in the baseline.  Do not mistake the same attachment for a new one.
+// This is a deliberately narrow exception: unique spelling, unchanged
+// immediate neighbors, and an unchanged complete prefix or suffix anchor.
+// It is not a morphological boundary detector or a general alignment.
+bool HasUnchangedJapaneseUserPreferredAnchor(
+    absl::string_view before, absl::string_view after,
+    const ProtectedConversionSpan& span) {
+  if (span.tier != ProtectedConversionSpan::Tier::kUserPreferred ||
+      span.required_occurrences != 1 || span.value.empty()) {
+    return false;
+  }
+  const absl::string_view surface = span.value;
+  for (size_t i = 0; i < surface.size();) {
+    char32_t c = 0;
+    if (!DecodeUtf8Char(surface, &i, &c) || !IsJapaneseLetterLike(c)) {
+      return false;
+    }
+  }
+  const size_t old_pos = before.find(surface);
+  const size_t new_pos = after.find(surface);
+  if (old_pos == absl::string_view::npos ||
+      new_pos == absl::string_view::npos ||
+      before.find(surface, old_pos + 1) != absl::string_view::npos ||
+      after.find(surface, new_pos + 1) != absl::string_view::npos ||
+      HasProtectedSurfaceBoundaries(before, old_pos, surface)) {
+    return false;
+  }
+  const size_t old_end = old_pos + surface.size();
+  const size_t new_end = new_pos + surface.size();
+  if (before.substr(0, old_end) != after.substr(0, new_end) &&
+      before.substr(old_pos) != after.substr(new_pos)) {
+    return false;
+  }
+  if ((old_pos == 0) != (new_pos == 0) ||
+      (old_end == before.size()) != (new_end == after.size())) {
+    return false;
+  }
+  if (old_pos != 0) {
+    char32_t old_left = 0;
+    char32_t new_left = 0;
+    size_t old_begin = 0;
+    size_t new_begin = 0;
+    size_t old_len = 0;
+    size_t new_len = 0;
+    if (!DecodePreviousUtf8Char(before, old_pos, &old_left, &old_begin,
+                                &old_len) ||
+        !DecodePreviousUtf8Char(after, new_pos, &new_left, &new_begin,
+                                &new_len) ||
+        old_left != new_left) {
+      return false;
+    }
+  }
+  if (old_end != before.size()) {
+    char32_t old_right = 0;
+    char32_t new_right = 0;
+    size_t old_len = 0;
+    size_t new_len = 0;
+    if (!DecodeUtf8CharAt(before, old_end, &old_right, &old_len) ||
+        !DecodeUtf8CharAt(after, new_end, &new_right, &new_len) ||
+        old_right != new_right) {
+      return false;
+    }
+  }
+  return true;
+}
+
 std::string FindUniqueRightBoundaryAfterSurface(absl::string_view value,
                                                 absl::string_view surface) {
   if (surface.empty()) {
@@ -628,6 +695,39 @@ bool DecodeNameRepairScalars(absl::string_view text, NameRepairScalars* out) {
   return true;
 }
 
+// Unit-cost Unicode scalar edit distance. Both directions are needed to
+// identify all possible locations along optimal edit paths.
+int BuildSurfaceEditDistances(const NameRepairScalars& source,
+                              const NameRepairScalars& target,
+                              std::vector<std::vector<int>>& forward,
+                              std::vector<std::vector<int>>& backward) {
+  const size_t n = source.chars.size();
+  const size_t m = target.chars.size();
+  forward.assign(n + 1, std::vector<int>(m + 1, 0));
+  backward.assign(n + 1, std::vector<int>(m + 1, 0));
+  for (size_t i = 0; i <= n; ++i) forward[i][0] = static_cast<int>(i);
+  for (size_t j = 0; j <= m; ++j) forward[0][j] = static_cast<int>(j);
+  for (size_t i = 1; i <= n; ++i) {
+    for (size_t j = 1; j <= m; ++j) {
+      forward[i][j] = std::min(
+          {forward[i - 1][j] + 1, forward[i][j - 1] + 1,
+           forward[i - 1][j - 1] +
+               (source.chars[i - 1] == target.chars[j - 1] ? 0 : 1)});
+    }
+  }
+  for (size_t i = 0; i <= n; ++i) backward[i][m] = static_cast<int>(n - i);
+  for (size_t j = 0; j <= m; ++j) backward[n][j] = static_cast<int>(m - j);
+  for (size_t i = n; i-- > 0;) {
+    for (size_t j = m; j-- > 0;) {
+      backward[i][j] = std::min(
+          {backward[i + 1][j] + 1, backward[i][j + 1] + 1,
+           backward[i + 1][j + 1] +
+               (source.chars[i] == target.chars[j] ? 0 : 1)});
+    }
+  }
+  return forward[n][m];
+}
+
 bool UniqueNameRepairBoundary(
     const std::vector<std::vector<int>>& forward,
     const std::vector<std::vector<int>>& backward, size_t source_index,
@@ -644,6 +744,105 @@ bool UniqueNameRepairBoundary(
     found = true;
   }
   return found;
+}
+
+bool IsPositionedUserDictionarySpan(const ProtectedConversionSpan& span) {
+  return span.tier == ProtectedConversionSpan::Tier::kUserPreferred &&
+         span.source_value_offset != std::string::npos;
+}
+
+// A positioned span may preserve an existing Japanese attachment, but must
+// not acquire a new attachment. Here the positions are independently proven
+// by the edit alignment, so no unique-spelling heuristic is necessary.
+bool PreservesPositionedUserBoundary(
+    absl::string_view before, absl::string_view after,
+    const ProtectedConversionSpan& span, const NameRepairScalars& source,
+    const NameRepairScalars& target, size_t begin, size_t end,
+    size_t target_begin, size_t target_end) {
+  if (HasProtectedSurfaceBoundaries(after, target.byte_offsets[target_begin],
+                                    span.value)) {
+    return true;
+  }
+  if (HasProtectedSurfaceBoundaries(before, source.byte_offsets[begin],
+                                    span.value)) {
+    return false;
+  }
+  for (size_t i = begin; i < end; ++i) {
+    if (!IsJapaneseLetterLike(source.chars[i])) return false;
+  }
+  if ((begin == 0) != (target_begin == 0) ||
+      (end == source.chars.size()) != (target_end == target.chars.size())) {
+    return false;
+  }
+  return (begin == 0 || source.chars[begin - 1] ==
+                            target.chars[target_begin - 1]) &&
+         (end == source.chars.size() ||
+          source.chars[end] == target.chars[target_end]);
+}
+
+// Validate every positioned occurrence on the final adopted value. A unique
+// start and end on all optimal edit paths plus an identical interior prove
+// that the minimal-cost alignment preserves this occurrence, not merely some
+// identical substring. This is a conservative string-level proof, not a
+// morphological or semantic alignment. The existing scalar decoder caps both
+// strings at 128 code points, bounding the two matrices.
+const char* CheckPositionedUserDictionarySpans(
+    const ZenzAdoptionInput& input, absl::string_view adopted_value) {
+  if (std::none_of(input.protected_spans.begin(), input.protected_spans.end(),
+                   IsPositionedUserDictionarySpan)) {
+    return nullptr;
+  }
+  NameRepairScalars source, target;
+  if (!DecodeNameRepairScalars(input.mozc_value, &source) ||
+      !DecodeNameRepairScalars(adopted_value, &target)) {
+    return "protected_user_dictionary_alignment_unavailable";
+  }
+  std::vector<std::vector<int>> forward, backward;
+  const int distance = BuildSurfaceEditDistances(source, target, forward,
+                                                 backward);
+  for (const ProtectedConversionSpan& span : input.protected_spans) {
+    if (!IsPositionedUserDictionarySpan(span)) continue;
+    if (span.value.empty() || span.required_occurrences != 1 ||
+        span.source_value_offset > input.mozc_value.size() ||
+        input.mozc_value.substr(span.source_value_offset, span.value.size()) !=
+            span.value) {
+      return "protected_user_dictionary_stale_offset";
+    }
+    const auto begin_it = std::find(source.byte_offsets.begin(),
+                                    source.byte_offsets.end(),
+                                    span.source_value_offset);
+    const auto end_it = std::find(source.byte_offsets.begin(),
+                                  source.byte_offsets.end(),
+                                  span.source_value_offset + span.value.size());
+    if (begin_it == source.byte_offsets.end() ||
+        end_it == source.byte_offsets.end()) {
+      return "protected_user_dictionary_stale_offset";
+    }
+    if (adopted_value.find(span.value) == absl::string_view::npos) {
+      return "protected_user_dictionary_surface_not_preserved";
+    }
+    const size_t begin = begin_it - source.byte_offsets.begin();
+    const size_t end = end_it - source.byte_offsets.begin();
+    size_t target_begin = 0;
+    size_t target_end = 0;
+    if (!UniqueNameRepairBoundary(forward, backward, begin, distance,
+                                  &target_begin) ||
+        !UniqueNameRepairBoundary(forward, backward, end, distance,
+                                  &target_end) ||
+        target_end < target_begin || target_end - target_begin != end - begin ||
+        adopted_value.substr(target.byte_offsets[target_begin],
+                             target.byte_offsets[target_end] -
+                                 target.byte_offsets[target_begin]) !=
+            span.value) {
+      return "protected_user_dictionary_surface_position_changed";
+    }
+    if (!PreservesPositionedUserBoundary(input.mozc_value, adopted_value, span,
+                                         source, target, begin, end,
+                                         target_begin, target_end)) {
+      return "protected_user_dictionary_surface_boundary_changed";
+    }
+  }
+  return nullptr;
 }
 
 bool TryRepairSelectedSystemName(
@@ -679,33 +878,9 @@ bool TryRepairSelectedSystemName(
   const size_t name_length = name_end - name_begin;
   if (name_length < 2 || name_length > 16) return false;
 
-  const size_t n = source.chars.size();
-  const size_t m = target.chars.size();
-  std::vector<std::vector<int>> forward(n + 1,
-                                        std::vector<int>(m + 1, 0));
-  std::vector<std::vector<int>> backward(n + 1,
-                                         std::vector<int>(m + 1, 0));
-  for (size_t i = 0; i <= n; ++i) forward[i][0] = static_cast<int>(i);
-  for (size_t j = 0; j <= m; ++j) forward[0][j] = static_cast<int>(j);
-  for (size_t i = 1; i <= n; ++i) {
-    for (size_t j = 1; j <= m; ++j) {
-      forward[i][j] = std::min(
-          {forward[i - 1][j] + 1, forward[i][j - 1] + 1,
-           forward[i - 1][j - 1] +
-               (source.chars[i - 1] == target.chars[j - 1] ? 0 : 1)});
-    }
-  }
-  for (size_t i = 0; i <= n; ++i) backward[i][m] = static_cast<int>(n - i);
-  for (size_t j = 0; j <= m; ++j) backward[n][j] = static_cast<int>(m - j);
-  for (size_t i = n; i-- > 0;) {
-    for (size_t j = m; j-- > 0;) {
-      backward[i][j] = std::min(
-          {backward[i + 1][j] + 1, backward[i][j + 1] + 1,
-           backward[i + 1][j + 1] +
-               (source.chars[i] == target.chars[j] ? 0 : 1)});
-    }
-  }
-  const int distance = forward[n][m];
+  std::vector<std::vector<int>> forward, backward;
+  const int distance = BuildSurfaceEditDistances(source, target, forward,
+                                                 backward);
   // Conservative initial scope: refuse large, potentially reordered rewrites.
   if (distance > 8) return false;
   size_t target_begin = 0, target_end = 0;
@@ -1149,6 +1324,7 @@ ZenzAdoptionResult ZenzAdoptionPolicy::Decide(
   // The output position may change when Zenz corrects nearby text, but names
   // must remain in the same relative order.
   std::vector<std::pair<size_t, size_t>> system_name_positions;
+  std::vector<const ProtectedConversionSpan*> unchanged_user_anchors;
 
   for (const ProtectedConversionSpan& span : input.protected_spans) {
     if (span.value.empty()) {
@@ -1259,6 +1435,20 @@ ZenzAdoptionResult ZenzAdoptionPolicy::Decide(
       continue;
     }
 
+    // Positioned entries are checked together against the final output after
+    // all legacy repairs. They never use substring-count or repair heuristics.
+    if (IsPositionedUserDictionarySpan(span)) {
+      continue;
+    }
+
+    if (CountBoundaryPreservedOccurrences(adopted_value, span.value) <
+            required_occurrences &&
+        HasUnchangedJapaneseUserPreferredAnchor(input.mozc_value,
+                                                adopted_value, span)) {
+      unchanged_user_anchors.push_back(&span);
+      continue;
+    }
+
     while (CountBoundaryPreservedOccurrences(adopted_value, span.value) <
            required_occurrences) {
       if (TryRepairAttachedProtectedSpan(input.mozc_value, span,
@@ -1361,6 +1551,28 @@ ZenzAdoptionResult ZenzAdoptionPolicy::Decide(
                           : "orthographic_transition_stale_baseline_segments";
       return result;
     }
+  }
+
+  // Later protected-span or orthography repairs must not invalidate an
+  // unchanged-attachment exception that was granted earlier.
+  for (const ProtectedConversionSpan* span : unchanged_user_anchors) {
+    if (!HasUnchangedJapaneseUserPreferredAnchor(input.mozc_value,
+                                                 adopted_value, *span)) {
+      ZenzAdoptionResult result;
+      result.action = ZenzAdoptionResult::Action::kReject;
+      result.value = std::string(input.mozc_value);
+      result.reason = "protected_user_dictionary_surface_anchor_lost";
+      return result;
+    }
+  }
+
+  if (const char* reason =
+          CheckPositionedUserDictionarySpans(input, adopted_value)) {
+    ZenzAdoptionResult result;
+    result.action = ZenzAdoptionResult::Action::kReject;
+    result.value = std::string(input.mozc_value);
+    result.reason = reason;
+    return result;
   }
 
   // Reject a clear deletion from the full Mozc surface even when Japanese-

@@ -212,6 +212,7 @@ class UserDictionaryTest : public testing::TestWithTempUserProfile {
     std::string value;
     uint16_t lid;
     uint16_t rid;
+    bool is_explicit_registration = false;
 
     bool operator==(const Entry& rhs) const {
       return std::tie(key, value, lid, rid) ==
@@ -235,7 +236,9 @@ class UserDictionaryTest : public testing::TestWithTempUserProfile {
         entries_.push_back(Entry({.key = std::move(token.key),
                                   .value = std::move(token.value),
                                   .lid = static_cast<uint16_t>(token.lid),
-                                  .rid = static_cast<uint16_t>(token.rid)}));
+                                  .rid = static_cast<uint16_t>(token.rid),
+                                  .is_explicit_registration =
+                                      token.is_explicit_user_registration}));
       }
       return TRAVERSE_CONTINUE;
     }
@@ -307,6 +310,48 @@ class UserDictionaryTest : public testing::TestWithTempUserProfile {
  private:
   const testing::MockDataManager mock_data_manager_;
 };
+
+TEST_F(UserDictionaryTest, ZenzYoiAdjectivePrefixLookupCharacterization) {
+  std::unique_ptr<UserDictionary> dic(CreateDictionary());
+  dic->WaitForReloader();
+  UserDictionaryStorage storage("");
+  ASSERT_TRUE(storage.CreateDictionary("Zenz yoi reproduction").ok());
+  ASSERT_TRUE(dic->Load(storage.GetProto()));
+  EXPECT_TRUE(LookupPrefix("ように", *dic).empty());
+
+  auto* entry = storage.GetProto().mutable_dictionaries(0)->add_entries();
+  entry->set_key("よい");
+  entry->set_value("よい");
+  entry->set_pos(user_dictionary::UserDictionary::ADJECTIVE);
+  ASSERT_TRUE(dic->Load(storage.GetProto()));
+
+  // Prefix lookup exposes inflected dictionary tokens, not a selected path.
+  EXPECT_TRUE(LookupPrefix("かぜひかないように", *dic).empty());
+  const auto formal_noun_context = LookupPrefix("ように", *dic);
+  const auto adjective_context = LookupPrefix("ようございます", *dic);
+  const auto is_yoi_inflection = [](const Entry& e) {
+    return e.key == "よう" && e.value == "よう";
+  };
+  const auto a = std::find_if(formal_noun_context.begin(),
+                              formal_noun_context.end(), is_yoi_inflection);
+  const auto b = std::find_if(adjective_context.begin(),
+                              adjective_context.end(), is_yoi_inflection);
+  ASSERT_NE(a, formal_noun_context.end());
+  ASSERT_NE(b, adjective_context.end());
+  EXPECT_EQ(a->lid, b->lid);
+  EXPECT_EQ(a->rid, b->rid);
+  EXPECT_FALSE(a->is_explicit_registration);
+  EXPECT_FALSE(b->is_explicit_registration);
+  const auto base = LookupExact("よい", *dic);
+  ASSERT_FALSE(base.empty());
+  EXPECT_TRUE(base.front().is_explicit_registration);
+  EXPECT_NE(a->lid, base.front().lid);
+  EXPECT_NE(a->rid, base.front().rid);
+
+  storage.GetProto().mutable_dictionaries(0)->clear_entries();
+  ASSERT_TRUE(dic->Load(storage.GetProto()));
+  EXPECT_TRUE(LookupPrefix("ように", *dic).empty());
+}
 
 TEST_F(UserDictionaryTest, EmoticonPosPreservesSemanticProvenance) {
   std::unique_ptr<UserDictionary> dic(CreateDictionary());

@@ -565,6 +565,140 @@ TEST(ZenzAdoptionPolicyTest, RepairsIdentityCriticalKanaSurface) {
   EXPECT_EQ(result.value, "Mozkeyを使用しています");
 }
 
+TEST(ZenzAdoptionPolicyTest, YoiInflectionUnchangedAttachmentAllowsCorrection) {
+  ZenzAdoptionPolicy policy;
+  ZenzAdoptionInput input;
+  input.key = "かぜひかないように";
+  input.mozc_value = "風惹かないように";
+  input.zenz_value = "風邪ひかないように";
+
+  // Control: the fixed Zenz response is acceptable without the span.
+  const ZenzAdoptionResult control = policy.Decide(input);
+  EXPECT_EQ(control.action, ZenzAdoptionResult::Action::kAcceptAsIs);
+  EXPECT_EQ(control.value, input.zenz_value);
+
+  // Both strings contain the same unique "いように" neighborhood.
+  // The protected surface is not altered by the correction.
+  input.protected_spans = {
+      BuildSpan("よう", "よう", ProtectedConversionSpan::Tier::kUserPreferred,
+                false),
+  };
+  const ZenzAdoptionResult preserved = policy.Decide(input);
+  EXPECT_EQ(preserved.action, ZenzAdoptionResult::Action::kAcceptAsIs);
+  EXPECT_EQ(preserved.value, input.zenz_value);
+  EXPECT_EQ(preserved.reason, "accepted");
+
+  input.protected_spans.clear();
+  const ZenzAdoptionResult restored = policy.Decide(input);
+  EXPECT_EQ(restored.action, ZenzAdoptionResult::Action::kAcceptAsIs);
+  EXPECT_EQ(restored.value, input.zenz_value);
+}
+
+TEST(ZenzAdoptionPolicyTest, JapaneseUserPreferredAttachmentAnchorLimits) {
+  ZenzAdoptionPolicy policy;
+  using Tier = ProtectedConversionSpan::Tier;
+  using Action = ZenzAdoptionResult::Action;
+  struct Case {
+    const char* before;
+    const char* after;
+    const char* surface;
+    Tier tier;
+    size_t occurrences;
+    bool accept;
+  };
+  const Case cases[] = {
+      // The unchanged prefix anchors the protected spelling.
+      {"ないように点滴です", "ないように天敵です", "よう",
+       Tier::kUserPreferred, 1, true},
+      // New left/right attachment, not merely a correction elsewhere.
+      {"風惹かないように", "風邪ひかなくように", "よう",
+       Tier::kUserPreferred, 1, false},
+      {"風惹かないように", "風邪ひかないような", "よう",
+       Tier::kUserPreferred, 1, false},
+      // Both outer anchors changed, so matching neighbors alone is not enough.
+      {"旧いように旧", "新いように新", "よう",
+       Tier::kUserPreferred, 1, false},
+      // Repeated occurrences remain subject to the original policy.
+      {"風惹かないようにないように", "風邪ひかないようにないように",
+       "よう", Tier::kUserPreferred, 2, false},
+      // ASCII and identity-critical spans cannot use the new exception.
+      {"旧いabcに", "新いabcに", "abc", Tier::kUserPreferred, 1, false},
+      {"旧いように", "新いように", "よう",
+       Tier::kIdentityCritical, 1, false},
+  };
+  for (const Case& test_case : cases) {
+    SCOPED_TRACE(test_case.after);
+    ZenzAdoptionInput input;
+    input.key = "てすと";
+    input.mozc_value = test_case.before;
+    input.zenz_value = test_case.after;
+    auto span = BuildSpan(test_case.surface, test_case.surface,
+                          test_case.tier, false);
+    span.required_occurrences = test_case.occurrences;
+    input.protected_spans = {span};
+    const ZenzAdoptionResult result = policy.Decide(input);
+    EXPECT_EQ(result.action, test_case.accept ? Action::kAcceptAsIs
+                                              : Action::kReject);
+    EXPECT_EQ(result.value, test_case.accept ? test_case.after
+                                             : test_case.before);
+  }
+}
+
+TEST(ZenzAdoptionPolicyTest, PositionedUserDictionaryOccurrenceAlignment) {
+  using Tier = ProtectedConversionSpan::Tier;
+  using Action = ZenzAdoptionResult::Action;
+  struct Case {
+    const char* name;
+    const char* before;
+    const char* after;
+    const char* surface;
+    std::vector<size_t> offsets;
+    bool accept;
+  };
+  const size_t word_bytes = std::string("辞書語と").size();
+  const Case cases[] = {
+      {"unprotected_second_changes", "辞書語と辞書語", "辞書語と辞書後",
+       "辞書語", {0}, true},
+      {"protected_first_changes", "辞書語と辞書語", "辞書後と辞書語",
+       "辞書語", {0}, false},
+      {"protected_second_changes", "辞書語と辞書語", "辞書語と辞書後",
+       "辞書語", {word_bytes}, false},
+      {"unprotected_first_changes", "辞書語と辞書語", "辞書後と辞書語",
+       "辞書語", {word_bytes}, true},
+      {"both_preserved", "辞書語と辞書語の点滴です",
+       "辞書語と辞書語の天敵です", "辞書語", {0, word_bytes}, true},
+      {"both_not_preserved", "辞書語と辞書語", "辞書語と辞書後",
+       "辞書語", {0, word_bytes}, false},
+      {"same_count_different_position", "辞書語と辞書後", "辞書後と辞書語",
+       "辞書語", {0}, false},
+      {"shifted_by_length_change", "風惹かないように", "風邪ひかないように",
+       "よう", {std::string("風惹かない").size()}, true},
+      {"both_sides_changed", "旧いように旧", "新いように新", "よう",
+       {std::string("旧い").size()}, true},
+      {"new_attachment", "旧いように旧", "新くように新", "よう",
+       {std::string("旧い").size()}, false},
+      {"stale_offset", "辞書語と辞書語", "辞書語と辞書後", "辞書語",
+       {1}, false},
+      {"ambiguous_repeated_occurrence", "辞書語と辞書語", "辞書語",
+       "辞書語", {0}, false},
+  };
+  for (const Case& c : cases) {
+    SCOPED_TRACE(c.name);
+    ZenzAdoptionInput input;
+    input.key = "てすと";
+    input.mozc_value = c.before;
+    input.zenz_value = c.after;
+    for (size_t offset : c.offsets) {
+      auto span = BuildSpan(c.surface, c.surface, Tier::kUserPreferred, false);
+      span.source_value_offset = offset;
+      input.protected_spans.push_back(std::move(span));
+    }
+    const auto decision = ZenzAdoptionPolicy().Decide(input);
+    EXPECT_EQ(decision.action, c.accept ? Action::kAcceptAsIs : Action::kReject);
+    EXPECT_EQ(decision.value, c.accept ? c.after : c.before);
+  }
+}
+
 TEST(ZenzAdoptionPolicyTest, AcceptsJapaneseUserDictionarySurfaceWithParticle) {
   ZenzAdoptionPolicy policy;
   ZenzAdoptionInput input;

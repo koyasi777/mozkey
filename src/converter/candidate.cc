@@ -78,6 +78,7 @@ void Candidate::Clear() {
   command = DEFAULT_COMMAND;
   inner_segment_boundary.clear();
   proper_noun_spans.clear();
+  user_dictionary_spans.clear();
 #ifdef MOZC_CANDIDATE_DEBUG
   log.clear();
 #endif  // MOZC_CANDIDATE_DEBUG

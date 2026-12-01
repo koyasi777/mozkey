@@ -71,6 +71,8 @@ struct Token {
   uint16_t lid = 0;
   uint16_t rid = 0;
   AttributesBitfield attributes = NONE;
+  // Lookup-time evidence only; not encoded in the system dictionary.
+  bool is_explicit_user_registration = false;
 };
 
 }  // namespace dictionary

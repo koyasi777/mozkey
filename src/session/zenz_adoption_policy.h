@@ -86,11 +86,12 @@ struct ProtectedConversionSpan {
   // numerals with the same spelling were generated from kana readings.
   bool numeric_preedit_only = false;
 
-  // Verified UTF-8 byte offset of the selected system proper name in the
-  // original Mozc value. Unset for preexisting user dictionary spans.
+  // Verified UTF-8 byte offset of a lexical occurrence in the original Mozc
+  // value (selected system proper name or positioned user dictionary entry).
+  // Unset for legacy occurrence-based protection.
   size_t source_value_offset = std::string::npos;
 
-  // Selected full-name reading offset, verified against the same conversion.
+  // Reading offset of the same lexical occurrence in the original key.
   size_t source_key_offset = std::string::npos;
   bool verified_personal_full_name = false;
 

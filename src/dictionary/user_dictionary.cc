@@ -212,6 +212,8 @@ class UserDictionary::TokensIndex {
           for (auto& token :
                user_pos_.GetTokens(reading, entry.value(), entry.pos())) {
             strings::Assign(token.comment, comment);
+            token.is_explicit_user_registration =
+                token.key == reading && token.value == entry.value();
             user_pos_tokens_.push_back(std::move(token));
           }
         }
@@ -692,6 +694,8 @@ void UserDictionary::PopulateTokenFromUserPosToken(
   token->value = user_pos_token.value;
   token->lid = token->rid = user_pos_token.id;
   token->attributes = Token::USER_DICTIONARY;
+  token->is_explicit_user_registration =
+      user_pos_token.is_explicit_user_registration;
   if (user_pos_token.pos_type() ==
       user_dictionary::UserDictionary::EMOTICON) {
     token->attributes |= Token::EMOTICON;

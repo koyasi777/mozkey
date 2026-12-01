@@ -275,6 +275,37 @@ TEST(ZenzFeedbackCandidateRewriterTest,
 }
 
 TEST(ZenzFeedbackCandidateRewriterTest,
+     SyntheticCandidateDoesNotInheritUserDictionaryNodePath) {
+  ScopedUserProfileForZenzFeedbackCandidateRewriterTest profile;
+  ASSERT_TRUE(profile.ok());
+
+  session::ZenzFeedbackStore store;
+  store.RecordAccepted("かれはてんてきです", "japanese_only", "彼は天敵です");
+
+  Segments segments;
+  AddSegment("かれはてんてきです", "彼は点滴です", &segments);
+  converter::Candidate* base =
+      segments.mutable_conversion_segment(0)->mutable_candidate(0);
+  base->attributes |= converter::Attribute::USER_DICTIONARY;
+  // The unchanged prefix still matches both offsets in the synthetic value.
+  // Surface matching alone cannot establish a dictionary node path.
+  base->user_dictionary_spans.push_back({0, 0, "かれ", "彼", 10, 11});
+
+  const ConversionRequest request = CreateZenzFeedbackConversionRequest();
+  ZenzFeedbackCandidateRewriter rewriter;
+  ASSERT_TRUE(rewriter.Rewrite(request, &segments));
+
+  const Segment& segment = segments.conversion_segment(0);
+  ASSERT_EQ(segment.candidates_size(), 2);
+  EXPECT_EQ(segment.candidate(0).value, "彼は点滴です");
+  ASSERT_EQ(segment.candidate(0).user_dictionary_spans.size(), 1u);
+  EXPECT_EQ(segment.candidate(0).user_dictionary_spans[0].value, "彼");
+  EXPECT_EQ(segment.candidate(1).value, "彼は天敵です");
+  EXPECT_TRUE(segment.candidate(1).user_dictionary_spans.empty())
+      << "synthetic candidate must not inherit lattice provenance";
+}
+
+TEST(ZenzFeedbackCandidateRewriterTest,
      PromotesStrongFeedbackWhenAdjustedCostBecomesBest) {
   ScopedUserProfileForZenzFeedbackCandidateRewriterTest profile;
   ASSERT_TRUE(profile.ok());
@@ -349,6 +380,10 @@ TEST(ZenzFeedbackCandidateRewriterTest,
   existing->content_value = "彼は天敵です";
   existing->cost = 1600;
   existing->wcost = 1600;
+  existing->attributes |= converter::Attribute::USER_DICTIONARY;
+  existing->user_dictionary_spans.push_back(
+      {std::string("かれは").size(), std::string("彼は").size(),
+       "てんてき", "天敵", 10, 11});
 
   const ConversionRequest request = CreateZenzFeedbackConversionRequest();
 
@@ -361,6 +396,14 @@ TEST(ZenzFeedbackCandidateRewriterTest,
               converter::Attribute::BEST_CANDIDATE);
   EXPECT_EQ(segment->candidate(1).value, "彼は天敵です");
   EXPECT_EQ(segment->candidate(1).cost, 1100);
+  ASSERT_EQ(segment->candidate(1).user_dictionary_spans.size(), 1u);
+  const auto& span = segment->candidate(1).user_dictionary_spans[0];
+  EXPECT_EQ(span.key_offset, std::string("かれは").size());
+  EXPECT_EQ(span.value_offset, std::string("彼は").size());
+  EXPECT_EQ(span.key, "てんてき");
+  EXPECT_EQ(span.value, "天敵");
+  EXPECT_EQ(span.lid, 10);
+  EXPECT_EQ(span.rid, 11);
   EXPECT_TRUE(segment->candidate(1).attributes & converter::Attribute::RERANKED);
   EXPECT_TRUE(segment->candidate(1).attributes &
               converter::Attribute::USER_SEGMENT_HISTORY_REWRITER);
