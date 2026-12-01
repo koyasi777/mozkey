@@ -49,6 +49,9 @@ class Composer;
 struct UserDictionaryLookupResult {
   std::string key;
   std::string value;
+  // Exact normalized reading and surface of an actual registration, not an
+  // automatically expanded inflection. False also covers unknown provenance.
+  bool is_explicit_registration = false;
 };
 
 struct ExternalConversionSegment {

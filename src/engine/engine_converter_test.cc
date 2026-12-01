@@ -758,6 +758,69 @@ TEST_F(EngineConverterTest,
   EXPECT_FALSE(output.has_result());
 }
 
+TEST_F(EngineConverterTest, SelectedUserDictionarySpansUseAbsoluteOffsets) {
+  auto mock_converter = std::make_shared<MockConverter>();
+  EngineConverter converter(mock_converter, request_, config_);
+  Segments segments;
+  AddSegmentWithSingleCandidate(&segments, "きのう", "昨日");
+  AddSegmentWithSingleCandidate(&segments, "じしょごとじしょご",
+                                 "辞書語と辞書語");
+  converter::Candidate* candidate =
+      segments.mutable_conversion_segment(1)->mutable_candidate(0);
+  candidate->attributes |= converter::Attribute::USER_DICTIONARY;
+  candidate->user_dictionary_spans.push_back(
+      {0, 0, "じしょご", "辞書語", 10, 11});
+  candidate->user_dictionary_spans.push_back(
+      {std::string("じしょごと").size(), std::string("辞書語と").size(),
+       "じしょご", "辞書語", 10, 11});
+  SetSegments(segments, &converter);
+  SetState(EngineConverterInterface::CONVERSION, &converter);
+  std::vector<converter::UserDictionarySpan> spans;
+  ASSERT_TRUE(converter.GetSelectedUserDictionarySpans(&spans));
+  ASSERT_EQ(spans.size(), 2u);
+  EXPECT_EQ(spans[0].key, "じしょご");
+  EXPECT_EQ(spans[0].value, "辞書語");
+  EXPECT_EQ(spans[0].key_offset, std::string("きのう").size());
+  EXPECT_EQ(spans[0].value_offset, std::string("昨日").size());
+  EXPECT_EQ(spans[0].lid, 10);
+  EXPECT_EQ(spans[0].rid, 11);
+  EXPECT_EQ(spans[1].key_offset, std::string("きのうじしょごと").size());
+  EXPECT_EQ(spans[1].value_offset, std::string("昨日辞書語と").size());
+}
+
+TEST_F(EngineConverterTest, SelectedUserDictionarySpansRejectStaleOffsets) {
+  auto mock_converter = std::make_shared<MockConverter>();
+  EngineConverter converter(mock_converter, request_, config_);
+  Segments segments;
+  AddSegmentWithSingleCandidate(&segments, "じしょごとじしょご",
+                                 "辞書語と辞書語");
+  converter::Candidate* candidate =
+      segments.mutable_conversion_segment(0)->mutable_candidate(0);
+  candidate->attributes |= converter::Attribute::USER_DICTIONARY;
+  candidate->user_dictionary_spans.push_back(
+      {0, 0, "じしょご", "辞書語", 10, 11});
+  // A different occurrence remains, but the original span was rewritten.
+  candidate->value = "辞書後と辞書語";
+  candidate->content_value = candidate->value;
+  SetSegments(segments, &converter);
+  SetState(EngineConverterInterface::CONVERSION, &converter);
+  std::vector<converter::UserDictionarySpan> spans;
+  EXPECT_FALSE(converter.GetSelectedUserDictionarySpans(&spans));
+  EXPECT_TRUE(spans.empty());
+  candidate->value = "辞書語と辞書語";
+  candidate->content_value = candidate->value;
+  candidate->user_dictionary_spans[0].key_offset = 1;
+  SetSegments(segments, &converter);
+  EXPECT_FALSE(converter.GetSelectedUserDictionarySpans(&spans));
+  EXPECT_TRUE(spans.empty());
+  // Candidate-level attributes alone do not establish a lexical span.
+  candidate->user_dictionary_spans.clear();
+  SetSegments(segments, &converter);
+  EXPECT_FALSE(converter.GetSelectedUserDictionarySpans(&spans));
+  EXPECT_TRUE(spans.empty());
+  EXPECT_FALSE(converter.GetSelectedUserDictionarySpans(nullptr));
+}
+
 TEST_F(EngineConverterTest, SelectedProperNounSpansUseAbsoluteOffsets) {
   auto mock_converter = std::make_shared<MockConverter>();
   EngineConverter converter(mock_converter, request_, config_);

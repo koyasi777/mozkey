@@ -245,6 +245,8 @@ class EngineConverter : public EngineConverterInterface {
                               absl::string_view value) override;
   bool GetSelectedProperNounSpans(
       std::vector<converter::ProperNounSpan>* spans) const override;
+  bool GetSelectedUserDictionarySpans(
+      std::vector<converter::UserDictionarySpan>* spans) const override;
 
   // Commits the specified number of characters at the head of the preedit
   // string represented by Composer.

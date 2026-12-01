@@ -84,6 +84,8 @@ mozc_cc_library(
         "//prediction:__pkg__",
         # For //rewriter:language_aware_rewriter.
         "//rewriter:__pkg__",
+        # For //session:session_test (real user dictionary integration).
+        "//session:__pkg__",
     ],
     deps = [
         ":dictionary_token",

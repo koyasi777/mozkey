@@ -2471,6 +2471,8 @@ TEST_F(ConverterTest,
       UserDefinedEntry("じしょご", "辞書語", UserDictionary::NOUN));
   user_defined_entries.push_back(
       UserDefinedEntry("もずきー", "Mozkey", UserDictionary::NOUN));
+  user_defined_entries.push_back(
+      UserDefinedEntry("よい", "よい", UserDictionary::ADJECTIVE));
 
   std::unique_ptr<Converter> converter = CreateConverterWithUserDefinedEntries(
       user_defined_entries, STUB_PREDICTOR);
@@ -2490,6 +2492,27 @@ TEST_F(ConverterTest,
   converter->LookupUserDictionaryPrefixEntries(
       "じしょごのてんてきです", &results);
   EXPECT_TRUE(has_entry(results, "じしょご", "辞書語"));
+  ASSERT_FALSE(results.empty());
+  for (const auto& entry : results) {
+    if (entry.key == "じしょご" && entry.value == "辞書語") {
+      EXPECT_TRUE(entry.is_explicit_registration);
+    }
+  }
+
+  converter->LookupUserDictionaryPrefixEntries("ように", &results);
+  ASSERT_TRUE(has_entry(results, "よう", "よう"));
+  for (const auto& entry : results) {
+    if (entry.key == "よう" && entry.value == "よう") {
+      EXPECT_FALSE(entry.is_explicit_registration);
+    }
+  }
+  converter->LookupUserDictionaryPrefixEntries("よい", &results);
+  ASSERT_TRUE(has_entry(results, "よい", "よい"));
+  for (const auto& entry : results) {
+    if (entry.key == "よい" && entry.value == "よい") {
+      EXPECT_TRUE(entry.is_explicit_registration);
+    }
+  }
 
   results.clear();
   converter->LookupUserDictionaryPrefixEntries(

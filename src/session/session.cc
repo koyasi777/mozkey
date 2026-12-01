@@ -881,12 +881,72 @@ std::vector<absl::string_view> GetUtf8SuffixesForUserDictionaryLookup(
   return suffixes;
 }
 
+// A lookup hit is not a selected path. For non-ASCII entries without path
+// evidence, only accept an explicit registration aligned to a visible segment.
+// A literal shared suffix (e.g. a particle) may follow the registered word.
+// Do not infer a reading/surface alignment from unrelated substring matches.
+std::optional<size_t> FindAlignedExplicitUserDictionaryValueOffset(
+    const std::vector<ZenzBaselineSegment>& baseline, size_t key_offset,
+    absl::string_view key, absl::string_view value) {
+  size_t segment_offset = 0;
+  size_t value_offset = 0;
+  for (const ZenzBaselineSegment& segment : baseline) {
+    if (segment_offset == key_offset &&
+        absl::StartsWith(segment.key, key) &&
+        absl::StartsWith(segment.value, value) &&
+        absl::string_view(segment.key).substr(key.size()) ==
+            absl::string_view(segment.value).substr(value.size())) {
+      return value_offset;
+    }
+    segment_offset += segment.key.size();
+    value_offset += segment.value.size();
+  }
+  return std::nullopt;
+}
+
+// A position identifies an occurrence, not every identical spelling in the
+// baseline. Deduplicate independent evidence for the same occurrence only.
+void AddPositionedUserDictionaryProtectedSpan(
+    absl::string_view key, absl::string_view value, size_t key_offset,
+    size_t value_offset, std::vector<ProtectedConversionSpan>* protected_spans) {
+  for (const ProtectedConversionSpan& existing : *protected_spans) {
+    if (existing.tier == ProtectedConversionSpan::Tier::kUserPreferred &&
+        existing.source_value_offset == value_offset &&
+        existing.value == value) {
+      return;
+    }
+  }
+  ProtectedConversionSpan span;
+  span.key = std::string(key);
+  span.value = std::string(value);
+  span.tier = ProtectedConversionSpan::Tier::kUserPreferred;
+  span.required_occurrences = 1;
+  span.source_key_offset = key_offset;
+  span.source_value_offset = value_offset;
+  protected_spans->push_back(std::move(span));
+}
+
 void AddDirectUserDictionaryEntryProtectedSpans(
     const engine::EngineConverterInterface& converter,
-    absl::string_view live_key, absl::string_view mozc_value,
+    const commands::Output& output, absl::string_view live_key,
+    absl::string_view mozc_value,
     std::vector<ProtectedConversionSpan>* protected_spans) {
   if (protected_spans == nullptr || live_key.empty() || mozc_value.empty()) {
     return;
+  }
+
+  std::vector<ZenzBaselineSegment> baseline;
+  if (output.has_preedit()) {
+    baseline = BuildZenzBaselineSegmentsFromPreedit(output.preedit());
+    std::string baseline_key;
+    std::string baseline_value;
+    for (const ZenzBaselineSegment& segment : baseline) {
+      baseline_key.append(segment.key);
+      baseline_value.append(segment.value);
+    }
+    if (baseline_key != live_key || baseline_value != mozc_value) {
+      baseline.clear();
+    }
   }
 
   for (const absl::string_view suffix :
@@ -896,11 +956,25 @@ void AddDirectUserDictionaryEntryProtectedSpans(
     for (const UserDictionaryLookupResult& entry : entries) {
       const absl::string_view entry_key(entry.key);
       const absl::string_view entry_value(entry.value);
-      if (!IsSafeDirectUserDictionaryProtectedEntry(entry_key, entry_value)) {
+      if (!IsSafeDirectUserDictionaryProtectedEntry(entry_key, entry_value) ||
+          !absl::StartsWith(suffix, entry_key)) {
         continue;
       }
-      if (!absl::StartsWith(suffix, entry_key) ||
-          !absl::StrContains(mozc_value, entry_value)) {
+
+      // Retain the previous ASCII/mixed/numeric lookup protection. This
+      // change only replaces the unsupported Japanese lexical inference.
+      if (ExtractAsciiIdentitySurfaces(entry_value).empty()) {
+        if (!entry.is_explicit_registration) {
+          continue;
+        }
+        const size_t key_offset = live_key.size() - suffix.size();
+        const auto value_offset = FindAlignedExplicitUserDictionaryValueOffset(
+            baseline, key_offset, entry_key, entry_value);
+        if (value_offset.has_value()) {
+          AddPositionedUserDictionaryProtectedSpan(
+              entry_key, entry_value, key_offset, *value_offset,
+              protected_spans);
+        }
         continue;
       }
 
@@ -908,6 +982,29 @@ void AddDirectUserDictionaryEntryProtectedSpans(
           entry_key, entry_value, ProtectedConversionSpan::Tier::kUserPreferred,
           false, mozc_value, protected_spans);
     }
+  }
+}
+
+void AddSelectedUserDictionaryProtectedSpans(
+    const engine::EngineConverterInterface& converter,
+    absl::string_view live_key, absl::string_view mozc_value,
+    std::vector<ProtectedConversionSpan>* protected_spans) {
+  std::vector<converter::UserDictionarySpan> selected;
+  if (!converter.GetSelectedUserDictionarySpans(&selected)) {
+    return;
+  }
+  for (const converter::UserDictionarySpan& span : selected) {
+    if (span.key.empty() || span.value.empty() ||
+        span.key_offset > live_key.size() ||
+        span.value_offset > mozc_value.size() ||
+        live_key.substr(span.key_offset, span.key.size()) != span.key ||
+        mozc_value.substr(span.value_offset, span.value.size()) != span.value ||
+        !ExtractAsciiIdentitySurfaces(span.value).empty()) {
+      continue;
+    }
+    AddPositionedUserDictionaryProtectedSpan(
+        span.key, span.value, span.key_offset, span.value_offset,
+        protected_spans);
   }
 }
 
@@ -978,10 +1075,9 @@ std::vector<ProtectedConversionSpan> BuildZenzProtectedConversionSpans(
         continue;
       }
 
-      AddOrUpdateProtectedSpan(
-          protected_key, candidate.value(),
-          ProtectedConversionSpan::Tier::kUserPreferred, false, mozc_value,
-          &protected_spans);
+      // A candidate-level attribute does not identify a lexical range.
+      // Non-ASCII lexical protection is collected from selected nodes or
+      // independently aligned explicit registrations below.
     }
   }
 
@@ -990,8 +1086,10 @@ std::vector<ProtectedConversionSpan> BuildZenzProtectedConversionSpans(
                                      &protected_spans);
   }
 
-  AddDirectUserDictionaryEntryProtectedSpans(converter, live_key, mozc_value,
-                                             &protected_spans);
+  AddSelectedUserDictionaryProtectedSpans(converter, live_key, mozc_value,
+                                           &protected_spans);
+  AddDirectUserDictionaryEntryProtectedSpans(converter, output, live_key,
+                                             mozc_value, &protected_spans);
 
   // Extend the existing output-side, non-placeholder guard to normal-Mozc
   // system proper nouns, including embedded names in longer conversion paths.

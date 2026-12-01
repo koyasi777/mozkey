@@ -93,6 +93,9 @@ class UserPos {
     // The actual cost of user dictionary entries are populated
     // in the dictionary lookup time via PopulateTokenFromUserPosToken.
     std::string comment;  // This field comes from user dictionary.
+    // Set by the dictionary loader when both strings equal the registration.
+    // An automatically generated inflection is not a separate registration.
+    bool is_explicit_user_registration = false;
 
     // Attribute is used to dynamically assign cost, and is independent from the
     // POS.

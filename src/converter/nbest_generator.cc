@@ -203,6 +203,17 @@ void NBestGenerator<TConnector>::MakeCandidate(
     }
     if (node->attributes & Node::USER_DICTIONARY) {
       candidate.attributes |= Attribute::USER_DICTIONARY;
+      if (node->node_type == Node::NOR_NODE && !node->key.empty() &&
+          !node->value.empty()) {
+        candidate.user_dictionary_spans.push_back({
+            .key_offset = candidate.key.size() - node->key.size(),
+            .value_offset = candidate.value.size() - node->value.size(),
+            .key = node->key,
+            .value = node->value,
+            .lid = node->lid,
+            .rid = node->rid,
+        });
+      }
     }
     if (node->attributes & Node::EMOTICON) {
       candidate.ranking_constraints |= RankingConstraint::NO_TOP;

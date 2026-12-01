@@ -1439,6 +1439,7 @@ void Converter::LookupUserDictionaryPrefixEntries(
     UserDictionaryLookupResult result;
     result.key = std::string(token.key);
     result.value = std::string(token.value);
+    result.is_explicit_registration = token.is_explicit_user_registration;
     results->push_back(std::move(result));
     return Callback::TRAVERSE_CONTINUE;
   });
