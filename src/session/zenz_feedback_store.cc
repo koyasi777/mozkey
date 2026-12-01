@@ -123,23 +123,6 @@ std::wstring RedactedWidePathStats(const wchar_t* label,
 bool EnsureDirectoryExists(const std::wstring& dir);
 bool IsWritableDirectory(const std::wstring& dir);
 
-std::wstring GetUserProfileDir() {
-  wchar_t buffer[MAX_PATH] = {};
-  const DWORD n = ::GetEnvironmentVariableW(L"USERPROFILE", buffer, MAX_PATH);
-  if (n == 0 || n >= MAX_PATH) {
-    return L"";
-  }
-  return std::wstring(buffer, n);
-}
-
-std::wstring GetLocalLowAppDataDir() {
-  const std::wstring user_profile = GetUserProfileDir();
-  if (user_profile.empty()) {
-    return L"";
-  }
-  return user_profile + L"\\AppData\\LocalLow";
-}
-
 bool IsWritableDirectory(const std::wstring& dir) {
   if (dir.empty()) {
     return false;
@@ -188,30 +171,30 @@ bool IsWritableDirectory(const std::wstring& dir) {
 }
 
 std::wstring GetFeedbackDirWide() {
-  const std::wstring local_low = GetLocalLowAppDataDir();
-  if (local_low.empty()) {
-    StoreDebugOutputWide(L"LocalLow path unavailable");
+  // Keep Zenz feedback in the Mozc user profile directory so that it follows
+  // SystemUtil::SetUserProfileDirectory(), as the Apple implementation does.
+  const std::wstring dir = Utf8ToWide(SystemUtil::GetUserProfileDirectory());
+  if (dir.empty()) {
+    StoreDebugOutputWide(L"user profile path unavailable");
     return L"";
   }
 
-  const std::wstring dir = local_low + L"\\Mozc";
-
   if (!EnsureDirectoryExists(dir)) {
     StoreDebugOutputWide(
-      std::wstring(L"LocalLow Mozc dir cannot be created ")
+      std::wstring(L"user profile dir cannot be created ")
           .append(RedactedWidePathStats(L"dir", dir)));
     return L"";
   }
 
   if (!IsWritableDirectory(dir)) {
     StoreDebugOutputWide(
-      std::wstring(L"LocalLow Mozc dir not writable ")
+      std::wstring(L"user profile dir not writable ")
           .append(RedactedWidePathStats(L"dir", dir)));
     return L"";
   }
 
   StoreDebugOutputWide(
-    std::wstring(L"selected LocalLow Mozc dir ")
+    std::wstring(L"selected user profile dir ")
         .append(RedactedWidePathStats(L"dir", dir)));
   return dir;
 }
