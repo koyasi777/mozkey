@@ -71,11 +71,11 @@ mozc_cc_library(
         "@com_google_absl//absl/strings",
         "@com_google_absl//absl/time",
     ] + mozc_select(
-        windows = ["//ipc"],
         macos = [
             "//base:const",
             "//ipc:macos_dictionary_cost_socket",
         ],
+        windows = ["//ipc"],
     ),
 )
 
