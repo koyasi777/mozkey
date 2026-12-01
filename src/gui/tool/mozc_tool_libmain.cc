@@ -270,6 +270,8 @@ int RunMozcTool(int argc, char *argv[]) {
     absl::SetFlag(&FLAGS_mode, "about_dialog");
   } else if (binary_name == "ConfigDialog") {
     absl::SetFlag(&FLAGS_mode, "config_dialog");
+  } else if (binary_name == "DictionaryCostInspector") {
+    absl::SetFlag(&FLAGS_mode, "dictionary_cost_inspector");
   } else if (binary_name == "DictionaryTool") {
     absl::SetFlag(&FLAGS_mode, "dictionary_tool");
   } else if (binary_name == "ErrorMessageDialog") {

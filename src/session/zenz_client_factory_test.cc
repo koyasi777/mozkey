@@ -5,7 +5,10 @@
 #if defined(__APPLE__)
 #include <TargetConditionals.h>
 #if TARGET_OS_OSX
+#include <fcntl.h>
+#include <poll.h>
 #include <signal.h>
+#include <sys/socket.h>
 #include <sys/types.h>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -82,9 +85,17 @@ class ScopedTestChild {
   bool reaper_started_ = false;
 };
 
-bool SpawnTestChild(const char* executable, const char* args, pid_t* pid) {
+bool SpawnTestChild(
+    const char* executable, const char* args, pid_t* pid,
+    Process::FileDescriptorPolicy fd_policy =
+        Process::FileDescriptorPolicy::kStandardStreamsOnly) {
   size_t raw_pid = 0;
-  if (!Process::SpawnProcess(executable, args, &raw_pid) || raw_pid == 0) {
+  const bool spawned =
+      fd_policy == Process::FileDescriptorPolicy::kDefault
+          ? Process::SpawnProcess(executable, args, &raw_pid)
+          : Process::SpawnProcessWithFileDescriptorPolicy(
+                executable, args, &raw_pid, fd_policy);
+  if (!spawned || raw_pid == 0) {
     return false;
   }
   *pid = static_cast<pid_t>(raw_pid);
@@ -105,6 +116,60 @@ bool WaitForReapedChild(pid_t pid) {
     std::this_thread::sleep_for(std::chrono::milliseconds(10));
   }
   return false;
+}
+
+// Leave one end deliberately inheritable to model the socket()/accept() to
+// fcntl(FD_CLOEXEC) window. A live child retaining that end prevents EOF.
+struct ScopedSocketPair {
+  int fd[2] = {-1, -1};
+  ~ScopedSocketPair() {
+    for (int s : fd) {
+      if (s >= 0) {
+        ::close(s);
+      }
+    }
+  }
+};
+
+void CheckSpawnSocketInheritance(Process::FileDescriptorPolicy policy,
+                                 bool expect_inherited) {
+  ScopedSocketPair sockets;
+  ASSERT_EQ(::socketpair(AF_UNIX, SOCK_STREAM, 0, sockets.fd), 0);
+  ASSERT_GT(sockets.fd[0], STDERR_FILENO);
+  ASSERT_GT(sockets.fd[1], STDERR_FILENO);
+  ASSERT_EQ(::fcntl(sockets.fd[0], F_SETFD, FD_CLOEXEC), 0);
+  ASSERT_EQ(::fcntl(sockets.fd[1], F_SETFD, 0), 0);
+  pid_t pid = 0;
+  ASSERT_TRUE(SpawnTestChild("/bin/sleep", "30", &pid, policy));
+  ScopedTestChild child(pid);
+  ASSERT_EQ(::close(sockets.fd[1]), 0);
+  sockets.fd[1] = -1;
+
+  pollfd event{sockets.fd[0], POLLIN, 0};
+  int result;
+  do {
+    result = ::poll(&event, 1, expect_inherited ? 100 : 2000);
+  } while (result < 0 && errno == EINTR);
+  if (expect_inherited) {
+    EXPECT_EQ(result, 0);
+  } else {
+    ASSERT_EQ(result, 1);
+    ASSERT_NE(event.revents & (POLLIN | POLLHUP), 0);
+    char byte = 0;
+    EXPECT_EQ(::recv(sockets.fd[0], &byte, 1, MSG_DONTWAIT), 0);
+  }
+  // EOF must not merely be caused by the test child exiting early.
+  int status = 0;
+  EXPECT_EQ(::waitpid(pid, &status, WNOHANG), 0);
+}
+
+TEST(ZenzClientFactoryTest, DefaultSpawnRetainsUnmarkedSocket) {
+  CheckSpawnSocketInheritance(Process::FileDescriptorPolicy::kDefault, true);
+}
+
+TEST(ZenzClientFactoryTest, ScorerSpawnClosesUnmarkedSocket) {
+  CheckSpawnSocketInheritance(
+      Process::FileDescriptorPolicy::kStandardStreamsOnly, false);
 }
 
 TEST(ZenzClientFactoryTest, ReapsNormallyExitingChild) {

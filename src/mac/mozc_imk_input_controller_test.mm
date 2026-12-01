@@ -1196,6 +1196,9 @@ TEST_F(MozcImkInputControllerTest, SuppressLiveConversionForDictionaryTools) {
     bool suppress;
   };
   const TestCase cases[] = {
+      {@"org.mozc.inputmethod.Japanese.Tool.DictionaryCostInspector", true},
+      {@"org.mozc.inputmethod.Japanese.Tool.DictionaryCostInspector.Other", false},
+      {@"com.example.DictionaryCostInspector", false},
       {@"org.mozc.inputmethod.Japanese.Tool.DictionaryTool", true},
       {@"org.mozc.inputmethod.Japanese.Tool.WordRegisterDialog", true},
       {@"org.mozc.inputmethod.Japanese.Tool.ConfigDialog", false},

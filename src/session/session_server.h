@@ -39,6 +39,13 @@
 #include "ipc/ipc.h"
 #include "session/session_handler.h"
 
+#ifdef __APPLE__
+#include <TargetConditionals.h>
+#if TARGET_OS_OSX
+#include "session/macos_dictionary_cost_service.h"
+#endif  // TARGET_OS_OSX
+#endif  // __APPLE__
+
 namespace mozc {
 
 // Session IPC Server
@@ -59,10 +66,19 @@ class SessionServer : public IPCServer {
 
   bool Connected() const;
 
+#if defined(__APPLE__) && TARGET_OS_OSX
+  // Called only after Connected(), before starting the ordinary IPC loop.
+  void StartDictionaryCostService();
+#endif  // __APPLE__ && TARGET_OS_OSX
+
   bool Process(absl::string_view request, std::string* response) override;
 
  private:
   std::unique_ptr<SessionHandler> session_handler_;
+#if defined(__APPLE__) && TARGET_OS_OSX
+  // Destroy (join) the auxiliary worker before destroying session_handler_.
+  MacDictionaryCostService dictionary_cost_service_;
+#endif  // __APPLE__ && TARGET_OS_OSX
 };
 
 }  // namespace mozc

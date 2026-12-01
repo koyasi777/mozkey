@@ -147,6 +147,8 @@
 #endif  // _WIN32
 
 #ifdef __APPLE__
+#include <TargetConditionals.h>
+
 #include "base/mac/mac_util.h"
 #endif  // __APPLE__
 
@@ -667,9 +669,8 @@ ConfigDialog::ConfigDialog()
   });
   QObject::connect(inspectDictionaryCostButton, SIGNAL(clicked()), this,
                    SLOT(InspectDictionaryCosts()));
-#ifndef _WIN32
-  // Product query client currently supports Windows only. Until the
-  // platform-specific transport is implemented, do not expose a dead action.
+#if !defined(_WIN32) && !(defined(__APPLE__) && TARGET_OS_OSX)
+  // Hide the inspector on platforms without a dedicated query transport.
   inspectDictionaryCostButton->setVisible(false);
   dictionaryCostHeader->setVisible(false);
   dictionaryCostGroup->setVisible(false);
@@ -8084,7 +8085,7 @@ void ConfigDialog::EditUserDictionary() {
 }
 
 void ConfigDialog::InspectDictionaryCosts() {
-#ifdef _WIN32
+#if defined(_WIN32) || (defined(__APPLE__) && TARGET_OS_OSX)
   // Launch only. No config mutation, server start, or dictionary write.
   // QueryRunningMozkey() runs in the tool only after explicit user search.
   if (!client_->LaunchTool("dictionary_cost_inspector", "")) {

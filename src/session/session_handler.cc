@@ -130,6 +130,44 @@ bool IsApplicationAlive(const session::Session* session) {
 #endif  // MOZC_DISABLE_SESSION_WATCHDOG
   return true;
 }
+
+// The dedicated socket accepts only the two explicitly populated fields in
+// DictionaryCostLookupRequest, enclosed in a dictionary-cost Input. Rebuild
+// the allowlisted message rather than forwarding any client-supplied fields.
+bool ParseDictionaryCostRequest(absl::string_view serialized,
+                                commands::Command* command) {
+  constexpr size_t kMaxRequestBytes = 4096;
+  if (serialized.empty() || serialized.size() > kMaxRequestBytes) {
+    return false;
+  }
+  commands::Input input;
+  if (!input.ParsePartialFromArray(serialized.data(),
+                                   static_cast<int>(serialized.size())) ||
+      !input.IsInitialized() ||
+      input.type() != commands::Input::LOOKUP_DICTIONARY_COST_ENTRIES ||
+      !input.has_dictionary_cost_lookup_request()) {
+    return false;
+  }
+  const auto& request = input.dictionary_cost_lookup_request();
+  if (!request.has_reading() || !request.has_max_entries_per_source() ||
+      request.reading().empty() ||
+      request.reading().size() > commands::kDictionaryCostMaxReadingBytes ||
+      request.reading().find('\0') != std::string::npos ||
+      !Util::IsValidUtf8(request.reading()) ||
+      request.max_entries_per_source() == 0 ||
+      request.max_entries_per_source() >
+          commands::kDictionaryCostMaxEntriesPerSource) {
+    return false;
+  }
+  auto* allowed = command->mutable_input();
+  allowed->set_type(commands::Input::LOOKUP_DICTIONARY_COST_ENTRIES);
+  auto* allowed_request = allowed->mutable_dictionary_cost_lookup_request();
+  allowed_request->set_reading(request.reading());
+  allowed_request->set_max_entries_per_source(request.max_entries_per_source());
+  // Compare parsed messages, not the original wire field ordering. Unknown
+  // fields and all other populated fields must not cross this boundary.
+  return input.SerializeAsString() == allowed->SerializeAsString();
+}
 }  // namespace
 
 SessionHandler::SessionHandler(std::unique_ptr<EngineInterface> engine)
@@ -322,6 +360,26 @@ bool SessionHandler::LookupDictionaryCostEntries(
   return concrete_engine->LookupDictionaryCostEntries(
       request.reading(), max_entries,
       command->mutable_output()->mutable_dictionary_cost_lookup_result());
+}
+
+bool SessionHandler::ProcessDictionaryCostRequest(
+    absl::string_view request, std::string* response) const {
+  if (response == nullptr) {
+    return false;
+  }
+  commands::Command command;
+  if (is_available_ && ParseDictionaryCostRequest(request, &command) &&
+      LookupDictionaryCostEntries(&command) &&
+      command.output().has_dictionary_cost_lookup_result() &&
+      command.output().dictionary_cost_lookup_result().ByteSizeLong() <=
+          commands::kDictionaryCostMaxResponseBytes) {
+    command.mutable_output()->set_error_code(commands::Output::SESSION_SUCCESS);
+  } else {
+    // An unsuccessful query never exposes partial results or unrelated state.
+    command.mutable_output()->Clear();
+    command.mutable_output()->set_error_code(commands::Output::SESSION_FAILURE);
+  }
+  return command.output().SerializeToString(response);
 }
 
 bool SessionHandler::GetConfig(commands::Command* command) {

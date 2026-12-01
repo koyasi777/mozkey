@@ -56,8 +56,17 @@ class Process {
   // On Mac OSX, if the path does not specify the binary itself but
   // specifies a directory ending with ".app", an application is
   // spawned in the OSX way.
+  enum class FileDescriptorPolicy {
+    kDefault,
+    // macOS native executable only: close all descriptors except standard
+    // streams in the child, even if a concurrent open has not set CLOEXEC.
+    kStandardStreamsOnly,
+  };
   static bool SpawnProcess(absl::string_view path, absl::string_view arg,
                            size_t* pid = nullptr);
+  static bool SpawnProcessWithFileDescriptorPolicy(
+      absl::string_view path, absl::string_view arg, size_t* pid,
+      FileDescriptorPolicy fd_policy);
 
   // A SpawnProcess wrapper to run an executable which is installed in
   // the Mozc server directory.

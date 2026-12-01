@@ -59,6 +59,7 @@
 #include <spawn.h>  // for posix_spawn().
 #include <string.h>
 #include <sys/stat.h>
+#include <unistd.h>
 
 #include <cerrno>
 #endif  // !_WIN32
@@ -87,6 +88,48 @@ extern char** environ;
 #endif  // !__APPLE__ && !_WIN32
 
 namespace mozc {
+
+#ifdef __APPLE__
+namespace {
+// Do not enumerate open descriptors: another thread may create one between
+// enumeration and spawn. Darwin applies this allowlist in the child.
+int SpawnWithStandardStreamsOnly(pid_t* pid, const char* path,
+                                 char* const argv[]) {
+  posix_spawnattr_t attr;
+  int result = ::posix_spawnattr_init(&attr);
+  if (result != 0) {
+    return result;
+  }
+  posix_spawn_file_actions_t actions;
+  result = ::posix_spawn_file_actions_init(&actions);
+  if (result != 0) {
+    ::posix_spawnattr_destroy(&attr);
+    return result;
+  }
+  result = ::posix_spawnattr_setflags(&attr, POSIX_SPAWN_CLOEXEC_DEFAULT);
+  for (int fd = 0; result == 0 && fd <= STDERR_FILENO; ++fd) {
+    const int flags = ::fcntl(fd, F_GETFD);
+    if (flags < 0 && errno != EBADF) {
+      result = errno;
+    } else if (flags < 0 || (flags & FD_CLOEXEC) != 0) {
+      // Keep missing/close-on-exec standard streams from becoming unrelated
+      // descriptors in the child. Do not modify the parent's streams.
+      result = ::posix_spawn_file_actions_addopen(
+          &actions, fd, "/dev/null", fd == STDIN_FILENO ? O_RDONLY : O_WRONLY,
+          0);
+    } else {
+      result = ::posix_spawn_file_actions_addinherit_np(&actions, fd);
+    }
+  }
+  if (result == 0) {
+    result = ::posix_spawn(pid, path, &actions, &attr, argv, environ);
+  }
+  ::posix_spawn_file_actions_destroy(&actions);
+  ::posix_spawnattr_destroy(&attr);
+  return result;
+}
+}  // namespace
+#endif  // __APPLE__
 
 bool Process::OpenBrowser(absl::string_view url) {
   // url must start with http:// or https:// or file://
@@ -119,6 +162,18 @@ bool Process::OpenBrowser(absl::string_view url) {
 
 bool Process::SpawnProcess(absl::string_view path, absl::string_view arg,
                            size_t* pid) {
+  return SpawnProcessWithFileDescriptorPolicy(
+      path, arg, pid, FileDescriptorPolicy::kDefault);
+}
+
+bool Process::SpawnProcessWithFileDescriptorPolicy(
+    absl::string_view path, absl::string_view arg, size_t* pid,
+    FileDescriptorPolicy fd_policy) {
+#ifndef __APPLE__
+  if (fd_policy != FileDescriptorPolicy::kDefault) {
+    return false;
+  }
+#endif  // !__APPLE__
   pfstring pf_path = to_pfstring(path);
 
 #ifdef _WIN32
@@ -184,6 +239,10 @@ bool Process::SpawnProcess(absl::string_view path, absl::string_view arg,
   // Check if the "path" is an application or not.  If it's an
   // application, do a special process using mac_process.mm.
   if (S_ISDIR(statbuf.st_mode) && path.size() > 4 && path.ends_with(".app")) {
+    // LaunchServices does not expose the native spawn descriptor policy.
+    if (fd_policy != FileDescriptorPolicy::kDefault) {
+      return false;
+    }
     // In mac launchApplication cannot accept any arguments.
     return MacProcess::OpenApplication(path);
   }
@@ -221,8 +280,14 @@ bool Process::SpawnProcess(absl::string_view path, absl::string_view arg,
   // the return value of posix_spawn is basically determined
   // by the return value of fork().
   const int result =
-      ::posix_spawn(&tmp_pid, pf_path.c_str(), nullptr, nullptr,
-                    const_cast<char* const*>(argv.get()), environ);
+#ifdef __APPLE__
+      fd_policy == FileDescriptorPolicy::kStandardStreamsOnly
+          ? SpawnWithStandardStreamsOnly(
+                &tmp_pid, pf_path.c_str(), const_cast<char* const*>(argv.get()))
+          :
+#endif  // __APPLE__
+            ::posix_spawn(&tmp_pid, pf_path.c_str(), nullptr, nullptr,
+                          const_cast<char* const*>(argv.get()), environ);
   if (result == 0) {
     MOZC_VLOG(1) << "posix_spawn: child pid is " << tmp_pid;
   } else {

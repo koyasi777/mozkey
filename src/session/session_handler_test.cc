@@ -66,6 +66,21 @@
 #include "testing/mozctest.h"
 #include "testing/test_peer.h"
 
+#ifdef __APPLE__
+#include <TargetConditionals.h>
+#if TARGET_OS_OSX
+#include <libproc.h>
+#include <unistd.h>
+
+#include <chrono>
+#include <cstdlib>
+#include <string_view>
+
+#include "ipc/macos_dictionary_cost_socket.h"
+#include "session/macos_dictionary_cost_service.h"
+#endif  // TARGET_OS_OSX
+#endif  // __APPLE__
+
 ABSL_DECLARE_FLAG(int32_t, max_session_size);
 ABSL_DECLARE_FLAG(int32_t, create_session_min_interval);
 ABSL_DECLARE_FLAG(int32_t, last_command_timeout);
@@ -1458,5 +1473,363 @@ TEST_F(SessionHandlerTest, DictionaryCostLookupReadOnlyIPC) {
   EXPECT_EQ(mock_query.output().error_code(),
             commands::Output::SESSION_FAILURE);
 }
+
+TEST_F(SessionHandlerTest, DictionaryCostDedicatedRequestParity) {
+  SessionHandler handler(CreateMockDataEngine());
+  uint64_t session_id = 0;
+  ASSERT_TRUE(CreateSession(handler, &session_id));
+  ASSERT_NE(session_id, 0);
+
+  commands::Input input;
+  input.set_type(commands::Input::LOOKUP_DICTIONARY_COST_ENTRIES);
+  auto* request = input.mutable_dictionary_cost_lookup_request();
+  request->set_reading("きょうと");
+  request->set_max_entries_per_source(1);
+  commands::Command ordinary;
+  *ordinary.mutable_input() = input;
+  ASSERT_TRUE(handler.EvalCommand(&ordinary));
+  ASSERT_EQ(ordinary.output().error_code(), commands::Output::SESSION_SUCCESS);
+  ASSERT_TRUE(ordinary.output().has_dictionary_cost_lookup_result());
+  ASSERT_GT(ordinary.output().dictionary_cost_lookup_result().entries_size(), 0);
+
+  std::string response;
+  ASSERT_TRUE(handler.ProcessDictionaryCostRequest(input.SerializeAsString(),
+                                                   &response));
+  commands::Output output;
+  ASSERT_TRUE(output.ParseFromString(response));
+  EXPECT_EQ(output.error_code(), commands::Output::SESSION_SUCCESS);
+  ASSERT_TRUE(output.has_dictionary_cost_lookup_result());
+  EXPECT_EQ(output.dictionary_cost_lookup_result().SerializeAsString(),
+            ordinary.output()
+                .dictionary_cost_lookup_result()
+                .SerializeAsString());
+  EXPECT_FALSE(output.has_id());
+  EXPECT_FALSE(output.has_config());
+  EXPECT_TRUE(handler.IsAvailable());
+  EXPECT_TRUE(IsGoodSession(handler, session_id));
+}
+
+TEST_F(SessionHandlerTest, DictionaryCostDedicatedRequestRejectsOtherCommands) {
+  SessionHandler handler(CreateMockDataEngine());
+  uint64_t session_id = 0;
+  ASSERT_TRUE(CreateSession(handler, &session_id));
+  ASSERT_NE(session_id, 0);
+  const std::string before =
+      config::ConfigHandler::GetSharedConfig()->SerializeAsString();
+  for (const auto type : {commands::Input::SHUTDOWN,
+                          commands::Input::RELOAD,
+                          commands::Input::SET_CONFIG,
+                          commands::Input::CREATE_SESSION,
+                          commands::Input::DELETE_SESSION,
+                          commands::Input::CLEAR_USER_HISTORY,
+                          commands::Input::IMPORT_USER_DICTIONARY,
+                          commands::Input::SEND_KEY}) {
+    SCOPED_TRACE(static_cast<int>(type));
+    commands::Input input;
+    input.set_type(type);
+    input.set_id(session_id);
+    auto* request = input.mutable_dictionary_cost_lookup_request();
+    request->set_reading("きょうと");
+    request->set_max_entries_per_source(1);
+    std::string response;
+    ASSERT_TRUE(handler.ProcessDictionaryCostRequest(input.SerializeAsString(),
+                                                     &response));
+    commands::Output output;
+    ASSERT_TRUE(output.ParseFromString(response));
+    EXPECT_EQ(output.error_code(), commands::Output::SESSION_FAILURE);
+    EXPECT_FALSE(output.has_dictionary_cost_lookup_result());
+    EXPECT_FALSE(output.has_config());
+    EXPECT_TRUE(handler.IsAvailable());
+  }
+  EXPECT_EQ(before,
+            config::ConfigHandler::GetSharedConfig()->SerializeAsString());
+  EXPECT_TRUE(IsGoodSession(handler, session_id));
+}
+
+TEST_F(SessionHandlerTest, DictionaryCostDedicatedRequestRejectsInvalidFields) {
+  SessionHandler handler(CreateMockDataEngine());
+  commands::Input valid;
+  valid.set_type(commands::Input::LOOKUP_DICTIONARY_COST_ENTRIES);
+  auto* request = valid.mutable_dictionary_cost_lookup_request();
+  request->set_reading("きょうと");
+  request->set_max_entries_per_source(1);
+
+  // Reuse the response buffer to ensure failure clears prior results.
+  std::string response;
+  ASSERT_TRUE(handler.ProcessDictionaryCostRequest(valid.SerializeAsString(),
+                                                   &response));
+  const auto expect_rejected = [&](absl::string_view bytes) {
+    ASSERT_TRUE(handler.ProcessDictionaryCostRequest(bytes, &response));
+    commands::Output output;
+    ASSERT_TRUE(output.ParseFromString(response));
+    EXPECT_EQ(output.error_code(), commands::Output::SESSION_FAILURE);
+    EXPECT_FALSE(output.has_dictionary_cost_lookup_result());
+    EXPECT_FALSE(output.has_config());
+  };
+  expect_rejected("");
+  expect_rejected(std::string("\x08", 1));  // Truncated varint.
+  expect_rejected(std::string(4097, 'a'));
+  commands::Input input = valid;
+  input.clear_dictionary_cost_lookup_request();
+  expect_rejected(input.SerializeAsString());
+  input = valid;
+  input.set_id(0);  // Even an explicitly supplied default is not allowlisted.
+  expect_rejected(input.SerializeAsString());
+  input = valid;
+  input.mutable_config();
+  expect_rejected(input.SerializeAsString());
+  input = valid;
+  input.mutable_dictionary_cost_lookup_request()
+      ->clear_max_entries_per_source();
+  expect_rejected(input.SerializeAsString());
+  input = valid;
+  input.mutable_dictionary_cost_lookup_request()->set_max_entries_per_source(0);
+  expect_rejected(input.SerializeAsString());
+  input = valid;
+  input.mutable_dictionary_cost_lookup_request()
+      ->set_max_entries_per_source(257);
+  expect_rejected(input.SerializeAsString());
+  input = valid;
+  input.mutable_dictionary_cost_lookup_request()->clear_reading();
+  expect_rejected(input.SerializeAsString());
+  input.mutable_dictionary_cost_lookup_request()->set_reading("");
+  expect_rejected(input.SerializeAsString());
+  input.mutable_dictionary_cost_lookup_request()->set_reading(
+      std::string(301, 'a'));
+  expect_rejected(input.SerializeAsString());
+  input.mutable_dictionary_cost_lookup_request()->set_reading(
+      std::string("a\0b", 3));
+  expect_rejected(input.SerializeAsString());
+  // Field 50000, varint 1, is unknown in both messages.
+  const std::string unknown("\x80\xb5\x18\x01", 4);
+  expect_rejected(valid.SerializeAsString() + unknown);
+  // Corrupt a known two-byte reading on the wire, without serializing bad UTF-8.
+  input = valid;
+  input.mutable_dictionary_cost_lookup_request()->set_reading("ab");
+  std::string bad_utf8 = input.SerializeAsString();
+  const size_t offset = bad_utf8.find("ab");
+  ASSERT_NE(offset, std::string::npos);
+  bad_utf8.replace(offset, 2, "\xc0\xaf", 2);
+  expect_rejected(bad_utf8);
+  input = valid;
+  const std::string nested = request->SerializeAsString() + unknown;
+  ASSERT_TRUE(input.mutable_dictionary_cost_lookup_request()->ParseFromString(
+      nested));
+  expect_rejected(input.SerializeAsString());
+
+  ASSERT_TRUE(handler.ProcessDictionaryCostRequest(valid.SerializeAsString(),
+                                                   &response));
+  commands::Output output;
+  ASSERT_TRUE(output.ParseFromString(response));
+  EXPECT_EQ(output.error_code(), commands::Output::SESSION_SUCCESS);
+  EXPECT_TRUE(output.has_dictionary_cost_lookup_result());
+  input = valid;
+  input.mutable_dictionary_cost_lookup_request()->set_reading(
+      std::string(300, 'a'));
+  input.mutable_dictionary_cost_lookup_request()
+      ->set_max_entries_per_source(256);
+  ASSERT_TRUE(handler.ProcessDictionaryCostRequest(input.SerializeAsString(),
+                                                   &response));
+  ASSERT_TRUE(output.ParseFromString(response));
+  EXPECT_EQ(output.error_code(), commands::Output::SESSION_SUCCESS);
+  EXPECT_TRUE(output.has_dictionary_cost_lookup_result());
+}
+
+TEST_F(SessionHandlerTest, DictionaryCostDedicatedRequestUnavailableEngine) {
+  commands::Input input;
+  input.set_type(commands::Input::LOOKUP_DICTIONARY_COST_ENTRIES);
+  auto* request = input.mutable_dictionary_cost_lookup_request();
+  request->set_reading("きょうと");
+  request->set_max_entries_per_source(1);
+  const std::string bytes = input.SerializeAsString();
+  SessionHandler unavailable(std::unique_ptr<EngineInterface>{});
+  SessionHandler mock_handler(std::make_unique<MockEngine>());
+  EXPECT_FALSE(unavailable.IsAvailable());
+  for (const auto* handler : {&unavailable, &mock_handler}) {
+    std::string response;
+    ASSERT_TRUE(handler->ProcessDictionaryCostRequest(bytes, &response));
+    commands::Output output;
+    ASSERT_TRUE(output.ParseFromString(response));
+    EXPECT_EQ(output.error_code(), commands::Output::SESSION_FAILURE);
+    EXPECT_FALSE(output.has_dictionary_cost_lookup_result());
+  }
+  EXPECT_FALSE(mock_handler.ProcessDictionaryCostRequest(bytes, nullptr));
+}
+
+
+#if defined(__APPLE__) && TARGET_OS_OSX
+namespace {
+// Keep this endpoint completely separate from the installed Converter. The
+// existing gunit_main provides a temporary profile for the dictionary engine.
+struct PrivateCostEndpoint {
+  std::string directory;
+  std::string path;
+
+  bool Create() {
+    char pattern[] = "/private/tmp/mozkey-cost-oss.XXXXXX";
+    const char* created = mkdtemp(pattern);
+    if (created == nullptr) return false;
+    directory = created;
+    path = directory + "/session.sock";
+    return true;
+  }
+
+  ~PrivateCostEndpoint() {
+    if (directory.empty()) return;
+    unlink(path.c_str());
+    unlink((path + ".lock").c_str());
+    rmdir(directory.c_str());
+  }
+};
+}  // namespace
+
+TEST_F(SessionHandlerTest, DictionaryCostDedicatedSocketOssIntegration) {
+  using namespace std::chrono_literals;
+  namespace cost = ipc::dictionary_cost;
+
+  // Load the actual OSS dataset built by Bazel (not MockDataEngineFactory).
+  auto data = DataManager::CreateFromFile(oss_request_.file_path(),
+                                          oss_request_.magic_number());
+  ASSERT_TRUE(data.ok()) << data.status();
+  auto engine = Engine::CreateEngine(std::move(data.value()));
+  ASSERT_TRUE(engine.ok()) << engine.status();
+  SessionHandler handler(std::move(engine.value()));
+  ASSERT_EQ(handler.GetDataVersion(), oss_version_);
+
+  PrivateCostEndpoint endpoint;
+  ASSERT_TRUE(endpoint.Create());
+  char image[PROC_PIDPATHINFO_MAXSIZE] = {};
+  ASSERT_GT(proc_pidpath(getpid(), image, sizeof(image)), 0);
+  const cost::Peer peer{image, getpid()};
+  // Destruction order: stop/join the worker before the endpoint and handler.
+  MacDictionaryCostService service;
+  ASSERT_TRUE(service.Start(
+      endpoint.path, peer,
+      [&handler](std::string_view request, std::string* response) {
+        return handler.ProcessDictionaryCostRequest(request, response);
+      }));
+
+  uint64_t id = 0;
+  ASSERT_TRUE(service.RunOrdinary([&] { return CreateSession(handler, &id); }));
+  ASSERT_NE(id, 0);
+  const std::string config_before =
+      config::ConfigHandler::GetSharedConfig()->SerializeAsString();
+
+  // Check actual protobuf results, not a synthetic echo or mere success code.
+  // In particular, every cost, reading, value, source, lid/rid, attributes,
+  // ordering and truncation flag must be identical to the ordinary dispatcher.
+  auto query = [&](const std::string& reading, uint32_t limit,
+                   commands::DictionaryCostLookupResult* result) {
+    SCOPED_TRACE(reading);
+    SCOPED_TRACE(limit);
+    commands::Input input;
+    input.set_type(commands::Input::LOOKUP_DICTIONARY_COST_ENTRIES);
+    auto* request = input.mutable_dictionary_cost_lookup_request();
+    request->set_reading(reading);
+    request->set_max_entries_per_source(limit);
+    commands::Command ordinary;
+    *ordinary.mutable_input() = input;
+    ASSERT_TRUE(service.RunOrdinary([&] { return handler.EvalCommand(&ordinary); }));
+    ASSERT_EQ(ordinary.output().error_code(), commands::Output::SESSION_SUCCESS);
+    ASSERT_TRUE(ordinary.output().has_dictionary_cost_lookup_result());
+    std::string bytes;
+    ASSERT_EQ(cost::Exchange(endpoint.path, peer, input.SerializeAsString(),
+                             3s, &bytes), cost::Status::kOk);
+    commands::Output output;
+    ASSERT_TRUE(output.ParseFromString(bytes));
+    ASSERT_EQ(output.error_code(), commands::Output::SESSION_SUCCESS);
+    ASSERT_TRUE(output.has_dictionary_cost_lookup_result());
+    EXPECT_FALSE(output.has_id());
+    EXPECT_FALSE(output.has_config());
+    *result = output.dictionary_cost_lookup_result();
+    EXPECT_EQ(result->SerializeAsString(),
+              ordinary.output().dictionary_cost_lookup_result().SerializeAsString());
+    EXPECT_LE(result->ByteSizeLong(), 256u * 1024u);
+    int system_count = 0;
+    int user_count = 0;
+    for (const auto& entry : result->entries()) {
+      EXPECT_TRUE(entry.has_source());
+      EXPECT_EQ(entry.reading(), reading);
+      EXPECT_FALSE(entry.value().empty());
+      EXPECT_TRUE(entry.has_cost());
+      EXPECT_TRUE(entry.has_lid());
+      EXPECT_TRUE(entry.has_rid());
+      EXPECT_TRUE(entry.has_attributes());
+      if (entry.source() == commands::DictionaryCostEntry::SYSTEM) {
+        ++system_count;
+      } else {
+        EXPECT_EQ(entry.source(), commands::DictionaryCostEntry::USER);
+        ++user_count;
+      }
+    }
+    EXPECT_LE(system_count, static_cast<int>(limit));
+    EXPECT_LE(user_count, static_cast<int>(limit));
+  };
+
+  commands::DictionaryCostLookupResult kyoto;
+  ASSERT_NO_FATAL_FAILURE(query("きょうと", 256, &kyoto));
+  ASSERT_FALSE(kyoto.entries().empty());
+  EXPECT_TRUE(std::any_of(kyoto.entries().begin(), kyoto.entries().end(),
+                          [](const auto& entry) {
+                            return entry.source() == commands::DictionaryCostEntry::SYSTEM &&
+                                   entry.value() == "京都";
+                          }));
+  commands::DictionaryCostLookupResult homophones;
+  ASSERT_NO_FATAL_FAILURE(query("こうしょう", 256, &homophones));
+  ASSERT_GT(std::count_if(homophones.entries().begin(), homophones.entries().end(),
+                         [](const auto& entry) {
+                           return entry.source() == commands::DictionaryCostEntry::SYSTEM;
+                         }), 1);
+  commands::DictionaryCostLookupResult bounded;
+  ASSERT_NO_FATAL_FAILURE(query("こうしょう", 1, &bounded));
+  EXPECT_TRUE(bounded.system_truncated());
+  commands::DictionaryCostLookupResult missing;
+  ASSERT_NO_FATAL_FAILURE(query(std::string(200, 'z'), 256, &missing));
+  EXPECT_TRUE(missing.entries().empty());
+  EXPECT_FALSE(missing.system_truncated());
+  EXPECT_FALSE(missing.user_truncated());
+
+  // The transport must not turn a forbidden command into ordinary IPC.
+  commands::Input forbidden;
+  forbidden.set_type(commands::Input::SHUTDOWN);
+  std::string bytes;
+  ASSERT_EQ(cost::Exchange(endpoint.path, peer, forbidden.SerializeAsString(),
+                           3s, &bytes), cost::Status::kOk);
+  commands::Output rejected;
+  ASSERT_TRUE(rejected.ParseFromString(bytes));
+  EXPECT_EQ(rejected.error_code(), commands::Output::SESSION_FAILURE);
+  EXPECT_FALSE(rejected.has_dictionary_cost_lookup_result());
+  EXPECT_FALSE(rejected.has_config());
+  EXPECT_EQ(config_before,
+            config::ConfigHandler::GetSharedConfig()->SerializeAsString());
+  ASSERT_TRUE(service.RunOrdinary([&] { return IsGoodSession(handler, id); }));
+
+  // Exercise real dictionary reload through the ordinary dispatch gate.
+  commands::Command reload;
+  reload.mutable_input()->set_type(commands::Input::RELOAD_AND_WAIT);
+  ASSERT_TRUE(service.RunOrdinary([&] { return handler.EvalCommand(&reload); }));
+  ASSERT_EQ(reload.output().error_code(), commands::Output::SESSION_SUCCESS);
+  commands::DictionaryCostLookupResult after_reload;
+  ASSERT_NO_FATAL_FAILURE(query("きょうと", 256, &after_reload));
+  EXPECT_EQ(kyoto.SerializeAsString(), after_reload.SerializeAsString());
+  ASSERT_TRUE(service.RunOrdinary([&] { return IsGoodSession(handler, id); }));
+
+  // An actual ordinary shutdown must stop admission to the auxiliary service.
+  commands::Command shutdown;
+  shutdown.mutable_input()->set_type(commands::Input::SHUTDOWN);
+  shutdown.mutable_input()->set_id(id);
+  EXPECT_FALSE(service.RunOrdinary([&] { return handler.EvalCommand(&shutdown); }));
+  EXPECT_FALSE(handler.IsAvailable());
+  commands::Input lookup;
+  lookup.set_type(commands::Input::LOOKUP_DICTIONARY_COST_ENTRIES);
+  lookup.mutable_dictionary_cost_lookup_request()->set_reading("きょうと");
+  EXPECT_NE(cost::Exchange(endpoint.path, peer, lookup.SerializeAsString(),
+                           3s, &bytes), cost::Status::kOk);
+  service.Stop();
+  EXPECT_EQ(cost::Exchange(endpoint.path, peer, lookup.SerializeAsString(),
+                           1s, &bytes), cost::Status::kUnavailable);
+  EXPECT_NE(access(endpoint.path.c_str(), F_OK), 0);
+}
+#endif  // __APPLE__ && TARGET_OS_OSX
 
 }  // namespace mozc

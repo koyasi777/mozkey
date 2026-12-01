@@ -1,6 +1,6 @@
 // Copyright 2026 Mozkey contributors.
 // SPDX-License-Identifier: BSD-3-Clause
-// Existing mozc_tool.exe entry point for the read-only dictionary cost viewer.
+// Tool mode entry point for the read-only dictionary cost viewer.
 // Does not construct client::Client, start servers, or persist dictionary data.
 #include <QDialog>
 #include <string>

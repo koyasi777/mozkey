@@ -16,6 +16,7 @@ namespace mozc::gui::cost_inspector {
 // A target identifies a *currently running* server. Test-only callers may
 // provide a private channel and the exact path/PID of their own child server.
 struct QueryTarget {
+  // Windows: private named-pipe channel. macOS: absolute socket path.
   std::string channel;
   std::string server_path;
   uint32_t expected_pid = 0;  // 0: require a real PID, but do not pin its value.
@@ -38,6 +39,7 @@ enum class QueryStatus {
 
 struct QueryOutcome {
   QueryStatus status = QueryStatus::kInvalidTarget;
+  // macOS reports the authenticated PID only after a completed exchange.
   uint32_t connected_server_pid = 0;
   commands::DictionaryCostLookupResult result;
 
@@ -46,8 +48,9 @@ struct QueryOutcome {
 
 // Synchronous IPC; call from a worker thread, NEVER the GUI event loop.
 // This API does not start, restart, stop, or persist anything in Mozkey.
-// A 5-second bounded Call timeout is recommended. IPCClient construction may
-// also wait for a busy named pipe; this is NOT a whole-operation deadline.
+// A 5-second timeout is recommended. On Windows, IPCClient construction may
+// also wait for a busy named pipe. On macOS, the socket exchange uses one
+// deadline (excluding target discovery and request/response serialization).
 QueryOutcome QueryDictionaryCosts(const QueryTarget& target,
                                   absl::string_view reading,
                                   uint32_t max_entries_per_source,

@@ -115,6 +115,7 @@ def TweakQtApps(top_dir: str, oss: bool) -> None:
   name = 'Mozc' if oss else 'GoogleJapaneseInput'
   sub_qt_apps = [
       'AboutDialog',
+      'DictionaryCostInspector',
       'DictionaryTool',
       'ErrorMessageDialog',
       f'{name}Prelauncher',

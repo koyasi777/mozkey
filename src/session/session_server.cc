@@ -46,6 +46,19 @@
 #include "protocol/commands.pb.h"
 #include "session/session_handler.h"
 
+#if defined(__APPLE__) && TARGET_OS_OSX
+#include <libproc.h>
+#include <limits.h>
+#include <stdlib.h>
+#include <unistd.h>
+
+#include <string_view>
+
+#include "base/const.h"
+#include "base/system_util.h"
+#include "ipc/macos_dictionary_cost_socket.h"
+#endif  // __APPLE__ && TARGET_OS_OSX
+
 namespace {
 
 #ifdef _WIN32
@@ -84,6 +97,41 @@ bool SessionServer::Connected() const {
           IPCServer::Connected());
 }
 
+#if defined(__APPLE__) && TARGET_OS_OSX
+void SessionServer::StartDictionaryCostService() {
+  namespace cost = ipc::dictionary_cost;
+  // A development binary must not claim the installed server's endpoint.
+  // Both peer paths are derived from the fixed installed bundle layout, not
+  // from environment variables or data supplied by a remote process.
+  const std::string server_bundle = SystemUtil::GetServerPath();
+  const std::string resources = SystemUtil::GetServerDirectory();
+  if (server_bundle.empty() || resources.empty()) return;
+  const std::string server =
+      server_bundle + "/Contents/MacOS/" kProductPrefix "Converter";
+  const std::string client = resources +
+      "/DictionaryCostInspector.app/Contents/MacOS/DictionaryCostInspector";
+  char expected_server[PATH_MAX] = {};
+  char expected_client[PATH_MAX] = {};
+  char current[PROC_PIDPATHINFO_MAXSIZE] = {};
+  if (realpath(server.c_str(), expected_server) == nullptr ||
+      proc_pidpath(getpid(), current, sizeof(current)) <= 0 ||
+      std::string_view(current) != expected_server ||
+      realpath(client.c_str(), expected_client) == nullptr) {
+    // Inspection is optional; an old or incomplete package must not prevent
+    // normal Japanese input from starting.
+    return;
+  }
+  if (!dictionary_cost_service_.Start(
+          cost::EndpointPath(/*create_directory=*/true), {expected_client, 0},
+          [this](std::string_view request, std::string* response) {
+            return session_handler_->ProcessDictionaryCostRequest(request,
+                                                                   response);
+          })) {
+    LOG(WARNING) << "Dictionary cost inspection endpoint unavailable";
+  }
+}
+#endif  // __APPLE__ && TARGET_OS_OSX
+
 bool SessionServer::Process(absl::string_view request, std::string* response) {
   if (!session_handler_) {
     LOG(WARNING) << "handler is not available";
@@ -97,7 +145,13 @@ bool SessionServer::Process(absl::string_view request, std::string* response) {
     return true;
   }
 
-  if (!session_handler_->EvalCommand(&command)) {
+#if defined(__APPLE__) && TARGET_OS_OSX
+  const bool available = dictionary_cost_service_.RunOrdinary(
+      [this, &command] { return session_handler_->EvalCommand(&command); });
+#else
+  const bool available = session_handler_->EvalCommand(&command);
+#endif  // __APPLE__ && TARGET_OS_OSX
+  if (!available) {
     LOG(WARNING) << "EvalCommand() returned false. Exiting the loop.";
     response->clear();
     return false;
