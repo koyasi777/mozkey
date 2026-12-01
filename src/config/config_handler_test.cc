@@ -85,7 +85,7 @@ void SetMozkeyProductDefaultsForTesting(Config* config) {
   config->set_use_live_conversion(true);
   config->set_show_live_conversion_ruby_window(true);
   config->set_show_candidate_window_on_initial_conversion(true);
-  config->set_use_direct_commit(true);
+  config->set_use_direct_commit(false);
   config->set_direct_commit_key(kExpectedMozkeyDirectCommitKey);
   config->set_use_zenz_live_correction(true);
   config->set_use_zenz_feedback_learning(true);
@@ -125,7 +125,8 @@ void ExpectMozkeyProductDefaults(const Config& config) {
   EXPECT_TRUE(config.show_live_conversion_ruby_window());
   EXPECT_TRUE(config.show_candidate_window_on_initial_conversion());
 
-  EXPECT_TRUE(config.use_direct_commit());
+  EXPECT_TRUE(config.has_use_direct_commit());
+  EXPECT_FALSE(config.use_direct_commit());
   EXPECT_EQ(config.direct_commit_key(), kExpectedMozkeyDirectCommitKey);
 
   EXPECT_TRUE(config.use_zenz_live_correction());
@@ -1048,6 +1049,27 @@ TEST_F(ConfigHandlerTest, PunctuationConversionNormalizesLegacyConfigOnReload) {
     EXPECT_TRUE(output.use_auto_conversion());
     EXPECT_FALSE(output.use_live_conversion());
     EXPECT_FALSE(output.use_zenz_live_correction());
+  }
+}
+
+TEST_F(ConfigHandlerTest, DirectCommitExplicitPreferenceSurvivesReload) {
+  TempDirectory temp_dir = testing::MakeTempDirectoryOrDie();
+  const std::string config_file =
+      FileUtil::JoinPath(temp_dir.path(), "direct_commit_preference.db");
+  ASSERT_OK(FileUtil::UnlinkIfExists(config_file));
+  ConfigHandler::SetConfigFileNameForTesting(config_file);
+  ConfigHandler::Reload();
+
+  for (const bool enabled : {true, false}) {
+    Config input = ConfigHandler::GetCopiedConfig();
+    input.set_use_direct_commit(enabled);
+    input.set_direct_commit_key(Config::DIRECT_COMMIT_QUESTION_MARK);
+    ConfigHandler::SetConfig(input);
+    ConfigHandler::Reload();
+    const Config output = ConfigHandler::GetCopiedConfig();
+    EXPECT_TRUE(output.has_use_direct_commit());
+    EXPECT_EQ(output.use_direct_commit(), enabled);
+    EXPECT_EQ(output.direct_commit_key(), Config::DIRECT_COMMIT_QUESTION_MARK);
   }
 }
 

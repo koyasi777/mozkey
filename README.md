@@ -765,6 +765,8 @@ Zenz ライブ補正では、Zenzai v3/v3.2 の特殊トークン形式に沿っ
 
 ### 句読点・記号の単打確定
 
+句読点・記号の単打確定は初期値 OFF です。ライブ変換は初期値 ON のまま、句読点・記号を入力しても未確定文字列の編集・変換を続けられます。単打確定を利用したい場合は、設定画面で有効にしてください。初期選択の対象記号は `、。？！「」` です。
+
 句読点・記号の単打確定オプションを有効にすると、設定した記号を入力した時点で未確定文字列全体をそのまま確定できます。
 
 たとえば
@@ -2293,6 +2295,8 @@ are also biased away from content-word hijacks such as `下`, `舌`, or
 are biased away from short `content + が` splits such as `子が方面`.
 
 ### Direct commit for punctuations/symbols
+
+Direct commit is OFF by default. Live conversion remains ON by default, allowing you to continue editing or converting the composition after typing punctuation or symbols. To use direct commit, enable it in the config dialog. The initially selected symbols are `、。？！「」`.
 
 With the direct-commit option enabled, configured punctuations/symbols are committed immediately.
 
