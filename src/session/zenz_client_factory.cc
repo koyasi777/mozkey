@@ -91,7 +91,11 @@ bool LaunchMacZenzScorer() {
   });
 
   size_t pid = 0;
-  if (!Process::SpawnProcess(scorer_path, "", &pid)) {
+  // The converter may concurrently create IPC descriptors and set CLOEXEC
+  // afterwards. Do not let the scorer inherit those transient descriptors.
+  if (!Process::SpawnProcessWithFileDescriptorPolicy(
+          scorer_path, "", &pid,
+          Process::FileDescriptorPolicy::kStandardStreamsOnly)) {
     LOG(ERROR) << "Failed to launch the bundled Zenz scorer";
     return false;
   }

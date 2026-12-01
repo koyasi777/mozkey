@@ -8,7 +8,23 @@
 
 #include "base/system_util.h"
 #include "base/util.h"
+#ifdef __APPLE__
+#include <TargetConditionals.h>
+#endif
+
+#ifdef _WIN32
 #include "ipc/ipc.h"
+#elif defined(__APPLE__) && TARGET_OS_OSX
+#include <sys/un.h>
+
+#include <chrono>
+#include <climits>
+#include <cstdlib>
+#include <limits>
+
+#include "base/const.h"
+#include "ipc/macos_dictionary_cost_socket.h"
+#endif
 #include "protocol/commands.pb.h"
 #include "protocol/dictionary_cost_limits.h"
 
@@ -16,6 +32,15 @@ namespace mozc::gui::cost_inspector {
 namespace {
 
 bool IsValidTarget(const QueryTarget& target) {
+#if defined(__APPLE__) && TARGET_OS_OSX
+  return !target.channel.empty() && target.channel.front() == '/' &&
+         target.channel.size() < sizeof(sockaddr_un{}.sun_path) &&
+         target.channel.find('\0') == std::string::npos &&
+         !target.server_path.empty() && target.server_path.front() == '/' &&
+         target.server_path.find('\0') == std::string::npos &&
+         target.expected_pid <=
+             static_cast<uint32_t>(std::numeric_limits<pid_t>::max());
+#else
   if (target.channel.empty() || target.channel.size() > 120 ||
       target.server_path.empty() ||
       !std::filesystem::path(target.server_path).is_absolute()) {
@@ -28,6 +53,7 @@ bool IsValidTarget(const QueryTarget& target) {
     }
   }
   return true;
+#endif
 }
 
 bool IsValidRequest(absl::string_view reading, uint32_t max_entries,
@@ -44,8 +70,19 @@ bool IsValidRequest(absl::string_view reading, uint32_t max_entries,
 }  // namespace
 
 QueryTarget QueryTarget::Production() {
-  // No access to the installed server is performed here.
+  // Resolve configuration only; do not connect to or launch the server.
+#if defined(__APPLE__) && TARGET_OS_OSX
+  const std::string bundle = SystemUtil::GetServerPath();
+  if (bundle.empty()) return {};
+  const std::string executable =
+      bundle + "/Contents/MacOS/" kProductPrefix "Converter";
+  char canonical[PATH_MAX] = {};
+  if (realpath(executable.c_str(), canonical) == nullptr) return {};
+  return {ipc::dictionary_cost::EndpointPath(/*create_directory=*/false),
+          canonical, 0};
+#else
   return {"session", SystemUtil::GetServerPath(), 0};
+#endif
 }
 
 QueryOutcome QueryDictionaryCosts(const QueryTarget& target,
@@ -81,7 +118,9 @@ QueryOutcome QueryDictionaryCosts(const QueryTarget& target,
     return outcome;  // Do not transmit the query to the wrong process.
   }
   outcome.connected_server_pid = peer_pid;
+#endif
 
+#if defined(_WIN32) || (defined(__APPLE__) && TARGET_OS_OSX)
   commands::Input input;
   input.set_type(commands::Input::LOOKUP_DICTIONARY_COST_ENTRIES);
   auto* req = input.mutable_dictionary_cost_lookup_request();
@@ -93,10 +132,47 @@ QueryOutcome QueryDictionaryCosts(const QueryTarget& target,
     return outcome;
   }
   std::string response;
+#ifdef _WIN32
   if (!client.Call(request, &response, timeout)) {
     outcome.status = QueryStatus::kTransportError;
     return outcome;
   }
+#else
+  namespace cost = ipc::dictionary_cost;
+  // Round positive sub-millisecond durations up to the transport resolution.
+  int64_t milliseconds = absl::ToInt64Milliseconds(timeout);
+  if (absl::Milliseconds(milliseconds) < timeout) ++milliseconds;
+  pid_t verified_pid = 0;
+  const cost::Status status = cost::Exchange(
+      target.channel, {target.server_path, static_cast<pid_t>(target.expected_pid)},
+      request, std::chrono::milliseconds(milliseconds), &response, &verified_pid);
+  switch (status) {
+    case cost::Status::kOk:
+      break;
+    case cost::Status::kUnavailable:
+      outcome.status = QueryStatus::kServerUnavailable;
+      return outcome;
+    case cost::Status::kPeerMismatch:
+      outcome.status = QueryStatus::kPeerMismatch;
+      return outcome;
+    case cost::Status::kInvalidFrame:
+      outcome.status = QueryStatus::kMalformedResponse;
+      return outcome;
+    case cost::Status::kHandlerRejected:
+      outcome.status = QueryStatus::kServerRejected;
+      return outcome;
+    case cost::Status::kIoError:
+    case cost::Status::kTimeout:
+    case cost::Status::kIdle:
+      outcome.status = QueryStatus::kTransportError;
+      return outcome;
+  }
+  if (verified_pid <= 0) {
+    outcome.status = QueryStatus::kPeerMismatch;
+    return outcome;
+  }
+  outcome.connected_server_pid = static_cast<uint32_t>(verified_pid);
+#endif
   if (response.size() > commands::kDictionaryCostMaxResponseBytes + 4096) {
     outcome.status = QueryStatus::kMalformedResponse;
     return outcome;
@@ -128,8 +204,24 @@ QueryOutcome QueryDictionaryCosts(const QueryTarget& target,
 QueryOutcome QueryRunningMozkey(absl::string_view reading,
                                uint32_t max_entries_per_source,
                                absl::Duration timeout) {
+#if defined(__APPLE__) && TARGET_OS_OSX
+  QueryOutcome outcome;
+  if (!IsValidRequest(reading, max_entries_per_source, timeout)) {
+    outcome.status = QueryStatus::kInvalidInput;
+    return outcome;
+  }
+  const QueryTarget target = QueryTarget::Production();
+  if (!target.server_path.empty() && target.channel.empty()) {
+    // An absent private socket directory is normal when no server has run.
+    // Never create it or try the ordinary (activating) Mach IPC path.
+    outcome.status = QueryStatus::kServerUnavailable;
+    return outcome;
+  }
+  return QueryDictionaryCosts(target, reading, max_entries_per_source, timeout);
+#else
   return QueryDictionaryCosts(QueryTarget::Production(), reading,
                               max_entries_per_source, timeout);
+#endif
 }
 
 }  // namespace mozc::gui::cost_inspector

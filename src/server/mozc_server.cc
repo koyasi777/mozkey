@@ -44,6 +44,10 @@
 #include "base/vlog.h"
 #include "session/session_server.h"
 
+#ifdef __APPLE__
+#include <TargetConditionals.h>
+#endif  // __APPLE__
+
 #ifdef _WIN32
 #include <windows.h>
 #endif  // _WIN32
@@ -108,6 +112,10 @@ int MozcServer::Run() {
       LOG(ERROR) << "SessionServer initialization failed";
       return -1;
     }
+
+#if defined(__APPLE__) && TARGET_OS_OSX
+    g_session_server->StartDictionaryCostService();
+#endif  // __APPLE__ && TARGET_OS_OSX
 
 #if defined(_WIN32)
     // On Windows, ShutdownSessionCallback is not called intentionally in order

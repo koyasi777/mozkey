@@ -41,7 +41,7 @@ mozc_cc_qt_library(
     ],
 )
 
-# Production-facing mode entry point; not a separate packaged executable.
+# Production-facing mode entry point for the shared tool executable.
 mozc_cc_qt_library(
     name = "dictionary_cost_tool",
     srcs = ["dictionary_cost_libmain.cc"],
@@ -66,12 +66,17 @@ mozc_cc_library(
     deps = [
         "//base:system_util",
         "//base:util",
-        "//ipc",
         "//protocol:commands_cc_proto",
         "//protocol:dictionary_cost_limits",
         "@com_google_absl//absl/strings",
         "@com_google_absl//absl/time",
-    ],
+    ] + mozc_select(
+        macos = [
+            "//base:const",
+            "//ipc:macos_dictionary_cost_socket",
+        ],
+        windows = ["//ipc"],
+    ),
 )
 
 mozc_cc_test(
@@ -84,6 +89,21 @@ mozc_cc_test(
         "//base/win32:wide_char",
         "//testing:gunit_main",
         "//testing:mozctest",
+        "@com_google_absl//absl/time",
+    ],
+)
+
+mozc_cc_test(
+    name = "query_client_macos_test",
+    size = "small",
+    srcs = ["query_client_macos_test.cc"],
+    target_compatible_with = ["@platforms//os:macos"],
+    deps = [
+        ":query_client",
+        "//ipc:macos_dictionary_cost_socket",
+        "//protocol:commands_cc_proto",
+        "//protocol:dictionary_cost_limits",
+        "//testing:gunit_main",
         "@com_google_absl//absl/time",
     ],
 )

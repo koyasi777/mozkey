@@ -85,6 +85,27 @@ mozc_cc_library(
     ),
 )
 
+# Non-activating, bounded transport for the macOS dictionary cost inspector.
+mozc_cc_library(
+    name = "macos_dictionary_cost_socket",
+    srcs = ["macos_dictionary_cost_socket.cc"],
+    hdrs = ["macos_dictionary_cost_socket.h"],
+    linkopts = ["-lbsm"],
+    target_compatible_with = ["@platforms//os:macos"],
+    visibility = [
+        "//gui/dictionary_cost_inspector:__pkg__",
+        "//session:__pkg__",
+    ],
+)
+
+mozc_cc_test(
+    name = "macos_dictionary_cost_socket_test",
+    size = "small",
+    srcs = ["macos_dictionary_cost_socket_test.cc"],
+    target_compatible_with = ["@platforms//os:macos"],
+    deps = [":macos_dictionary_cost_socket"],
+)
+
 proto_library(
     name = "ipc_proto",
     srcs = ["ipc.proto"],

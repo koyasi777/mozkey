@@ -164,7 +164,9 @@ absl::string_view GetModeId(CompositionMode mode) {
 // The IDs are assigned by mozc_macos_qt_application in bazel/qt.bzl,
 // using MACOS_BUNDLE_ID_PREFIX from config.bzl. Match only dictionary tools.
 bool ShouldSuppressLiveConversion(absl::string_view bundle_id) {
-  return bundle_id == "org.mozc.inputmethod.Japanese.Tool.DictionaryTool" ||
+  return bundle_id ==
+             "org.mozc.inputmethod.Japanese.Tool.DictionaryCostInspector" ||
+         bundle_id == "org.mozc.inputmethod.Japanese.Tool.DictionaryTool" ||
          bundle_id == "org.mozc.inputmethod.Japanese.Tool.WordRegisterDialog";
 }
 

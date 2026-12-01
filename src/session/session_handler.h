@@ -72,6 +72,13 @@ class SessionHandler {
 
   bool EvalCommand(commands::Command* command);
 
+  // Dedicated, read-only dictionary-cost wire endpoint. Never dispatches
+  // arbitrary commands, updates session state, or runs EvalCommand's hooks.
+  // Returns whether a response was serialized (including SESSION_FAILURE).
+  // The caller must serialize this operation with ordinary SessionHandler use.
+  bool ProcessDictionaryCostRequest(absl::string_view request,
+                                    std::string* response) const;
+
   // Starts watch dog timer to cleanup sessions.
   void StartWatchDog();
 
