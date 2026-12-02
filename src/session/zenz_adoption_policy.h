@@ -40,6 +40,10 @@
 
 namespace mozc::session {
 
+// Developer switch: keep geographic detection and the legacy guard intact.
+// Re-enable to restore the existing system geographic-name protection.
+inline constexpr bool kProtectSystemGeographicNames = false;
+
 // A surface that normal Mozc live conversion has already selected from a
 // user-dictionary candidate.  Zenz live correction is allowed to improve the
 // surrounding sentence, but must not silently destroy these surfaces.

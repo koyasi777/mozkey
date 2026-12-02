@@ -27614,6 +27614,86 @@ TEST_F(SessionTest, ZenzUserDictionaryRealEngineSelectedWord) {
 }
 
 // Exercise the real Session span builder with fixed converter evidence.
+TEST_F(SessionTest, ZenzGeographicProtectionSwitch) {
+  struct Case {
+    const char* key;
+    const char* value;
+    bool geographic;
+    bool full_name;
+    bool user_dictionary;
+    bool expected_protection;
+  };
+  const Case cases[] = {
+      {"きょうと", "京都", true, false, false,
+       kProtectSystemGeographicNames},
+      {"やまぐちけん", "山口県", true, false, false,
+       kProtectSystemGeographicNames},
+      {"やまぐち", "山口", false, false, false, true},
+      {"みかみあい", "見上愛", false, true, false, true},
+      {"さとうしょうじ", "佐藤商事", false, false, false, true},
+      {"きょうと", "京都", false, false, true, true},
+  };
+  for (const Case& test_case : cases) {
+    SCOPED_TRACE(test_case.value);
+    MockEngine engine;
+    auto backend = std::make_shared<MockConverter>();
+    EXPECT_CALL(engine, CreateEngineConverter).WillRepeatedly([backend]() {
+      return std::make_unique<engine::EngineConverter>(backend);
+    });
+    Session session(engine);
+    SessionTestPeer peer(session);
+    InitSessionToPrecomposition(&session);
+    config::Config config;
+    config::ConfigHandler::GetDefaultConfig(&config);
+    config.set_use_live_conversion(false);
+    config.set_live_conversion_min_key_length(1);
+    config.set_use_zenz_live_correction(true);
+    config.set_use_zenz_feedback_reuse(false);
+    config.set_defer_live_conversion_display_until_zenz_result(false);
+    config.set_zenz_live_correction_min_key_length(100);
+    session.SetConfig(config);
+
+    const std::string reading = test_case.key;
+    const std::string value = test_case.value;
+    Segments segments;
+    Segment* segment = segments.add_segment();
+    segment->set_key(reading);
+    converter::Candidate* candidate = AddCandidate(reading, value, segment);
+    if (test_case.user_dictionary) {
+      candidate->attributes |= converter::Attribute::USER_DICTIONARY;
+      candidate->user_dictionary_spans.push_back(
+          {0, 0, reading, value, 10, 11});
+    } else {
+      candidate->proper_noun_spans.push_back(
+          {0, 0, reading, value, {reading}, test_case.full_name,
+           test_case.geographic});
+    }
+    commands::Command command;
+    InsertCharacterString(reading, std::string(reading.size(), 'a'), &session,
+                          &command);
+    ASSERT_EQ(session.context().composer().GetQueryForConversion(), reading);
+    ASSERT_EQ(session.context().state(), ImeContext::COMPOSITION);
+    command.Clear();
+    EXPECT_CALL(*backend, StartConversion(_, _))
+        .Times(1)
+        .WillOnce(DoAll(SetArgPointee<1>(segments), Return(true)));
+    config.set_use_live_conversion(true);
+    session.SetConfig(config);
+    ASSERT_TRUE(peer.MaybeStartLiveConversion(&command));
+    ASSERT_EQ(peer.live_conversion_key_(), reading);
+    ASSERT_EQ(peer.live_conversion_value_(), value);
+    const auto& spans = peer.live_conversion_protected_spans_();
+    ASSERT_EQ(spans.size(), test_case.expected_protection ? 1u : 0u);
+    if (test_case.expected_protection) {
+      EXPECT_EQ(spans.front().value, value);
+      EXPECT_EQ(spans.front().tier,
+                test_case.user_dictionary
+                    ? ProtectedConversionSpan::Tier::kUserPreferred
+                    : ProtectedConversionSpan::Tier::kSystemProperNoun);
+    }
+  }
+}
+
 TEST_F(SessionTest, ZenzUserDictionaryProtectionSources) {
   class PrefixLookupConverter : public MockConverter {
    public:
