@@ -1258,6 +1258,7 @@ TEST_F(NBestGeneratorTest, GeographicCompoundRequiresMatchingPOSAndEnding) {
       EXPECT_EQ(candidate.proper_noun_spans[0].key_offset, 0u);
       EXPECT_EQ(candidate.proper_noun_spans[0].value_offset, 0u);
       EXPECT_FALSE(candidate.proper_noun_spans[0].verified_personal_full_name);
+      EXPECT_TRUE(candidate.proper_noun_spans[0].is_geographic_name);
     }
   };
 
@@ -1337,6 +1338,46 @@ TEST_F(NBestGeneratorTest, GeographicCompoundSpanDoesNotIncludeSurroundingText) 
   EXPECT_EQ(candidate.value, "今日は相生市に行く");
 }
 
+TEST_F(NBestGeneratorTest, GeographicNameClassificationPreservesOtherNames) {
+  auto fixture = std::make_unique<MockDataAndImmutableConverter>();
+  const auto& pos = fixture->GetPosMatcher();
+  for (bool geographic : {false, true}) {
+    for (bool company_suffix : {false, true}) {
+      SCOPED_TRACE(geographic);
+      SCOPED_TRACE(company_suffix);
+      Lattice lattice;
+      lattice.SetKey(company_suffix ? "やまぐちしょうじ" : "やまぐち");
+      auto* name = lattice.NewNode();
+      name->key = "やまぐち";
+      name->value = "山口";
+      name->lid = name->rid = geographic ? pos.GetGeographicProperNounId()
+                                        : pos.GetLastNameId();
+      lattice.Insert(0, name);
+      std::vector<const Node*> selected = {name};
+      if (company_suffix) {
+        auto* suffix = lattice.NewNode();
+        suffix->key = "しょうじ";
+        suffix->value = "商事";
+        suffix->lid = suffix->rid = pos.GetGeneralNounId();
+        lattice.Insert(name->key.size(), suffix);
+        selected.push_back(suffix);
+      }
+      auto generator = fixture->CreateNBestGenerator(
+          lattice, ConvReq(ConversionRequest::CONVERSION));
+      NBestGeneratorTestPeer peer(*generator);
+      Candidate candidate;
+      peer.MakeCandidate(candidate, 0, 0, 0,
+                         absl::Span<const Node* const>(selected.data(),
+                                                       selected.size()));
+      ASSERT_EQ(candidate.proper_noun_spans.size(), 1u);
+      const auto& span = candidate.proper_noun_spans.front();
+      EXPECT_EQ(span.value, company_suffix ? "山口商事" : "山口");
+      EXPECT_EQ(span.is_geographic_name, geographic && !company_suffix);
+      EXPECT_FALSE(span.verified_personal_full_name);
+    }
+  }
+}
+
 TEST_F(NBestGeneratorTest, AmbiguousCityHasSameFullSpanForOneOrTwoNodes) {
   auto fixture = std::make_unique<MockDataAndImmutableConverter>();
   const auto& pos = fixture->GetPosMatcher();
@@ -1362,6 +1403,7 @@ TEST_F(NBestGeneratorTest, AmbiguousCityHasSameFullSpanForOneOrTwoNodes) {
     ASSERT_EQ(candidate.proper_noun_spans.size(), 1u);
     EXPECT_EQ(candidate.proper_noun_spans[0].key, "あきたし");
     EXPECT_EQ(candidate.proper_noun_spans[0].value, "秋田市");
+    EXPECT_TRUE(candidate.proper_noun_spans[0].is_geographic_name);
     EXPECT_EQ(candidate.proper_noun_spans[0].token_readings,
               (std::vector<std::string>{"あきたし"}));
   }
@@ -1391,6 +1433,7 @@ TEST_F(NBestGeneratorTest, AmbiguousCityHasSameFullSpanForOneOrTwoNodes) {
     ASSERT_EQ(candidate.proper_noun_spans.size(), 1u);
     EXPECT_EQ(candidate.proper_noun_spans[0].key, "あきたし");
     EXPECT_EQ(candidate.proper_noun_spans[0].value, "秋田市");
+    EXPECT_TRUE(candidate.proper_noun_spans[0].is_geographic_name);
     EXPECT_EQ(candidate.proper_noun_spans[0].token_readings,
               (std::vector<std::string>{"あきた", "し"}));
   }

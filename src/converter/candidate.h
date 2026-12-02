@@ -73,6 +73,9 @@ struct ProperNounSpan {
   // A verified surname+given-name structure, not merely a proper-noun POS.
   // Allows strong full-name evidence despite ambiguous component readings.
   bool verified_personal_full_name = false;
+  // True only for a wholly geographic selected expression. Mixed names keep
+  // the existing protection policy.
+  bool is_geographic_name = false;
 };
 
 // User-dictionary lexical material observed on an N-best node path.
