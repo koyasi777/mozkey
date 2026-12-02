@@ -43,7 +43,7 @@ REVISION = 100
 # User-facing Mozkey release version.  This is shown in the About dialog and
 # should match the GitHub release tag without the leading "v".
 MOZKEY_RELEASE_VERSION_MAJOR = 1
-MOZKEY_RELEASE_VERSION_MINOR = 1
+MOZKEY_RELEASE_VERSION_MINOR = 2
 MOZKEY_RELEASE_VERSION_PATCH = 0
 
 # macOS bundle and installer versions must advance beyond existing Mozc builds
@@ -77,4 +77,4 @@ ENGINE_VERSION = 25
 # data set file.  DATA_VERSION can be incremented without updating
 # ENGINE_VERSION as long as it's compatible with the engine.
 # This version should be reset to 0 when ENGINE_VERSION is incremented.
-DATA_VERSION = 0
+DATA_VERSION = 1
