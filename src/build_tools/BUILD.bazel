@@ -209,6 +209,18 @@ py_test(
     deps = [":vs_util"],
 )
 
+py_test(
+    name = "build_qt_sdk_test",
+    size = "small",
+    srcs = [
+        "build_qt.py",
+        "build_qt_sdk_test.py",
+        "progress_printer.py",
+    ],
+    imports = ["."],
+    deps = [":vs_util"],
+)
+
 mozc_py_library(
     name = "create_bazel_vendor_lib",
     srcs = ["create_bazel_vendor.py"],

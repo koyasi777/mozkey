@@ -498,6 +498,12 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         '--vcvarsall_path', help='Path of vcvarsall.bat', type=str, default=None
     )
+    parser.add_argument(
+        '--windows_sdk_version',
+        help='Full Windows SDK version for both host and target (optional)',
+        type=str,
+        default=None,
+    )
   elif is_mac():
     parser.add_argument(
         '--macos_cpus',
@@ -509,7 +515,10 @@ def parse_args() -> argparse.Namespace:
         type=str,
         default=None,
     )
-  return parser.parse_args()
+  args = parser.parse_args()
+  if getattr(args, 'windows_sdk_version', None) == '':
+    parser.error('--windows_sdk_version must not be empty')
+  return args
 
 
 def get_ninja_dir(args: argparse.Namespace) -> Union[pathlib.Path, None]:
@@ -673,11 +682,37 @@ def exec_command(
     subprocess.run(command, shell=False, check=True, cwd=cwd, env=env)
 
 
-def build_host_on_windows(args: argparse.Namespace) -> None:
+def get_windows_build_environments(
+    args: argparse.Namespace,
+) -> tuple[dict[str, str], dict[str, str]]:
+  """Resolve both Visual Studio environments before modifying Qt outputs."""
+  host_machine = platform.uname().machine
+  host_arch = normalize_win_arch(host_machine)
+  target_arch = normalize_win_arch(args.target_arch)
+  target = host_arch if host_arch == target_arch else f'{host_arch}_{target_arch}'
+
+  def get_environment(arch: str) -> dict[str, str]:
+    env = get_vs_env_vars(
+        arch, args.vcvarsall_path, windows_sdk_version=args.windows_sdk_version
+    )
+    sdk = next(
+        (v for k, v in env.items() if k.upper() == 'WINDOWSSDKVERSION'),
+        'not reported',
+    ).rstrip('\\/')
+    print(f'Windows SDK ({arch}): {sdk}')
+    return env
+
+  return get_environment(host_machine.lower()), get_environment(target)
+
+
+def build_host_on_windows(
+    args: argparse.Namespace, env: dict[str, str]
+) -> None:
   """Build Qt host tools from the source code on Windows.
 
   Args:
     args: build options to be used to customize configure options of Qt.
+    env: Visual Studio environment for this build architecture.
 
   Raises:
     FileNotFoundError: when any required file is not found.
@@ -689,9 +724,6 @@ def build_host_on_windows(args: argparse.Namespace) -> None:
 
   if not (args.dryrun or qt_src_dir.exists()):
     raise FileNotFoundError('Could not find qt_src_dir=%s' % qt_src_dir)
-
-  arch = platform.uname().machine.lower()
-  env = get_vs_env_vars(arch, args.vcvarsall_path)
 
   # Use locally checked out ninja.exe if exists.
   ninja_dir = get_ninja_dir(args)
@@ -750,11 +782,14 @@ def normalize_win_arch(arch: str) -> str:
   return normalized
 
 
-def build_on_windows(args: argparse.Namespace) -> None:
+def build_on_windows(
+    args: argparse.Namespace, env: dict[str, str]
+) -> None:
   """Build Qt from the source code on Windows.
 
   Args:
     args: build options to be used to customize configure options of Qt.
+    env: Visual Studio environment for this build architecture.
 
   Raises:
     FileNotFoundError: when any required file is not found.
@@ -767,11 +802,6 @@ def build_on_windows(args: argparse.Namespace) -> None:
 
   if not (args.dryrun or qt_src_dir.exists()):
     raise FileNotFoundError('Could not find qt_src_dir=%s' % qt_src_dir)
-
-  host_arch = normalize_win_arch(platform.uname().machine)
-  target_arch = normalize_win_arch(args.target_arch)
-  arch = host_arch if host_arch == target_arch else f'{host_arch}_{target_arch}'
-  env = get_vs_env_vars(arch, args.vcvarsall_path)
 
   # Use locally checked out ninja.exe if exists.
   ninja_dir = get_ninja_dir(args)
@@ -897,8 +927,9 @@ def main():
     build_host_on_mac(args)
     build_on_mac(args)
   elif is_windows():
-    build_host_on_windows(args)
-    build_on_windows(args)
+    host_env, target_env = get_windows_build_environments(args)
+    build_host_on_windows(args, host_env)
+    build_on_windows(args, target_env)
 
 
 if __name__ == '__main__':
