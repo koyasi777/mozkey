@@ -37,17 +37,29 @@ bool EnsureDirectory(const std::wstring& path) {
   return ::GetLastError() == ERROR_ALREADY_EXISTS;
 }
 
+std::string WideToUtf8ForTest(const std::wstring& wide) {
+  if (wide.empty()) {
+    return "";
+  }
+  const int len = ::WideCharToMultiByte(CP_UTF8, 0, wide.data(),
+                                        static_cast<int>(wide.size()), nullptr,
+                                        0, nullptr, nullptr);
+  if (len <= 0) {
+    return "";
+  }
+  std::string utf8(len, '\0');
+  ::WideCharToMultiByte(CP_UTF8, 0, wide.data(), static_cast<int>(wide.size()),
+                        utf8.data(), len, nullptr, nullptr);
+  return utf8;
+}
+
+// The Windows feedback store lives in the Mozc user profile directory
+// (SystemUtil::GetUserProfileDirectory()), so this fixture redirects the user
+// profile instead of %USERPROFILE%.
 class ScopedUserProfileForZenzFeedbackStoreTest {
  public:
-  ScopedUserProfileForZenzFeedbackStoreTest() {
-    wchar_t old_profile[32767] = {};
-    const DWORD old_len =
-        ::GetEnvironmentVariableW(L"USERPROFILE", old_profile, 32767);
-    if (old_len > 0 && old_len < 32767) {
-      has_old_profile_ = true;
-      old_profile_.assign(old_profile, old_len);
-    }
-
+  ScopedUserProfileForZenzFeedbackStoreTest()
+      : old_profile_dir_(SystemUtil::GetUserProfileDirectory()) {
     wchar_t temp_path[MAX_PATH] = {};
     const DWORD temp_len = ::GetTempPathW(MAX_PATH, temp_path);
     if (temp_len == 0 || temp_len >= MAX_PATH) {
@@ -60,44 +72,29 @@ class ScopedUserProfileForZenzFeedbackStoreTest {
         std::to_wstring(::GetCurrentProcessId()) + L"_" +
         std::to_wstring(::GetTickCount64());
 
-    const std::wstring app_data_dir = JoinPath(profile_dir_, L"AppData");
-    const std::wstring local_low_dir = JoinPath(app_data_dir, L"LocalLow");
-
-    if (!EnsureDirectory(profile_dir_) ||
-        !EnsureDirectory(app_data_dir) ||
-        !EnsureDirectory(local_low_dir)) {
+    if (!EnsureDirectory(profile_dir_)) {
       return;
     }
 
-    ok_ = ::SetEnvironmentVariableW(L"USERPROFILE", profile_dir_.c_str());
+    const std::string profile_dir_utf8 = WideToUtf8ForTest(profile_dir_);
+    if (profile_dir_utf8.empty()) {
+      return;
+    }
+    SystemUtil::SetUserProfileDirectory(profile_dir_utf8);
+    ok_ = true;
   }
 
   ~ScopedUserProfileForZenzFeedbackStoreTest() {
-    if (has_old_profile_) {
-      ::SetEnvironmentVariableW(L"USERPROFILE", old_profile_.c_str());
-    } else {
-      ::SetEnvironmentVariableW(L"USERPROFILE", nullptr);
-    }
+    SystemUtil::SetUserProfileDirectory(old_profile_dir_);
 
-    const std::wstring app_data_dir = JoinPath(profile_dir_, L"AppData");
-    const std::wstring local_low_dir = JoinPath(app_data_dir, L"LocalLow");
-    const std::wstring mozc_dir = JoinPath(local_low_dir, L"Mozc");
-    const std::wstring feedback_path = JoinPath(mozc_dir, L"zenz_feedback.tsv");
-
-    ::DeleteFileW(feedback_path.c_str());
-    ::RemoveDirectoryW(mozc_dir.c_str());
-    ::RemoveDirectoryW(local_low_dir.c_str());
-    ::RemoveDirectoryW(app_data_dir.c_str());
+    ::DeleteFileW(feedback_path().c_str());
     ::RemoveDirectoryW(profile_dir_.c_str());
   }
 
   bool ok() const { return ok_; }
 
   std::wstring feedback_path() const {
-    const std::wstring app_data_dir = JoinPath(profile_dir_, L"AppData");
-    const std::wstring local_low_dir = JoinPath(app_data_dir, L"LocalLow");
-    const std::wstring mozc_dir = JoinPath(local_low_dir, L"Mozc");
-    return JoinPath(mozc_dir, L"zenz_feedback.tsv");
+    return JoinPath(profile_dir_, L"zenz_feedback.tsv");
   }
 
   std::wstring temp_file_path(const std::string& name) const {
@@ -106,8 +103,7 @@ class ScopedUserProfileForZenzFeedbackStoreTest {
 
  private:
   bool ok_ = false;
-  bool has_old_profile_ = false;
-  std::wstring old_profile_;
+  std::string old_profile_dir_;
   std::wstring profile_dir_;
 };
 
@@ -638,7 +634,7 @@ TEST(ZenzFeedbackStoreTest, GetAcceptedCandidatesAcceptsUtf8Bom) {
 
   ZenzFeedbackStore store;
 
-  // Create %USERPROFILE%\AppData\LocalLow\Mozc first.  This test intentionally
+  // Create the feedback directory first.  This test intentionally
   // overwrites the TSV directly to simulate a file saved by tools/editors that
   // write UTF-8 with BOM.
   store.RecordAccepted("__mkdir__", "empty", "__mkdir__");
