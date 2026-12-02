@@ -830,7 +830,7 @@ TEST_F(EngineConverterTest, SelectedProperNounSpansUseAbsoluteOffsets) {
   converter::Candidate* candidate =
       segments.mutable_conversion_segment(1)->mutable_candidate(0);
   candidate->proper_noun_spans.push_back(
-      {0, 0, "とうきょう", "東京", {"とうきょう"}});
+      {0, 0, "とうきょう", "東京", {"とうきょう"}, false, true});
 
   SetSegments(segments, &converter);
   SetState(EngineConverterInterface::CONVERSION, &converter);
@@ -839,6 +839,7 @@ TEST_F(EngineConverterTest, SelectedProperNounSpansUseAbsoluteOffsets) {
   ASSERT_EQ(spans.size(), 1);
   EXPECT_EQ(spans[0].key, "とうきょう");
   EXPECT_EQ(spans[0].value, "東京");
+  EXPECT_TRUE(spans[0].is_geographic_name);
   EXPECT_EQ(spans[0].key_offset, std::string("きのう").size());
   EXPECT_EQ(spans[0].value_offset, std::string("昨日").size());
 }
