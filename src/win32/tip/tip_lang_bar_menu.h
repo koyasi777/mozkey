@@ -184,9 +184,9 @@ class TipLangBarButton : public TipComImplements<ITfLangBarItemButton,
   // Returns true if the attribute is menu button.
   bool IsMenuButton() const;
 
-  // Sets if context menu is enabled or not. Is setting affects only when
-  // IsMenuButton() returns false.
-  void SetContextMenuEnabled(bool enabled);
+  // Enables the full context menu. Otherwise only context-independent tools
+  // are available. Applies only to non-menu buttons.
+  void SetFullContextMenuEnabled(bool enabled);
 
   wil::com_ptr_nothrow<ITfLangBarItemSink> item_sink_;
   // Save the TipLangBarCallback object that owns this button to prevent the
@@ -206,9 +206,9 @@ class TipLangBarButton : public TipComImplements<ITfLangBarItemButton,
   // menu.
   DWORD status_;
 
-  // Represents if context menu is enabled or not. This flag is not used when
-  // IsMenuButton() returns true.
-  bool context_menu_enabled_;
+  // Whether context-dependent commands are available in the popup menu.
+  // This flag is not used when IsMenuButton() returns true.
+  bool full_context_menu_enabled_;
 };
 
 // Represents the common operations for a button-menu item with an icon in the
