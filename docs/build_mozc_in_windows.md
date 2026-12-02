@@ -201,10 +201,11 @@ python build_tools/build_qt.py --release --confirm_license
 
 Omit `--confirm_license` to review and accept the Qt license interactively.
 Qt must be built for the target architecture (see Cross compilation below).
-On Windows the Qt script invokes Visual Studio's build environment for host
-and target separately. It does not use `BAZEL_WINSDK_FULL_VERSION` to select
-the SDK. A complete automatically selected SDK is required for these Qt
-commands. See Selecting a Windows SDK version below if configuration fails.
+On Windows the Qt script resolves Visual Studio's build environments for host
+and target before extracting Qt sources. It selects the SDK automatically by
+default; use `--windows_sdk_version` to select an installed SDK for both.
+`BAZEL_WINSDK_FULL_VERSION` alone does not select the Qt SDK. See Selecting a
+Windows SDK version below if configuration fails.
 
 ### Build Mozkey
 
@@ -315,7 +316,7 @@ See the Windows Zenz runtime contract for the current architecture guarantees.
 
 ### Selecting a Windows SDK version
 
-Qt and Bazel do not currently share a single SDK selection mechanism. For
+Qt and Bazel expose separate SDK selection options. For
 example, a newer installed SDK may contain `dbghelp.lib` for x86 and x64 but
 lack it for ARM64. Universal builds may then fail at an ARM64 link action
 with `could not open 'dbghelp.lib'`, even though the ordinary x64 build works.
@@ -344,11 +345,33 @@ the existing automatic selection is retained.
 
 #### Qt SDK selection and troubleshooting
 
-`build_tools/build_qt.py` currently obtains its SDK through `vcvarsall.bat`
-without passing an explicit SDK version to `get_vs_env_vars()`. The Bazel
-override above therefore does not select the Qt SDK. On an x64 host, you can
-inspect the default ARM64 cross-build environment from `src/` without
-building Qt:
+Use the Windows-only `--windows_sdk_version` option to request a full
+installed SDK version for both Qt host tools and target libraries. Without
+this option, Visual Studio selects the SDK as before. The script verifies
+that both environments select the requested version before extracting Qt
+sources. This verifies selection, not the presence of every library needed
+by the Qt build. No SDK fallback is performed for an explicit request.
+
+For example, from `src/` on an x64 host (use a complete SDK installed locally),
+select the same version for Qt and the ARM64 Bazel package:
+
+```powershell
+$sdk = '10.0.26100.0'
+$previousSdk = $env:BAZEL_WINSDK_FULL_VERSION
+try {
+    $env:BAZEL_WINSDK_FULL_VERSION = $sdk
+    python build_tools/build_qt.py --release --confirm_license --target_arch=arm64 --windows_sdk_version=$sdk
+    if ($LASTEXITCODE -ne 0) { throw 'Qt build failed.' }
+    bazelisk build package --config oss_windows --config release_build --platforms=//:windows-arm64
+    if ($LASTEXITCODE -ne 0) { throw 'Package build failed.' }
+} finally {
+    $env:BAZEL_WINSDK_FULL_VERSION = $previousSdk
+}
+```
+
+The CLI option does not modify the Bazel environment, and the Bazel override
+does not select the Qt SDK. On an x64 host, you can inspect the default ARM64
+cross-build environment from `src/` without building Qt:
 
 ```powershell
 python -B -c "import sys; sys.path.insert(0, 'build_tools'); from vs_util import get_vs_env_vars; e = {k.upper(): v for k, v in get_vs_env_vars('x64_arm64').items()}; print(e['WINDOWSSDKVERSION']); print(e['LIB'])"
@@ -358,10 +381,10 @@ If CMake's compiler check fails with `LNK1104` for `gdi32.lib` or another SDK
 library, inspect the actual target architecture, selected SDK and `LIB`
 paths. For example, check `Lib/<sdk-version>/um/arm64` under the selected
 Windows Kits root. Confirm that the relevant SDK libraries exist and can be
-resolved from that environment. Repair or complete the SDK installation so
-that Visual Studio's automatically selected environment is usable, or use a
-separate build environment with a complete SDK. Then rerun the normal Qt
-command. Do not copy libraries between SDK versions or disable CMake's
+resolved from that environment. Repair or complete the SDK installation, or
+explicitly select a different complete installed SDK with
+`--windows_sdk_version`. Then rerun the Qt command. Do not copy libraries
+between SDK versions or disable CMake's
 compiler checks. Preserve the original Qt failure log and CMake diagnostic
 files before retrying: the script re-extracts Qt sources on a new invocation.
 
