@@ -144,7 +144,7 @@ class BuildQtSdkTest(unittest.TestCase):
             self.assertEqual(env['WINDOWSSDKVERSION'], '10.0.26100.0\\')
             self.assertTrue(call.kwargs['dryrun'])
           if label == 'target':
-            self.assertEqual(env['QT_HOST_PATH'], str(root / 'host'))
+            self.assertEqual(env['QT_HOST_PATH'], str((root / 'host').resolve()))
 
 
 if __name__ == '__main__':
