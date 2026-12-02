@@ -385,7 +385,7 @@ TipLangBarButton::TipLangBarButton(
     const GUID& guid, bool is_menu, bool show_in_tray)
     : lang_bar_callback_(std::move(lang_bar_callback)),
       status_(0),
-      context_menu_enabled_(true) {
+      full_context_menu_enabled_(true) {
   // Initialize its TF_LANGBARITEMINFO object, which contains the properties of
   // this item and is copied to the TSF manager in GetInfo() function.
   item_info_.clsidService = TsfProfile::GetTextServiceGuid();
@@ -454,10 +454,21 @@ STDMETHODIMP TipLangBarButton::OnClick(TfLBIClick click, POINT point,
     return lang_bar_callback_->OnItemClick(item_info_.szDescription);
   }
 
-  // If context menu is disabled, do nothing.
-  if (!context_menu_enabled_) {
-    return S_OK;
-  }
+  // A disabled input context must not prevent access to management tools.
+  // Use an allowlist so new commands remain unavailable by default.
+  const bool restricted = !full_context_menu_enabled_;
+  const auto is_context_independent = [](UINT id) {
+    switch (id) {
+      case TipLangBarCallback::kDictionary:
+      case TipLangBarCallback::kWordRegister:
+      case TipLangBarCallback::kProperty:
+      case TipLangBarCallback::kAbout:
+      case TipLangBarCallback::kHelp:
+        return true;
+      default:
+        return false;
+    }
+  };
 
   wil::unique_hmenu menu(::CreatePopupMenu());
   for (size_t i = 0; i < menu_data_size(); ++i) {
@@ -501,6 +512,10 @@ STDMETHODIMP TipLangBarButton::OnClick(TfLBIClick click, POINT point,
           info.fState |= MFS_ENABLED;
           break;
       }
+      if (restricted && !is_context_independent(id)) {
+        info.fMask |= MIIM_STATE;
+        info.fState |= MFS_GRAYED;
+      }
     }
     ::InsertMenuItem(menu.get(), i, TRUE, &info);
   }
@@ -536,6 +551,12 @@ STDMETHODIMP TipLangBarButton::OnClick(TfLBIClick click, POINT point,
                                        0, owner, nullptr);
   if (!result) {
     return E_FAIL;
+  }
+  // The modal popup can dispatch focus-change notifications. Recheck before
+  // invoking a context-dependent command; never execute a restricted item.
+  if ((restricted || !full_context_menu_enabled_) &&
+      !is_context_independent(static_cast<UINT>(result))) {
+    return S_OK;
   }
   return lang_bar_callback_->OnMenuSelect(
       static_cast<TipLangBarCallback::ItemId>(result));
@@ -651,8 +672,8 @@ bool TipLangBarButton::IsMenuButton() const {
   return (item_info_.dwStyle & TF_LBI_STYLE_BTN_MENU) == TF_LBI_STYLE_BTN_MENU;
 }
 
-void TipLangBarButton::SetContextMenuEnabled(bool enabled) {
-  context_menu_enabled_ = enabled;
+void TipLangBarButton::SetFullContextMenuEnabled(bool enabled) {
+  full_context_menu_enabled_ = enabled;
 }
 
 void TipLangBarButton::SetDescription(const std::wstring& description) {
@@ -963,11 +984,9 @@ HRESULT TipLangBarToggleButton::SetEnabled(bool enabled) {
     return TipLangBarButton::SetEnabled(enabled);
   }
 
-  // For button type element, adopt special behavior to be consistent with
-  // MSIME 2012's behavior.
-  // TODO(yukawa): Refactor this design. We should split TipLangBarToggleButton
-  //     into two different classes anyway.
-  SetContextMenuEnabled(enabled);
+  // Preserve the disabled icon, but allow context-independent popup commands.
+  // Input mode commands remain disabled when the input context is disabled.
+  SetFullContextMenuEnabled(enabled);
   if (enabled) {
     const HRESULT result = SelectMenuItem(menu_data(menu_selected_)->item_id_);
     SetDescription(description_for_enabled_);
