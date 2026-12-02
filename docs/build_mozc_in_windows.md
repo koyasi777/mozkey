@@ -1,159 +1,339 @@
-# How to build Mozc in Windows
+# How to build Mozkey on Windows
 
 <!-- disableFinding(LINK_RELATIVE_G3DOC) -->
 
-[![Windows](https://github.com/google/mozc/actions/workflows/windows.yaml/badge.svg)](https://github.com/google/mozc/actions/workflows/windows.yaml)
+[![Windows](https://github.com/koyasi777/mozkey/actions/workflows/windows.yaml/badge.svg)](https://github.com/koyasi777/mozkey/actions/workflows/windows.yaml)
+
+This guide covers source builds of Mozkey, a fork of Mozc. For published
+installers, see [Mozkey Releases](https://github.com/koyasi777/mozkey/releases).
+The source build produces an MSI named `Mozc64.msi`; release asset names may
+be different. See the [README](../README.md) for supported platforms and
+installation instructions.
 
 ## Summary
 
-If you are unsure about what the following commands do, please review the
-descriptions below to understand the operations before running them.
+Review the requirements below before running these commands in PowerShell
+7.4 or later, from a parent directory in which to create the checkout.
+The example builds for the host architecture and stops on errors. The Qt
+command accepts the Qt OSS license; omit `--confirm_license` if you prefer
+to review and accept the license interactively.
 
-```
-git clone https://github.com/google/mozc.git
-cd mozc\src
+```powershell
+$ErrorActionPreference = 'Stop'
+$PSNativeCommandUseErrorActionPreference = $true
+
+git clone https://github.com/koyasi777/mozkey.git
+cd mozkey\src
+$env:PYTHONUTF8 = '1'
+$env:PYTHONIOENCODING = 'utf-8'
+$env:ANDROID_NDK_HOME = ''
 
 python build_tools/update_deps.py
-python build_tools/build_qt.py --release --confirm_license
-bazelisk build package --config release_build
+dotnet tool run wix --version
 
-python build_tools/open.py bazel-bin/win32/installer/Mozc64.msi
+Push-Location ..
+try {
+    .\tools\dictionary\prepare_daily_dictionary.ps1
+    python tools/zenz_runtime/runtime_lock.py check
+} finally {
+    Pop-Location
+}
+
+python build_tools/build_qt.py --release --confirm_license
+bazelisk build package --config oss_windows --config release_build
 ```
 
-> [!TIP] You can also download `Mozc64.msi` from GitHub Actions. Check
-> [Build with GitHub Actions](#build-with-github-actions) for details.
+The built MSI is at `src/bazel-bin/win32/installer/Mozc64.msi`, relative to
+the repository root. Building does not install it.
 
 ## Setup
 
-### System Requirements
+### System requirements
 
-64-bit Windows 10 or later.
+Use 64-bit Windows 10 or later on an x64 or ARM64 host, with sufficient disk
+space for dependency downloads, generated dictionaries, Qt, and Bazel output.
+See [CI for Windows](https://github.com/koyasi777/mozkey/actions/workflows/windows.yaml)
+for the Windows environments currently used by continuous builds.
 
-### Software Requirements
+### Software requirements
 
-Building Mozc on Windows requires the following software.
+Install the following software before building:
 
-*   [Visual Studio 2022 Community Edition](https://visualstudio.microsoft.com/downloads/#visual-studio-community-2022)
-    with the following components.
-    *   Windows 11 SDK
-    *   MSVC v143 - VS 2022 C++ x64/x86 build tools (Latest)
-    *   MSVC v143 - VS 2022 C++ ARM64/ARM64EC build tools (Latest)
-    *   C++ ATL for latest v143 build tools (x86 & x64)
-    *   C++ ATL for latest v143 build tools (ARM64/ARM64EC)
-*   Python 3.12 or later.
-*   `.NET 6` or later (for `dotnet` command).
-*   [Bazelisk](https://github.com/bazelbuild/bazelisk)
+*   [Git for Windows](https://git-scm.com/download/win), including Git Bash.
+*   [PowerShell](https://learn.microsoft.com/powershell/scripting/install/installing-powershell-on-windows)
+    7.4 or later for the commands in this guide.
+*   [Visual Studio 2022](https://learn.microsoft.com/en-us/visualstudio/releases/2022/release-history)
+    (Community or Build Tools) with the following components:
+    *   Windows 11 SDK with the libraries for every architecture to be built.
+    *   MSVC v143 - VS 2022 C++ x64/x86 build tools (Latest).
+    *   MSVC v143 - VS 2022 C++ ARM64/ARM64EC build tools (Latest).
+    *   C++ ATL for latest v143 build tools (x86 & x64).
+    *   C++ ATL for latest v143 build tools (ARM64/ARM64EC).
+    *   C++ CMake tools for Windows (or an available CMake installation).
+*   Python 3.12 or later (`python` on `PATH`).
+*   A .NET SDK with the runtime required by the WiX tool pinned in
+    [dotnet-tools.json](../dotnet-tools.json). The `dotnet` command must be
+    able to restore and run that tool; installing a newer SDK alone does not
+    necessarily install the required runtime. Check the tool after restoring
+    dependencies. If the pinned tool needs an out-of-support runtime, use an
+    isolated development environment and track a toolchain upgrade separately;
+    do not silently change the pin or force an unvalidated runtime roll-forward.
+*   [Bazelisk](https://github.com/bazelbuild/bazelisk) on `PATH`. It selects
+    the Bazel version pinned in [src/.bazeliskrc](../src/.bazeliskrc).
 
-> [!TIP] The following Visual Studio components can be skipped if you do not
-> build Mozc for ARM64.
->
->  *   MSVC v143 - VS 2022 C++ ARM64/ARM64EC build tools (Latest)
->  *   C++ ATL for latest v143 build tools (ARM64/ARM64EC)
+Visual Studio 2026 is also supported by the build scripts. When both VS 2022
+and VS 2026 are installed, VS 2022 is preferred. Install the compiler and
+ATL components appropriate for every architecture to be built. In particular,
+do not omit ARM64/ARM64EC components for ARM64 or universal MSI builds.
+An SDK version number alone does not establish that all required libraries
+are installed. See Selecting a Windows SDK version below before cross-building.
 
-> [!TIP] Visual Studio 2026 Community Edition is also supported to build Mozc.
-> When both VS 2022 and 2026 are installed, VS 2022 will be used.
+A network connection is required for a fresh checkout and build dependency
+and dictionary acquisition. This is separate from installed IME runtime
+network policy. The Qt build locates CMake using the Visual Studio build
+environment; it must be discoverable there, not necessarily in the initial
+PowerShell PATH.
 
-> [!NOTE] Bazelisk is a wrapper of [Bazel](https://bazel.build) that allows you
-> to use a specific version of Bazel.
+### Download the repository
 
-### Download the repository from GitHub
+Use a short checkout path without spaces or non-ASCII characters to avoid
+path handling and path length problems in Windows build tools. Run from the
+chosen parent directory. Use the same dedicated PowerShell 7.4+ session for
+all steps, including these settings (they do not change persistent user or
+system environment variables):
 
+```powershell
+$ErrorActionPreference = 'Stop'
+$PSNativeCommandUseErrorActionPreference = $true
+$env:PYTHONUTF8 = '1'
+$env:PYTHONIOENCODING = 'utf-8'
+$env:ANDROID_NDK_HOME = ''
+
+git clone https://github.com/koyasi777/mozkey.git
+cd mozkey\src
 ```
-git clone https://github.com/google/mozc.git
-cd mozc\src
-```
 
-Hereafter you can do all the operations without changing directory.
+All subsequent command blocks start and finish in `src/`, including blocks
+that temporarily enter the repository root. They assume the setup steps have
+succeeded; do not continue after a failure. If you open a new shell, reapply
+the session settings above and return to `src/`. Record the commit being
+built (`git rev-parse HEAD`).
 
-### Check out additional build dependencies
+### Fetch build dependencies
 
-```
+From `src/`:
+
+```powershell
 python build_tools/update_deps.py
+dotnet tool run wix --version
 ```
 
-In this step, additional build dependencies will be downloaded, including:
+The WiX command checks that the restored local tool can actually start. If it
+fails, inspect `dotnet --info` and `dotnet --list-runtimes`, and resolve the
+SDK/runtime issue before proceeding.
 
-*   [LLVM 20.1.1](https://github.com/llvm/llvm-project/releases/tag/llvmorg-20.1.1)
-*   [MSYS2 2025-02-21](https://github.com/msys2/msys2-installer/releases/tag/2025-02-21)
-*   [Ninja 1.11.0](https://github.com/ninja-build/ninja/releases/tag/v1.11.0)
-*   [Qt 6.9.1](https://download.qt.io/archive/qt/6.8/6.8.0/submodules/qtbase-everywhere-src-6.9.1.tar.xz)
-*   [.NET tools](../dotnet-tools.json)
+This script downloads the pinned LLVM, MSYS2, Ninja, and Qt dependencies and
+restores .NET tools. The exact archive URLs, versions, and checksums are
+maintained in [update_deps.py](../src/build_tools/update_deps.py), and tool
+versions in [dotnet-tools.json](../dotnet-tools.json). Use these files rather
+than independently choosing dependency versions.
+
+### Prepare the daily dictionary (required for builds and tests)
+
+The checked-in Bazel configuration selects the `daily` dictionary profile.
+Its generated dictionary files are not committed. A fresh checkout must
+prepare them before building or running tests that depend on that profile.
+Do this after fetching build dependencies so that the dictionary scripts can
+also discover the local MSYS2 tools.
+
+From `src/`, temporarily enter the repository root:
+
+```powershell
+Push-Location ..
+try {
+    .\tools\dictionary\prepare_daily_dictionary.ps1
+} finally {
+    Pop-Location
+}
+```
+
+The script obtains and verifies pinned inputs, generates the dictionary files,
+and selects the daily profile. Its Bash toolchain requires `rm`, `mv`, `cat`,
+`bzip2`, `git`, and `python`; see the script's diagnostic output if discovery
+fails. Do not proceed if preparation fails. See the [dictionary guide](../src/data/dictionary_koyasi/README.md)
+for regeneration, `-SkipDownload` when the required inputs are already present,
+and lightweight experimental profiles. Do not commit generated dictionaries
+or unintended profile changes.
+
+### Verify bundled Zenz runtime assets
+
+The Windows package target uses the architecture-specific `llama-server.exe`
+and the GGUF model in `src/win32/installer/zenz_runtime/`. Verify the checked-in
+runtime contract before packaging. From `src/`:
+
+```powershell
+Push-Location ..
+try {
+    python tools/zenz_runtime/runtime_lock.py check
+} finally {
+    Pop-Location
+}
+```
+
+This read-only check verifies pinned assets and lock consumers; it does not
+install or execute the bundled runtime. Stop if it fails. Inspect the reported
+mismatch and restore the correct assets from the intended source revision;
+do not update the lock simply to make an unexpected binary pass.
+
+See the [Windows Zenz runtime contract](../src/win32/installer/zenz_runtime/WINDOWS_ZENZ_RUNTIME_CONTRACT.md)
+for the authoritative lock, architecture requirements, and release validation.
+Do not substitute arbitrary runtime binaries or models.
 
 ## Build
 
 ### Build Qt
 
-```
+From `src/`:
+
+```powershell
 python build_tools/build_qt.py --release --confirm_license
 ```
 
-If you would like to manually confirm the Qt license, omit the
-`--confirm_license` option.
+Omit `--confirm_license` to review and accept the Qt license interactively.
+Qt must be built for the target architecture (see Cross compilation below).
+On Windows the Qt script invokes Visual Studio's build environment for host
+and target separately. It does not use `BAZEL_WINSDK_FULL_VERSION` to select
+the SDK. A complete automatically selected SDK is required for these Qt
+commands. See Selecting a Windows SDK version below if configuration fails.
 
-### Build Mozc
+### Build Mozkey
 
-Assuming `bazelisk` is in your `%PATH%`, run the following command to build Mozc
-for Windows.
+After completing Setup and building Qt, run from `src/`:
 
-```
-bazelisk build package --config release_build
-```
-
-#### Install Mozc
-
-After building Mozc, run the following command to install it:
-
-```
-python build_tools/open.py bazel-bin/win32/installer/Mozc64.msi
+```powershell
+bazelisk build package --config oss_windows --config release_build
 ```
 
-#### Uninstall Mozc
+`--config oss_windows` explicitly selects the open-source Windows build
+configuration in [src/.bazelrc](../src/.bazelrc). On Windows it corresponds to
+the automatically selected Windows configuration in the checked-in rc file.
 
-To Uninstall Mozc, press <kbd>Win</kbd>+<kbd>R</kbd> to open the Run dialog and
-type `ms-settings:appsfeatures-app`, run the following command in the terminal:
+### Locate and stage the MSI
 
+The package target produces `bazel-bin/win32/installer/Mozc64.msi` under
+`src/`. Copy it outside the Bazel output tree before installer testing:
+
+```powershell
+Push-Location ..
+try {
+    $source = 'src/bazel-bin/win32/installer/Mozc64.msi'
+    $destination = 'dist/release/Mozc64_dev_test.msi'
+    New-Item -ItemType Directory -Force dist/release | Out-Null
+    if (Test-Path -LiteralPath $destination) {
+        throw 'Choose a new MSI destination filename.'
+    }
+    Copy-Item -LiteralPath $source -Destination $destination
+    $builtHash = (Get-FileHash -LiteralPath $source -Algorithm SHA256).Hash
+    $stagedHash = (Get-FileHash -LiteralPath $destination -Algorithm SHA256).Hash
+    if ($builtHash -ne $stagedHash) {
+        throw 'Staged MSI differs from build output.'
+    }
+    Get-FileHash -LiteralPath $destination -Algorithm SHA256
+} finally {
+    Pop-Location
+}
 ```
-start ms-settings:appsfeatures-app
+
+Use a distinct output filename for each architecture or test build to avoid
+confusing artifacts. If the destination already exists, choose a new filename.
+
+### Install and uninstall (optional)
+
+Source builds do not require installing Mozkey. Test installation on a
+suitable development or test machine. Review the existing IME state and
+back up important settings and user dictionaries first.
+
+For a clean development installation, uninstall an existing Mozkey test build
+if necessary and restart Windows before installing the staged MSI. For testing
+an upgrade, keep the predecessor installed and use the normal MSI upgrade
+path instead. Do not use forced `REINSTALL=ALL` as a substitute for either test.
+See the [Windows Zenz runtime contract](../src/win32/installer/zenz_runtime/WINDOWS_ZENZ_RUNTIME_CONTRACT.md)
+for release and lifecycle validation requirements.
+
+From `src/`, open the staged installer when ready to install:
+
+```powershell
+$installer = Get-Item -LiteralPath ../dist/release/Mozc64_dev_test.msi
+Invoke-Item -LiteralPath $installer.FullName
 ```
 
-Then, uninstall `Mozc` from the list of installed applications.
+To uninstall, open Windows Settings > Apps > Installed apps (Apps & features
+on older Windows versions) and select the installed Mozkey/Mozc product.
+Verify the product identity before uninstalling; do not remove an unrelated IME.
 
 ### Cross compilation
 
-By default, `Mozc64.msi` is built for the host CPU architecture. To explicitly
-specify the target CPU architecture, specify build options as follows:
+By default, the MSI is built for the host CPU architecture. The commands
+below explicitly select the target architecture. Complete Setup first, run
+from `src/`, and stage each MSI before rebuilding for another target.
+The Qt build script replaces its default source/build and installation
+outputs as needed, so do not run different Qt target builds concurrently in
+the same checkout. On an x64 host, build and stage the x64 and universal
+packages before switching Qt to ARM64 if you need all three packages.
 
-#### To build x64 installer
+#### Build an x64 installer
 
-```
+```powershell
 python build_tools/build_qt.py --release --confirm_license --target_arch=x64
-bazelisk build package --config release_build --platforms=//:windows-x86_64
+bazelisk build package --config oss_windows --config release_build --platforms=//:windows-x86_64
 ```
 
-#### To build ARM64 installer
+#### Build an ARM64 installer
 
-```
+On an x64 host this is a cross-build: the Qt runtime libraries must be ARM64,
+while the Qt host tools must be runnable on x64. Ensure that the SDK selected
+by Visual Studio for `x64_arm64` contains the required ARM64 libraries before
+running the Qt command. Setting only `BAZEL_WINSDK_FULL_VERSION` cannot fix a
+Qt configuration failure.
+
+```powershell
 python build_tools/build_qt.py --release --confirm_license --target_arch=arm64
-bazelisk build package --config release_build --platforms=//:windows-arm64
+bazelisk build package --config oss_windows --config release_build --platforms=//:windows-arm64
 ```
 
-#### To build a universal installer for both X64 and ARM64
+#### Build a universal installer
 
-```
+```powershell
 python build_tools/build_qt.py --release --confirm_license --target_arch=x64
-bazelisk build package --config release_build --platforms=//:windows-x86_64 --config win_universal_installer
+bazelisk build package --config oss_windows --config release_build --platforms=//:windows-x86_64 --config win_universal_installer
 ```
 
-### Selecting a Windows SDK version (optional)
+The universal MSI is not a dual-native whole-product package. Use the
+architecture-specific MSI for native x64 or ARM64 testing and deployment.
+A cross-build does not establish native runtime or installation compatibility.
+See the Windows Zenz runtime contract for the current architecture guarantees.
+
+### Selecting a Windows SDK version
+
+Qt and Bazel do not currently share a single SDK selection mechanism. For
+example, a newer installed SDK may contain `dbghelp.lib` for x86 and x64 but
+lack it for ARM64. Universal builds may then fail at an ARM64 link action
+with `could not open 'dbghelp.lib'`, even though the ordinary x64 build works.
+
+#### Bazel SDK override (optional)
 
 When the automatically selected SDK lacks libraries for a target architecture,
 select a complete installed SDK by setting `BAZEL_WINSDK_FULL_VERSION` before
 running Bazel. For example, in PowerShell (use a version installed locally):
 
 ```powershell
-$env:BAZEL_WINSDK_FULL_VERSION = "10.0.26100.0"
-bazelisk build package --config release_build --platforms=//:windows-x86_64 --config win_universal_installer
-Remove-Item Env:BAZEL_WINSDK_FULL_VERSION
+$previousSdk = $env:BAZEL_WINSDK_FULL_VERSION
+try {
+    $env:BAZEL_WINSDK_FULL_VERSION = '10.0.26100.0'
+    bazelisk build package --config oss_windows --config release_build --platforms=//:windows-x86_64 --config win_universal_installer
+} finally {
+    $env:BAZEL_WINSDK_FULL_VERSION = $previousSdk
+}
 ```
 
 This selects the SDK for the rules_cc C/C++ toolchain and the ARM64X TIP
@@ -161,6 +341,29 @@ forwarder. Other SDK discovery mechanisms are not affected. If specifying the
 version using Bazel flags instead of the environment, set both `--repo_env` and
 `--action_env` to the same `BAZEL_WINSDK_FULL_VERSION` value. Without an override,
 the existing automatic selection is retained.
+
+#### Qt SDK selection and troubleshooting
+
+`build_tools/build_qt.py` currently obtains its SDK through `vcvarsall.bat`
+without passing an explicit SDK version to `get_vs_env_vars()`. The Bazel
+override above therefore does not select the Qt SDK. On an x64 host, you can
+inspect the default ARM64 cross-build environment from `src/` without
+building Qt:
+
+```powershell
+python -B -c "import sys; sys.path.insert(0, 'build_tools'); from vs_util import get_vs_env_vars; e = {k.upper(): v for k, v in get_vs_env_vars('x64_arm64').items()}; print(e['WINDOWSSDKVERSION']); print(e['LIB'])"
+```
+
+If CMake's compiler check fails with `LNK1104` for `gdi32.lib` or another SDK
+library, inspect the actual target architecture, selected SDK and `LIB`
+paths. For example, check `Lib/<sdk-version>/um/arm64` under the selected
+Windows Kits root. Confirm that the relevant SDK libraries exist and can be
+resolved from that environment. Repair or complete the SDK installation so
+that Visual Studio's automatically selected environment is usable, or use a
+separate build environment with a complete SDK. Then rerun the normal Qt
+command. Do not copy libraries between SDK versions or disable CMake's
+compiler checks. Preserve the original Qt failure log and CMake diagnostic
+files before retrying: the script re-extracts Qt sources on a new invocation.
 
 ## Bazel command examples
 
@@ -172,46 +375,54 @@ the existing automatic selection is retained.
 
 ### Run all tests
 
-```
-bazelisk test ... --build_tests_only -c dbg
+Complete Setup, including daily dictionary preparation, before running tests.
+The full test suite does not require installing the MSI. Some existing tests
+may depend on local IME settings or user-profile state. Use a dedicated test
+account or disposable VM rather than relying on a separate checkout alone to
+isolate tests from your daily IME profile. From `src/`:
+
+```powershell
+bazelisk test ... --config oss_windows --build_tests_only -c dbg --test_output=errors
 ```
 
-> [!NOTE] `...` means all targets under the current and subdirectories.
+`...` selects targets under the current directory and its subdirectories.
+The session settings above clear `ANDROID_NDK_HOME`, as the Windows CI does
+for its Bazel commands. A successful build alone is not a substitute for
+passing tests or installed-IME validation.
 
---------------------------------------------------------------------------------
+If a test times out, inspect its `test.log`, `test.xml`, and Bazel's final
+status. A test framework reporting success internally is not sufficient if
+Bazel reports a timeout or nonzero exit. For diagnosis, rerun the affected
+targets individually with `--jobs=1 --local_test_jobs=1 --nocache_test_results`
+before changing timeout limits. Keep an individual diagnostic result separate
+from a full-suite result.
+
+If endpoint protection flags a generated executable, stop and inspect the
+build log and security event. Do not assume it is a false positive, disable
+protection, or restore and execute a quarantined file just to complete the
+suite. Resolve the detection with the security vendor before rerunning the
+affected target.
 
 ## Build with GitHub Actions
 
-GitHub Actions are already set up in
-[windows.yaml](../.github/workflows/windows.yaml). With that, you can build and
-install Mozc with your own commit as follows.
+[The Windows workflow](../.github/workflows/windows.yaml) runs on pushes and
+prepares the daily dictionary before the dependent build and test jobs. To
+build in your own fork, enable GitHub Actions there if necessary and push a
+commit. Open the Actions tab, inspect the relevant successful build job, and
+download its artifact while it is retained.
 
-1.  Fork https://github.com/google/mozc to your GitHub repository.
-2.  Push a new commit to your own fork.
-3.  Click "Actions" tab on your fork.
-4.  Wait until the action triggered by your commit succeeds.
-5.  Download `Mozc64.msi` from the action result page.
-6.  Install `Mozc64.msi`.
+The current package jobs publish architecture-specific artifacts named
+`Mozc64_x64.msi`, `Mozc64_arm64.msi`, and `Mozc64_universal.msi`. The names of
+the contained MSI files may differ from the artifact names. Other artifacts
+may be diagnostic or validation-only and are not release installers.
 
-Files on the GitHub Actions page remain available for up to 90 days.
+For builds from this repository, see [CI for Windows](https://github.com/koyasi777/mozkey/actions/workflows/windows.yaml).
+Check the source commit, job, architecture, and SHA-256 of any artifact before
+using it. CI artifacts are not equivalent to published releases. For ordinary
+installation, use [Mozkey Releases](https://github.com/koyasi777/mozkey/releases).
+Mozkey is not an official Google product.
 
-You can also find Mozc Installers for Windows in the google/mozc repository.
-Please keep in mind that Mozc is not an officially supported Google product,
-even if downloaded from https://github.com/google/mozc/.
+## Historical GYP build (upstream only)
 
-1.  Sign in GitHub.
-2.  Check
-    [recent successful Windows runs](https://github.com/google/mozc/actions/workflows/windows.yaml?query=is%3Asuccess)
-    in the google/mozc repository.
-3.  Find an action from the last 90 days and click it.
-4.  Download `Mozc64.msi` from the action result page if you are using 64-bit
-    Windows.
-
---------------------------------------------------------------------------------
-
-## Build with GYP (deprecated):
-
-⚠️ The GYP build is deprecated and no longer supported.
-
-Please check the previous version for more information.
-https://github.com/google/mozc/blob/3.33.6089/docs/build_mozc_in_windows.md#build-with-gyp-maintenance-mode
+GYP is deprecated and no longer supported. The [historical upstream Mozc guide](https://github.com/google/mozc/blob/3.33.6089/docs/build_mozc_in_windows.md)
+is provided for reference only, not as a Mozkey build procedure.
