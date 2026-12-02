@@ -1,5 +1,6 @@
 #include "session/zenz_feedback_store.h"
 
+#include <filesystem>
 #include <fstream>
 #include <string>
 #include <vector>
@@ -143,6 +144,140 @@ class ScopedUserProfileForZenzFeedbackStoreTest {
 #endif  // defined(_WIN32) || defined(__APPLE__)
 
 #if defined(_WIN32) || defined(__APPLE__)
+
+// Unlike the existing per-test fixture, this guard permits switching between
+// independently allocated directories while restoring the original profile
+// even if a fatal assertion ends the test early.
+class ScopedFeedbackProfileRestore {
+ public:
+  ScopedFeedbackProfileRestore()
+      : previous_(SystemUtil::GetUserProfileDirectory()) {}
+  ~ScopedFeedbackProfileRestore() {
+    SystemUtil::SetUserProfileDirectory(previous_);
+  }
+
+ private:
+  const std::string previous_;
+};
+
+#if defined(_WIN32)
+// Redirect the old Windows implementation as well. A regression must never
+// read, append to, or clear the real user's legacy feedback file.
+class ScopedLegacyFeedbackUserProfile {
+ public:
+  explicit ScopedLegacyFeedbackUserProfile(const std::string& path) {
+    wchar_t previous[32767] = {};
+    ::SetLastError(ERROR_SUCCESS);
+    const DWORD length =
+        ::GetEnvironmentVariableW(L"USERPROFILE", previous, 32767);
+    const DWORD error = ::GetLastError();
+    if (length >= 32767 ||
+        (length == 0 && error != ERROR_SUCCESS &&
+         error != ERROR_ENVVAR_NOT_FOUND)) {
+      return;
+    }
+    had_previous_ = length != 0 || error != ERROR_ENVVAR_NOT_FOUND;
+    previous_.assign(previous, length);
+    const std::wstring wide = std::filesystem::u8path(path).wstring();
+    if (wide.empty()) {
+      return;
+    }
+    ok_ = ::SetEnvironmentVariableW(L"USERPROFILE", wide.c_str()) != 0;
+  }
+  ~ScopedLegacyFeedbackUserProfile() {
+    if (ok_) {
+      ::SetEnvironmentVariableW(L"USERPROFILE",
+                                had_previous_ ? previous_.c_str() : nullptr);
+    }
+  }
+  bool ok() const { return ok_; }
+
+ private:
+  bool ok_ = false;
+  bool had_previous_ = false;
+  std::wstring previous_;
+};
+#endif  // defined(_WIN32)
+
+TEST(ZenzFeedbackStoreTest, UserProfileIsolationPreservesOtherProfiles) {
+  const TempDirectory profile_a = testing::MakeTempDirectoryOrDie();
+  const TempDirectory profile_b = testing::MakeTempDirectoryOrDie();
+  ASSERT_NE(profile_a.path(), profile_b.path());
+  const std::string path_a =
+      FileUtil::JoinPath(profile_a.path(), "zenz_feedback.tsv");
+  const std::string path_b =
+      FileUtil::JoinPath(profile_b.path(), "zenz_feedback.tsv");
+  const ScopedFeedbackProfileRestore restore_profile;
+
+#if defined(_WIN32)
+  const TempDirectory legacy = testing::MakeTempDirectoryOrDie();
+  const ScopedLegacyFeedbackUserProfile legacy_profile(legacy.path());
+  ASSERT_TRUE(legacy_profile.ok());
+  const std::string app_data = FileUtil::JoinPath(legacy.path(), "AppData");
+  const std::string local_low = FileUtil::JoinPath(app_data, "LocalLow");
+  const std::string legacy_dir = FileUtil::JoinPath(local_low, "Mozc");
+  ASSERT_TRUE(FileUtil::CreateDirectory(app_data).ok());
+  ASSERT_TRUE(FileUtil::CreateDirectory(local_low).ok());
+  ASSERT_TRUE(FileUtil::CreateDirectory(legacy_dir).ok());
+  const std::string legacy_path =
+      FileUtil::JoinPath(legacy_dir, "zenz_feedback.tsv");
+  const std::string legacy_contents =
+      "v2\taccepted\tprofile_key\tempty\tlegacy_value\t\n";
+  ASSERT_TRUE(FileUtil::SetContents(legacy_path, legacy_contents).ok());
+#endif  // defined(_WIN32)
+
+  // Reuse one store instance to exercise the process-wide file cache as well
+  // as the path resolver. The two profiles use the same reading.
+  ZenzFeedbackStore store;
+  SystemUtil::SetUserProfileDirectory(profile_a.path());
+  ASSERT_TRUE(store.ListEntries().empty());
+  ASSERT_TRUE(store.RecordAccepted("profile_key", "empty", "value_a"));
+  const auto a_contents = FileUtil::GetContents(path_a);
+  ASSERT_TRUE(a_contents.ok());
+  ASSERT_FALSE(a_contents->empty());
+  EXPECT_FALSE(FileUtil::FileExists(path_b).ok());
+  const auto a_candidates = store.GetAcceptedCandidates("profile_key", "empty");
+  ASSERT_EQ(a_candidates.size(), 1);
+  EXPECT_EQ(a_candidates[0].value, "value_a");
+
+  SystemUtil::SetUserProfileDirectory(profile_b.path());
+  ASSERT_TRUE(store.ListEntries().empty());
+  EXPECT_TRUE(store.GetAcceptedCandidates("profile_key", "empty").empty());
+  ASSERT_TRUE(store.RecordAccepted("profile_key", "empty", "value_b"));
+  ASSERT_TRUE(store.RecordAccepted("profile_key", "empty", "keep_b"));
+  ASSERT_TRUE(FileUtil::FileExists(path_b).ok());
+  EXPECT_EQ(store.Decide("profile_key", "empty", "value_a").accepted_count, 0);
+  EXPECT_EQ(store.Decide("profile_key", "empty", "value_b").accepted_count, 1);
+  ASSERT_TRUE(store.DeleteEntry("profile_key", "empty", "value_b"));
+  const auto b_entries = store.ListEntries();
+  ASSERT_EQ(b_entries.size(), 1);
+  EXPECT_EQ(b_entries[0].value, "keep_b");
+  ASSERT_TRUE(store.ClearAll());
+  EXPECT_TRUE(store.ListEntries().empty());
+  EXPECT_FALSE(FileUtil::FileExists(path_b).ok());
+
+  // An unavailable profile must fail rather than fall back to another store.
+  const std::string blocked = FileUtil::JoinPath(profile_b.path(), "blocked");
+  ASSERT_TRUE(FileUtil::SetContents(blocked, "not a directory").ok());
+  SystemUtil::SetUserProfileDirectory(blocked);
+  EXPECT_FALSE(store.RecordAccepted("profile_key", "empty", "unwanted"));
+  EXPECT_FALSE(store.ClearAll());
+  EXPECT_TRUE(store.ListEntries().empty());
+
+  SystemUtil::SetUserProfileDirectory(profile_a.path());
+  const auto restored = store.GetAcceptedCandidates("profile_key", "empty");
+  ASSERT_EQ(restored.size(), 1);
+  EXPECT_EQ(restored[0].value, "value_a");
+  EXPECT_EQ(restored[0].accepted_count, 1);
+  const auto final_a = FileUtil::GetContents(path_a);
+  ASSERT_TRUE(final_a.ok());
+  EXPECT_EQ(*final_a, *a_contents);
+#if defined(_WIN32)
+  const auto final_legacy = FileUtil::GetContents(legacy_path);
+  ASSERT_TRUE(final_legacy.ok());
+  EXPECT_EQ(*final_legacy, legacy_contents);
+#endif  // defined(_WIN32)
+}
 
 TEST(ZenzFeedbackStoreTest, GetAcceptedCandidatesAllowsSingleAcceptedAndSorts) {
   ScopedUserProfileForZenzFeedbackStoreTest profile;
