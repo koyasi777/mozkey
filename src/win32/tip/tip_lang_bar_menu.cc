@@ -523,8 +523,17 @@ STDMETHODIMP TipLangBarButton::OnClick(TfLBIClick click, POINT point,
     }
   }
 
+  // The active window can remain available without a focused control.
+  HWND owner = ::GetFocus();
+  if (owner == nullptr) {
+    owner = ::GetActiveWindow();
+  }
+  if (owner == nullptr) {
+    return E_FAIL;
+  }
+
   const BOOL result = ::TrackPopupMenu(menu.get(), kMenuFlags, point.x, point.y,
-                                       0, ::GetFocus(), nullptr);
+                                       0, owner, nullptr);
   if (!result) {
     return E_FAIL;
   }
