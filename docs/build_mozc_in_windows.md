@@ -15,7 +15,7 @@ cd mozc\src
 
 python build_tools/update_deps.py
 python build_tools/build_qt.py --release --confirm_license
-bazelisk build package --config release_build
+bazelisk build package --config oss_windows --config release_build
 
 python build_tools/open.py bazel-bin/win32/installer/Mozc64.msi
 ```
@@ -73,10 +73,10 @@ python build_tools/update_deps.py
 
 In this step, additional build dependencies will be downloaded, including:
 
-*   [LLVM 20.1.1](https://github.com/llvm/llvm-project/releases/tag/llvmorg-20.1.1)
+*   [LLVM 22.1.8](https://github.com/llvm/llvm-project/releases/tag/llvmorg-22.1.8)
 *   [MSYS2 2025-02-21](https://github.com/msys2/msys2-installer/releases/tag/2025-02-21)
-*   [Ninja 1.11.0](https://github.com/ninja-build/ninja/releases/tag/v1.11.0)
-*   [Qt 6.9.1](https://download.qt.io/archive/qt/6.8/6.8.0/submodules/qtbase-everywhere-src-6.9.1.tar.xz)
+*   [Ninja 1.13.2](https://github.com/ninja-build/ninja/releases/tag/v1.13.2)
+*   [Qt 6.9.1](https://download.qt.io/archive/qt/6.9/6.9.1/submodules/qtbase-everywhere-src-6.9.1.tar.xz)
 *   [.NET tools](../dotnet-tools.json)
 
 ## Build
@@ -96,7 +96,7 @@ Assuming `bazelisk` is in your `%PATH%`, run the following command to build Mozc
 for Windows.
 
 ```
-bazelisk build package --config release_build
+bazelisk build package --config oss_windows --config release_build
 ```
 
 #### Install Mozc
@@ -127,21 +127,21 @@ specify the target CPU architecture, specify build options as follows:
 
 ```
 python build_tools/build_qt.py --release --confirm_license --target_arch=x64
-bazelisk build package --config release_build --platforms=//:windows-x86_64
+bazelisk build package --config oss_windows --config release_build --platforms=//:windows-x86_64
 ```
 
 #### To build ARM64 installer
 
 ```
 python build_tools/build_qt.py --release --confirm_license --target_arch=arm64
-bazelisk build package --config release_build --platforms=//:windows-arm64
+bazelisk build package --config oss_windows --config release_build --platforms=//:windows-arm64
 ```
 
 #### To build a universal installer for both X64 and ARM64
 
 ```
 python build_tools/build_qt.py --release --confirm_license --target_arch=x64
-bazelisk build package --config release_build --platforms=//:windows-x86_64 --config win_universal_installer
+bazelisk build package --config oss_windows --config release_build --platforms=//:windows-x86_64 --config win_universal_installer
 ```
 
 ### Selecting a Windows SDK version (optional)
@@ -152,7 +152,7 @@ running Bazel. For example, in PowerShell (use a version installed locally):
 
 ```powershell
 $env:BAZEL_WINSDK_FULL_VERSION = "10.0.26100.0"
-bazelisk build package --config release_build --platforms=//:windows-x86_64 --config win_universal_installer
+bazelisk build package --config oss_windows --config release_build --platforms=//:windows-x86_64 --config win_universal_installer
 Remove-Item Env:BAZEL_WINSDK_FULL_VERSION
 ```
 
@@ -171,6 +171,17 @@ the existing automatic selection is retained.
 *   [Write bazelrc configuration files](https://bazel.build/run/bazelrc)
 
 ### Run all tests
+
+Before running tests, generate the daily dictionary files from the repository
+root:
+
+```powershell
+cd ..
+.\tools\dictionary\prepare_daily_dictionary.ps1
+cd src
+```
+
+Then run all tests:
 
 ```
 bazelisk test ... --build_tests_only -c dbg
