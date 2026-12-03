@@ -89,7 +89,7 @@ release source commit. Generated outputs are not tracked in Git by default.
 ## Nico Nico Encyclopedia / pixiv Encyclopedia intersection
 
 - Imported source: https://github.com/Niccori250k/dic-nico-intersection-pixiv
-- Locked revision: `4d0d8d219d0b9abf34745016e398e762182fce61`
+- Locked revision: `4f0e88462bf4e864cd94ced5cab3242d21c503c0`
 - Original project: https://github.com/ncaq/dic-nico-intersection-pixiv
 - Source data: words common to Nico Nico Encyclopedia and pixiv Encyclopedia,
   with readings from Nico Nico Encyclopedia according to the upstream README.

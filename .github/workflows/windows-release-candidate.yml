@@ -8,6 +8,8 @@ on:
     paths:
       - '.github/workflows/windows-release-candidate.yml'
       - 'tools/release/**'
+      - 'tools/dictionary/locks/daily_sources.json'
+      - 'src/data/installer/DICTIONARY_NOTICES.md'
   workflow_dispatch:
     inputs:
       release_version:
