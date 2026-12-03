@@ -52,6 +52,71 @@ def parse_version(value: str) -> tuple[int, int, int]:
     return tuple(int(n) for n in value.split("."))  # type: ignore[return-value]
 
 
+def check_dictionary_notices(repo: pathlib.Path) -> None:
+    """Check the displayed source identities against the daily dictionary lock.
+
+    This is a documentation consistency check, not a license or provenance
+    determination. A new source or notice layout requires an explicit review.
+    """
+    lock = json.loads((repo / "tools/dictionary/locks/daily_sources.json").read_text(
+        encoding="utf-8-sig"))
+    require(isinstance(lock, dict) and lock.get("schema_version") == 1 and
+            set(lock) == {"schema_version", "purpose", "merge_ut", "wikipedia",
+                          "nico_pixiv", "personal_names"},
+            "Daily dictionary lock schema changed; review notices")
+    notice = (repo / "src/data/installer/DICTIONARY_NOTICES.md").read_text(
+        encoding="utf-8-sig")
+    parts = re.split(r"^#{2,6} ([^\n]+)\n", notice, flags=re.M)
+    sections: dict[str, str] = {}
+    for heading, body in zip(parts[1::2], parts[2::2]):
+        require(heading not in sections, f"Duplicate dictionary notice section: {heading}")
+        sections[heading] = body
+
+    def field(heading: str, label: str, expected: str) -> None:
+        require(heading in sections, f"Missing dictionary notice section: {heading}")
+        values = re.findall(rf"^- {re.escape(label)}:[ \t]*(?:\n[ \t]+)?([^\n]*)$",
+                            sections[heading], re.M)
+        require(values == [expected],
+                f"Dictionary notice mismatch: {heading} / {label}; "
+                f"expected {expected!r}, found {values!r}")
+
+    def revision(heading: str, value: str) -> None:
+        require(isinstance(value, str) and bool(re.fullmatch(r"[0-9a-f]{40}", value)),
+                f"Invalid locked revision: {heading}")
+        field(heading, "Locked revision", f"`{value}`")
+
+    def source(heading: str, label: str, entry: dict) -> None:
+        field(heading, label, f"https://github.com/{entry['repository']}")
+        revision(heading, entry["revision"])
+
+    revision("merge-ut-dictionaries — dictionary construction", lock["merge_ut"]["revision"])
+    children = lock["merge_ut"]["children"]
+    child_sections = {
+        "mozcdic-ut-place-names": ("Place names / Japan Post postal-code data", "Source"),
+        "mozcdic-ut-sudachidict": ("SudachiDict-derived entries", "Converted dictionary"),
+    }
+    require(isinstance(children, list) and len(children) == len(child_sections) and
+            {child["name"] for child in children} == set(child_sections),
+            "Daily dictionary child sources changed; review notices")
+    for child in children:
+        heading, label = child_sections[child["name"]]
+        source(heading, label, child)
+    source("Personal names", "Source", lock["personal_names"])
+    source("Nico Nico Encyclopedia / pixiv Encyclopedia intersection",
+           "Imported source", lock["nico_pixiv"])
+
+    heading = "Japanese Wikipedia index used for cost calculation"
+    wiki = lock["wikipedia"]
+    require(isinstance(wiki["snapshot"], str) and
+            bool(re.fullmatch(r"[0-9]{8}", wiki["snapshot"])), "Invalid Wikipedia snapshot")
+    require(isinstance(wiki["sha256"], str) and
+            bool(re.fullmatch(r"[0-9A-Fa-f]{64}", wiki["sha256"])), "Invalid Wikipedia hash")
+    field(heading, "Snapshot", f"`{wiki['snapshot']}`")
+    field(heading, "Locked file", f"`{wiki['filename']}`")
+    field(heading, "Source URL", wiki["url"])
+    field(heading, "Locked SHA-256", f"`{wiki['sha256']}`")
+
+
 def check_contract(repo: pathlib.Path, requested_version: str) -> dict:
     parts = load_release_parts(repo / "src/version.bzl")
     expected = parse_version(requested_version)
@@ -93,7 +158,9 @@ def check_contract(repo: pathlib.Path, requested_version: str) -> dict:
         require(lock["windows"][arch].get("pe_machine", "").lower() ==
                 {"x64": "0x8664", "arm64": "0xaa64"}[arch],
                 f"Pinned {arch} PE architecture changed")
+    check_dictionary_notices(repo)
     return {
+        "dictionary_notices_match_lock": True,
         "release_version": requested_version,
         "expected_release_filenames": {
             "windows_x64": artifact_name(requested_version, ReleaseTarget("windows", "x64", "msi")),
