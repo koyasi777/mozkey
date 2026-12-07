@@ -32,6 +32,7 @@
 
 #include <cstddef>
 #include <string>
+#include <vector>
 
 #include "absl/container/flat_hash_map.h"
 #include "absl/strings/string_view.h"
@@ -60,7 +61,7 @@ class VersionRewriter : public RewriterInterface {
  private:
   struct VersionEntry {
     std::string base_candidate;
-    std::string output;
+    std::vector<std::string> outputs;
     size_t rank;
   };
 
