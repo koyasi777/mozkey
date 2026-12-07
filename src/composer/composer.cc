@@ -199,6 +199,53 @@ transliteration::TransliterationType GetTransliterationTypeFromCompositionMode(
   }
 }
 
+// One decision shared by mode prediction and actual ASCII input.  The
+// caller of ApplyTemporaryInputMode still performs the existing state changes
+// (including rescue bookkeeping and new-chunk creation).
+enum class AsciiInputModeAction {
+  kShiftedKeep,
+  kShiftedToAscii,
+  kShiftedToKatakana,
+  kUnshiftedKeep,
+  kUnshiftedRevertAscii,
+  kUnshiftedRevertKatakana,
+  kNonAlphabet,
+};
+
+AsciiInputModeAction GetAsciiInputModeAction(
+    char key, bool caps_locked, config::Config::ShiftKeyModeSwitch switch_mode,
+    transliteration::TransliterationType input_mode,
+    size_t shifted_sequence_count) {
+  const bool alpha_with_shift = (!caps_locked && ('A' <= key && key <= 'Z')) ||
+                                (caps_locked && ('a' <= key && key <= 'z'));
+  const bool alpha_without_shift =
+      (caps_locked && ('A' <= key && key <= 'Z')) ||
+      (!caps_locked && ('a' <= key && key <= 'z'));
+  if (alpha_with_shift) {
+    if (switch_mode == config::Config::ASCII_INPUT_MODE &&
+        input_mode != transliteration::HALF_ASCII &&
+        input_mode != transliteration::FULL_ASCII) {
+      return AsciiInputModeAction::kShiftedToAscii;
+    }
+    if (switch_mode == config::Config::KATAKANA_INPUT_MODE &&
+        input_mode == transliteration::HIRAGANA) {
+      return AsciiInputModeAction::kShiftedToKatakana;
+    }
+    return AsciiInputModeAction::kShiftedKeep;
+  }
+  if (alpha_without_shift) {
+    if (shifted_sequence_count > 1 &&
+        switch_mode == config::Config::ASCII_INPUT_MODE) {
+      return AsciiInputModeAction::kUnshiftedRevertAscii;
+    }
+    if (switch_mode == config::Config::KATAKANA_INPUT_MODE) {
+      return AsciiInputModeAction::kUnshiftedRevertKatakana;
+    }
+    return AsciiInputModeAction::kUnshiftedKeep;
+  }
+  return AsciiInputModeAction::kNonAlphabet;
+}
+
 // A map used in `GetQueriesForPrediction()`. The key is a modified Hiragana
 // and the values are its related Hiragana characters that can be cycled by
 // hitting the modifier key. For instance, there's a modification cycle
@@ -725,37 +772,23 @@ void Composer::ApplyTemporaryInputMode(const absl::string_view input,
     return;
   }
 
-  // Input is an ASCII code.
-  // we use first character to determine temporary input mode.
-  const char key = input[0];
-  const bool alpha_with_shift = (!caps_locked && ('A' <= key && key <= 'Z')) ||
-                                (caps_locked && ('a' <= key && key <= 'z'));
-  const bool alpha_without_shift =
-      (caps_locked && ('A' <= key && key <= 'Z')) ||
-      (!caps_locked && ('a' <= key && key <= 'z'));
-
-  if (alpha_with_shift) {
-    is_in_shifted_ascii_revert_context_ = false;
-    if (switch_mode == config::Config::ASCII_INPUT_MODE) {
-      if (input_mode_ == transliteration::HALF_ASCII ||
-          input_mode_ == transliteration::FULL_ASCII) {
-        // Do nothing.
-      } else {
+  // Input is an ASCII code. Use the same decision as the read-only query.
+  const AsciiInputModeAction action = GetAsciiInputModeAction(
+      input.front(), caps_locked, switch_mode, input_mode_,
+      shifted_sequence_count_);
+  switch (action) {
+    case AsciiInputModeAction::kShiftedKeep:
+    case AsciiInputModeAction::kShiftedToAscii:
+    case AsciiInputModeAction::kShiftedToKatakana:
+      is_in_shifted_ascii_revert_context_ = false;
+      if (action == AsciiInputModeAction::kShiftedToAscii) {
         SetTemporaryInputMode(transliteration::HALF_ASCII);
-      }
-    } else if (switch_mode == config::Config::KATAKANA_INPUT_MODE) {
-      if (input_mode_ == transliteration::HIRAGANA) {
+      } else if (action == AsciiInputModeAction::kShiftedToKatakana) {
         SetTemporaryInputMode(transliteration::FULL_KATAKANA);
-      } else {
-        // Do nothing.
       }
-    }
-    ++shifted_sequence_count_;
-  } else if (alpha_without_shift) {
-    // When shifted input continues, the next lower input is the end
-    // of temporary half-width Ascii input.
-    if (shifted_sequence_count_ > 1 &&
-        switch_mode == config::Config::ASCII_INPUT_MODE) {
+      ++shifted_sequence_count_;
+      break;
+    case AsciiInputModeAction::kUnshiftedRevertAscii:
       // Record the origin only on the real temporary ASCII -> Japanese
       // transition, not merely from uppercase letters in a raw string.
       if (shifted_ascii_rescue_prefix_length_ == 0 &&
@@ -770,17 +803,20 @@ void Composer::ApplyTemporaryInputMode(const absl::string_view input,
       }
       SetInputMode(comeback_input_mode_);
       is_in_shifted_ascii_revert_context_ = true;
-    }
-    if (switch_mode == config::Config::KATAKANA_INPUT_MODE) {
+      shifted_sequence_count_ = 0;
+      break;
+    case AsciiInputModeAction::kUnshiftedRevertKatakana:
       SetInputMode(comeback_input_mode_);
-    }
-    shifted_sequence_count_ = 0;
-  } else {
-    // If the key is not an alphabet, reset shifted_sequence_count_
-    // because "Continuous shifted input" feature should be reset
-    // when the input meets non-alphabet character.
-    shifted_sequence_count_ = 0;
-    is_in_shifted_ascii_revert_context_ = false;
+      shifted_sequence_count_ = 0;
+      break;
+    case AsciiInputModeAction::kUnshiftedKeep:
+      shifted_sequence_count_ = 0;
+      break;
+    case AsciiInputModeAction::kNonAlphabet:
+      // Non-alphabet input ends a continuous shifted sequence.
+      shifted_sequence_count_ = 0;
+      is_in_shifted_ascii_revert_context_ = false;
+      break;
   }
 }
 
@@ -900,7 +936,42 @@ bool Composer::InsertCharacterKeyAndPreedit(const absl::string_view key,
   return ProcessCompositionInput(std::move(input));
 }
 
-bool Composer::InsertCharacterKeyEvent(const commands::KeyEvent& key) {
+transliteration::TransliterationType Composer::GetInputModeForAsciiKeyEvent(
+    const commands::KeyEvent& key) const {
+  DCHECK(key.has_key_code());
+  DCHECK_LT(key.key_code(), 128);
+  auto input_mode = input_mode_;
+  auto comeback_mode = comeback_input_mode_;
+  size_t shifted_sequence_count = shifted_sequence_count_;
+  // Match InsertCharacterKeyEvent: an explicit mode change also resets the
+  // comeback mode and the shifted sequence, but the same mode does not.
+  if (key.has_mode()) {
+    const auto new_mode = GetTransliterationTypeFromCompositionMode(key.mode());
+    if (new_mode != input_mode) {
+      input_mode = new_mode;
+      comeback_mode = new_mode;
+      shifted_sequence_count = 0;
+    }
+  }
+  const auto action = GetAsciiInputModeAction(
+      static_cast<char>(key.key_code()),
+      KeyEventUtil::HasCaps(KeyEventUtil::GetModifiers(key)),
+      config_->shift_key_mode_switch(), input_mode, shifted_sequence_count);
+  switch (action) {
+    case AsciiInputModeAction::kShiftedToAscii:
+      return transliteration::HALF_ASCII;
+    case AsciiInputModeAction::kShiftedToKatakana:
+      return transliteration::FULL_KATAKANA;
+    case AsciiInputModeAction::kUnshiftedRevertAscii:
+    case AsciiInputModeAction::kUnshiftedRevertKatakana:
+      return comeback_mode;
+    default:
+      return input_mode;
+  }
+}
+
+bool Composer::InsertCharacterKeyEvent(const commands::KeyEvent& key,
+                                       char mode_switch_character) {
   if (!EnableInsert()) {
     return false;
   }
@@ -963,7 +1034,14 @@ bool Composer::InsertCharacterKeyEvent(const commands::KeyEvent& key) {
     // existence of key_string never determines if the input mode is
     // Kana or Romaji.
     const uint32_t modifiers = KeyEventUtil::GetModifiers(key);
-    ApplyTemporaryInputMode(input.raw(), KeyEventUtil::HasCaps(modifiers));
+    // Layout remapping changes the inserted text, not the original key's
+    // Shift/Caps intent. In particular, a letter can map to punctuation (or
+    // vice versa). Ordinary callers keep the existing raw-input behavior.
+    const absl::string_view mode_input =
+        mode_switch_character == '\0'
+            ? input.raw()
+            : absl::string_view(&mode_switch_character, 1);
+    ApplyTemporaryInputMode(mode_input, KeyEventUtil::HasCaps(modifiers));
     ProcessCompositionInput(std::move(input));
   }
 

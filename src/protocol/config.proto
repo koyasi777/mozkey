@@ -180,6 +180,30 @@ message Config {
   }
   repeated UserRomanTablePreset user_roman_table_presets = 1402;
 
+  // Optional character-to-character remapping for desktop Roman input.
+  // Source and target are unshifted ASCII character codes, not scan codes.
+  // An absent entry preserves the incoming character. Disabling this feature
+  // retains the mapping so that it can be re-enabled without losing edits.
+  message SimpleLogicalLayoutEntry {
+    optional uint32 source = 1;
+    optional uint32 target = 2;
+  }
+  optional bool enable_simple_logical_layout = 1403 [default = false];
+  repeated SimpleLogicalLayoutEntry simple_logical_layout = 1404;
+  // Empty selects the custom mapping above. A known ID selects a built-in
+  // layout without overwriting the saved custom mapping. Unknown IDs are inert.
+  optional string simple_logical_layout_preset_id = 1405 [default = ""];
+
+  // Reserved for the discontinued experimental layer configuration.
+  reserved 1406, 1407;
+  reserved "enable_simple_logical_layer", "simple_logical_layer";
+
+  // Discontinued ASCII-mode layouts. Old values are inert unknown fields.
+  // Never reuse these numbers or names, even if a config is saved again.
+  reserved 1408, 1409, 1410;
+  reserved "simple_ascii_layout_mode", "simple_ascii_layout",
+      "simple_ascii_layout_preset_id";
+
   // Read-only UTF-8 TSV file (reading TAB candidate).  The source remains
   // disabled unless the user explicitly opts in.  Never reuse these field IDs.
   optional bool enable_external_dictionary = 1065 [default = false];

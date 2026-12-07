@@ -37,6 +37,12 @@ load(
 package(default_visibility = ["//visibility:private"])
 
 mozc_cc_library(
+    name = "simple_logical_layout_presets",
+    hdrs = ["simple_logical_layout_presets.h"],
+    visibility = ["//:__subpackages__"],
+)
+
+mozc_cc_library(
     name = "roman_table_presets",
     srcs = ["roman_table_presets.cc"],
     hdrs = ["roman_table_presets.h"],

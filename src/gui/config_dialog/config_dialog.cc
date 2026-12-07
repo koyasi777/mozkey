@@ -690,6 +690,12 @@ ConfigDialog::ConfigDialog()
                    this, &ConfigDialog::SelectRomanPreset);
   editKeymapButton->setText(tr("Edit..."));
   editRomanTableButton->setText(tr("Edit..."));
+  editLogicalLayoutButton->setText(tr("Edit..."));
+  QObject::connect(logicalLayoutPresetComboBox,
+                   QOverload<int>::of(&QComboBox::currentIndexChanged),
+                   this, &ConfigDialog::SelectLogicalLayoutPreset);
+  QObject::connect(editLogicalLayoutButton, &QPushButton::clicked, this,
+                   &ConfigDialog::EditLogicalLayout);
   QObject::connect(inputModeComboBox, SIGNAL(currentIndexChanged(int)), this,
                    SLOT(SelectInputModeSetting(int)));
   QObject::connect(dimPendingRomanInputCheckBox, SIGNAL(toggled(bool)),
@@ -6257,6 +6263,7 @@ void ConfigDialog::ConvertFromProto(const config::Config &config) {
   custom_roman_table_ = config.custom_roman_table();
   roman_table_preset_id_ = config.roman_table_preset_id();
   RefreshRomanPresetUi();
+  RefreshLogicalLayoutUi();
 
   // tab2
   SET_COMBOBOX(historyLearningLevelComboBox, HistoryLearningLevel,
@@ -9138,6 +9145,8 @@ void ConfigDialog::SelectInputModeSetting(int index) {
   const bool roman_input = (index == 0 || index == 2);
   editRomanTableButton->setEnabled(roman_input);
   romanTablePresetComboBox->setEnabled(roman_input);
+  logicalLayoutPresetComboBox->setEnabled(roman_input);
+  editLogicalLayoutButton->setEnabled(roman_input);
   dimPendingRomanInputCheckBox->setEnabled(roman_input);
 
   const bool dimness_enabled =

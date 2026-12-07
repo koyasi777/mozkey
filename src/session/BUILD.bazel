@@ -1066,6 +1066,7 @@ mozc_cc_library(
         "//base:japanese_util",
         "//composer:key_event_util",
         "//config:config_handler",
+        "//config:simple_logical_layout_presets",
         "//protocol:commands_cc_proto",
         "//protocol:config_cc_proto",
         "@com_google_absl//absl/container:flat_hash_map",

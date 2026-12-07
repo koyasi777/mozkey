@@ -8888,7 +8888,43 @@ bool Session::InsertCharacter(commands::Command* command) {
     return false;
   }
 
-  const commands::KeyEvent& key = command->input().key();
+  // Keymap dispatch uses the original event. The effective insertion mode
+  // chooses the mapping; the original character still drives mode transitions.
+  const commands::KeyEvent& original_key = command->input().key();
+  commands::KeyEvent mapped_key;
+  const commands::KeyEvent* insertion_key = &original_key;
+  char mode_switch_character = '\0';
+  const auto& layout_config = context_->GetConfig();
+  if (layout_config.enable_simple_logical_layout() &&
+      command->input().type() == commands::Input::SEND_KEY &&
+      context_->GetRequest().special_romanji_table() ==
+          commands::Request::DEFAULT_TABLE &&
+      !context_->GetRequest().mixed_conversion() &&
+      context_->composer().GetInputFieldType() == commands::Context::NORMAL &&
+      (!command->input().has_context() ||
+       !command->input().context().has_input_field_type() ||
+       command->input().context().input_field_type() ==
+           commands::Context::NORMAL) &&
+      (!original_key.has_mode() || original_key.mode() != commands::DIRECT)) {
+    const uint32_t code =
+        context_->key_event_transformer().MapSimpleLogicalLayoutKeyCode(
+            original_key);
+    // No mode prediction for unchanged or unsupported keys. Only Japanese
+    // Roman input is mapped; ASCII modes keep the original event and text.
+    if (code != original_key.key_code()) {
+      const auto mode =
+          context_->composer().GetInputModeForAsciiKeyEvent(original_key);
+      if (mode == transliteration::HIRAGANA ||
+          mode == transliteration::FULL_KATAKANA ||
+          mode == transliteration::HALF_KATAKANA) {
+        mapped_key = original_key;
+        mapped_key.set_key_code(code);
+        insertion_key = &mapped_key;
+        mode_switch_character = static_cast<char>(original_key.key_code());
+      }
+    }
+  }
+  const commands::KeyEvent& key = *insertion_key;
 
   // A cancel-to-composition Zenz comparison normally treats the next inserted
   // character as continued editing and neutralizes it. A configured
@@ -8967,7 +9003,8 @@ bool Session::InsertCharacter(commands::Command* command) {
     }
 
     ClearPendingRerankedPreeditCommitAfterConvertCancel();
-    context_->mutable_composer()->InsertCharacterKeyEvent(key);
+    context_->mutable_composer()->InsertCharacterKeyEvent(
+        key, mode_switch_character);
     CommitCompositionDirectly(command);
     ClearUndoContext();  // UndoContext must be invalidated.
     return true;
@@ -8982,7 +9019,8 @@ bool Session::InsertCharacter(commands::Command* command) {
   if (live_conversion_pending_ &&
       CanDirectCommitPendingLiveConversionBeforeInsert(key)) {
     const composer::Composer composer_before_insert = context_->composer();
-    context_->mutable_composer()->InsertCharacterKeyEvent(key);
+    context_->mutable_composer()->InsertCharacterKeyEvent(
+        key, mode_switch_character);
     ClearUndoContext();
 
     if (CanDirectCommitAfterPunctuation(key)) {
@@ -9029,7 +9067,7 @@ bool Session::InsertCharacter(commands::Command* command) {
       context_->state() == ImeContext::CONVERSION &&
       !is_direct_commit_from_conversion &&
       !ShouldCommitLiveConversionBeforeShiftAsciiInput(
-          config, context_->composer(), key)) {
+          config, context_->composer(), original_key)) {
     bool committed = false;
     if (HasVisibleZenzLiveCorrection()) {
       committed = CommitZenzLiveCorrectionResult(command);
@@ -9047,7 +9085,8 @@ bool Session::InsertCharacter(commands::Command* command) {
     }
     RefreshClientContextAfterCommitForNextInput(*command);
     if (key.input_style() == commands::KeyEvent::DIRECT_INPUT) {
-      context_->mutable_composer()->InsertCharacterKeyEvent(key);
+      context_->mutable_composer()->InsertCharacterKeyEvent(
+          key, mode_switch_character);
       ClearUndoContext();
       CommitCompositionDirectly(command);
       return true;
@@ -9076,7 +9115,7 @@ bool Session::InsertCharacter(commands::Command* command) {
 
   if ((live_conversion_active_ || live_conversion_pending_) &&
       ShouldCommitLiveConversionBeforeShiftAsciiInput(
-          context_->GetConfig(), context_->composer(), key)) {
+          context_->GetConfig(), context_->composer(), original_key)) {
     ClearPendingRerankedPreeditCommitAfterConvertCancel();
     if (had_visible_zenz_correction) {
       CommitZenzLiveCorrectionResult(command);
@@ -9101,7 +9140,8 @@ bool Session::InsertCharacter(commands::Command* command) {
     }
 
     RefreshClientContextAfterCommitForNextInput(*command);
-    context_->mutable_composer()->InsertCharacterKeyEvent(key);
+    context_->mutable_composer()->InsertCharacterKeyEvent(
+        key, mode_switch_character);
     ClearUndoContext();
     SetSessionState(ImeContext::COMPOSITION, context_.get());
     OutputComposition(command);
@@ -9128,7 +9168,8 @@ bool Session::InsertCharacter(commands::Command* command) {
       IsPendingRomanSuggestionHoldKey(key)) {
     composer::Composer composer_after_insert_for_suggestion =
         context_->composer();
-    composer_after_insert_for_suggestion.InsertCharacterKeyEvent(key);
+    composer_after_insert_for_suggestion.InsertCharacterKeyEvent(
+        key, mode_switch_character);
 
     // Shift-triggered temporary alphanumeric input also stores its raw ASCII
     // sequence in CharChunk::pending_.  That state is not unresolved Roman
@@ -9277,14 +9318,16 @@ bool Session::InsertCharacter(commands::Command* command) {
       // Do ClearUndoContext() because it is a direct input.
       ClearPendingRerankedPreeditCommitAfterConvertCancel();
       ClearUndoContext();
-      context_->mutable_composer()->InsertCharacterKeyEvent(key);
+      context_->mutable_composer()->InsertCharacterKeyEvent(
+          key, mode_switch_character);
       CommitCompositionDirectly(command);
       return true;
     }
   }
 
   const composer::Composer composer_before_insert = context_->composer();
-  context_->mutable_composer()->InsertCharacterKeyEvent(key);
+  context_->mutable_composer()->InsertCharacterKeyEvent(
+      key, mode_switch_character);
   ClearUndoContext();
 
   if (!was_live_conversion && !live_conversion_pending_ &&

@@ -33,6 +33,8 @@
 #ifndef MOZC_SESSION_KEY_EVENT_TRANSFORMER_H_
 #define MOZC_SESSION_KEY_EVENT_TRANSFORMER_H_
 
+#include <array>
+#include <cstdint>
 #include <string>
 
 #include "absl/container/flat_hash_map.h"
@@ -60,6 +62,13 @@ class KeyEventTransformer final {
   // We should update table using ReloadConfig() before calling a this function.
   bool TransformKeyEvent(commands::KeyEvent* key_event) const;
 
+  // Maps text insertion only, after keymap dispatch. Returns the original
+  // code for unsupported events or disabled/invalid layouts. The caller
+  // selects the effective input mode and retains the original event for
+  // command lookup and pass-through.
+  uint32_t MapSimpleLogicalLayoutKeyCode(
+      const commands::KeyEvent& key_event) const;
+
   const Table& table() const { return table_; }
   config::Config::NumpadCharacterForm numpad_character_form() const {
     return numpad_character_form_;
@@ -75,6 +84,8 @@ class KeyEventTransformer final {
   bool TransformKeyEventForKana(commands::KeyEvent* key_event) const;
 
   Table table_;
+  // Zero means no remapping. Indexed by the incoming ASCII character code.
+  std::array<uint8_t, 128> simple_logical_layout_{};
   config::Config::NumpadCharacterForm numpad_character_form_;
 };
 

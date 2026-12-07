@@ -336,7 +336,15 @@ class Composer final {
 
   bool InsertCharacterKeyAndPreedit(absl::string_view key,
                                     absl::string_view preedit);
-  bool InsertCharacterKeyEvent(const commands::KeyEvent& key);
+  // Predict the mode used to insert a plain ASCII code (no key_string or
+  // special key), before AutoSwitchMode and without mutating the composer.
+  // The caller must supply a valid composition mode, if present.
+  transliteration::TransliterationType GetInputModeForAsciiKeyEvent(
+      const commands::KeyEvent& key) const;
+  // A remapped ASCII key may supply its original character for temporary
+  // mode switching. The default uses the inserted event's raw input.
+  bool InsertCharacterKeyEvent(const commands::KeyEvent& key,
+                               char mode_switch_character = '\0');
   void InsertCommandCharacter(InternalCommand internal_command);
   void Delete();
   void Backspace();
