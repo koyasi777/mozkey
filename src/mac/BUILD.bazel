@@ -186,6 +186,49 @@ mozc_cc_test(
     ],
 )
 
+mozc_cc_library(
+    name = "typing_sound_wave",
+    hdrs = ["typing_sound_wave.h"],
+)
+
+mozc_cc_test(
+    name = "typing_sound_wave_test",
+    size = "small",
+    srcs = ["typing_sound_wave_test.cc"],
+    deps = [
+        ":typing_sound_wave",
+        "//testing:gunit_main",
+    ],
+)
+
+mozc_cc_library(
+    name = "typing_sound_selection",
+    hdrs = ["typing_sound_selection.h"],
+    visibility = ["//gui/config_dialog:__pkg__"],
+)
+
+mozc_cc_test(
+    name = "typing_sound_selection_test",
+    size = "small",
+    srcs = ["typing_sound_selection_test.cc"],
+    deps = [
+        ":typing_sound_selection",
+        "//testing:gunit_main",
+    ],
+)
+
+mozc_objc_library(
+    name = "typing_sound",
+    srcs = ["typing_sound.mm"],
+    hdrs = ["typing_sound.h"],
+    sdk_frameworks = ["AVFoundation", "Carbon", "Foundation"],
+    visibility = ["//gui/config_dialog:__pkg__"],
+    deps = [
+        ":typing_sound_selection",
+        ":typing_sound_wave",
+    ],
+)
+
 mozc_objc_library(
     name = "mozc_imk_input_controller",
     srcs = ["mozc_imk_input_controller.mm"],
@@ -202,6 +245,7 @@ mozc_objc_library(
     tags = ["manual"],
     deps = [
         ":common",
+        ":typing_sound",
         ":keycode_map",
         ":renderer_receiver",
         ":zenz_context_acquisition",

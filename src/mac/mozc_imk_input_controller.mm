@@ -51,6 +51,7 @@
 #include <utility>
 
 #import "mac/KeyCodeMap.h"
+#include "mac/typing_sound.h"
 #import "mac/renderer_receiver.h"
 #include "mac/zenz_context_acquisition.h"
 
@@ -449,6 +450,9 @@ NSString *TrimIncompleteZenzSurrogateEdges(NSString *text) {
     mozcRenderer_->ExecCommand(rendererCommand_);
   }
   [self handleConfig];
+  if (secureEventInputStateForTest_ < 0) {
+    mozc::mac::typing_sound::WarmUp();
+  }
 
   // Sets this controller as the active controller to receive messages from the renderer process.
   [gRendererReceiver setCurrentController:self];
@@ -1458,6 +1462,22 @@ NSString *TrimIncompleteZenzSurrogateEdges(NSString *text) {
 
   const bool secureEventInput =
       [self isSecureEventInputEnabledForContext];
+
+  // Optional feedback for typing events, including autorepeat. The audio
+  // worker receives no key codes, text or surrounding context.
+  if (secureEventInputStateForTest_ < 0 && !secureEventInput &&
+      mode_ != mozc::commands::DIRECT &&
+      [event type] == NSEventTypeKeyDown &&
+      ([event modifierFlags] & (NSEventModifierFlagCommand |
+                               NSEventModifierFlagControl |
+                               NSEventModifierFlagOption)) == 0 &&
+      (keyEvent.has_key_code() || keyEvent.has_key_string() ||
+       keyEvent.special_key() == KeyEvent::SPACE ||
+       keyEvent.special_key() == KeyEvent::ENTER ||
+       keyEvent.special_key() == KeyEvent::BACKSPACE ||
+       keyEvent.special_key() == KeyEvent::TAB)) {
+    mozc::mac::typing_sound::TryPlay();
+  }
 
   const bool canAcquireSurroundingContext =
       [composedString_ length] == 0 &&

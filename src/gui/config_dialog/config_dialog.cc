@@ -30,6 +30,10 @@
 // Qt component of configure dialog for Mozc
 #include "gui/config_dialog/config_dialog.h"
 
+#ifdef __APPLE__
+#include "gui/config_dialog/typing_sound_settings.h"
+#endif  // __APPLE__
+
 #include <QAbstractItemView>
 #include <QAction>
 #include <QInputDialog>
@@ -835,6 +839,11 @@ ConfigDialog::ConfigDialog()
 #else   // _WIN32
   IMEHotKeyDisabledCheckBox->setVisible(false);
 #endif  // _WIN32
+
+#ifdef __APPLE__
+  typing_sound_reset_ = AddTypingSoundControls(inputSupportContentLayout,
+                                              inputSupportScrollAreaWidgetContents);
+#endif  // __APPLE__
 
   // QScrollArea does not automatically propagate child minimumSizeHint().
   // Recalculate the two tab widths after translations and platform filtering.
@@ -9277,7 +9286,7 @@ void ConfigDialog::SelectSuggestionSetting(int state) {
 }
 
 void ConfigDialog::ResetToDefaults() {
-  const QString message =
+  QString message =
       tr("When you reset %1 settings, any changes "
          "you've made will be reverted to the default settings. "
          "Do you want to reset settings? "
@@ -9286,6 +9295,11 @@ void ConfigDialog::ResetToDefaults() {
          " - Input history\n"
          " - Administrator settings")
           .arg(GuiUtil::ProductName());
+#ifdef __APPLE__
+  message += QLocale().language() == QLocale::Japanese
+      ? QString::fromUtf8("\n\n打鍵音の設定は即時初期化されます。登録音源は保持されます。")
+      : QStringLiteral("\n\nTyping sound settings reset immediately. Registered sounds are kept.");
+#endif  // __APPLE__
   if (QMessageBox::Ok ==
       QMessageBox::question(this, windowTitle(), message,
                             QMessageBox::Ok | QMessageBox::Cancel,
@@ -9300,6 +9314,9 @@ void ConfigDialog::ResetToDefaults() {
     }
     ConvertFromProto(defaults);
     UpdateDependentControls();
+#ifdef __APPLE__
+    if (typing_sound_reset_) typing_sound_reset_();
+#endif  // __APPLE__
     suppress_apply_button_update_ = was_suppressed;
     EnableApplyButton();
   }
