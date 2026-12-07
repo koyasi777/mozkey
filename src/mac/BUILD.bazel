@@ -190,7 +190,11 @@ mozc_objc_library(
     name = "typing_sound",
     srcs = ["typing_sound.mm"],
     hdrs = ["typing_sound.h"],
-    sdk_frameworks = ["AVFoundation", "Carbon", "Foundation"],
+    sdk_frameworks = [
+        "AVFoundation",
+        "Carbon",
+        "Foundation",
+    ],
     visibility = ["//gui/config_dialog:__pkg__"],
     deps = [
         "//typing_sound:core",
@@ -213,9 +217,9 @@ mozc_objc_library(
     tags = ["manual"],
     deps = [
         ":common",
-        ":typing_sound",
         ":keycode_map",
         ":renderer_receiver",
+        ":typing_sound",
         ":zenz_context_acquisition",
         "//base:const",
         "//base:process",
