@@ -33,7 +33,11 @@
 #include <string>
 #include <utility>
 
+#include "absl/strings/str_cat.h"
 #include "absl/strings/string_view.h"
+#include "base/port.h"
+#include "base/version.h"
+#include "converter/attribute.h"
 #include "converter/candidate.h"
 #include "converter/segments.h"
 #include "protocol/commands.pb.h"
@@ -63,18 +67,6 @@ class VersionRewriterTest : public testing::TestWithTempUserProfile {
     candidate->content_value = std::move(value);
     candidate->content_key = std::move(key);
   }
-
-  static bool FindCandidateWithPrefix(const absl::string_view prefix,
-                                      const Segments& segments) {
-    for (const Segment& segment : segments) {
-      for (size_t j = 0; j < segment.candidates_size(); ++j) {
-        if (segment.candidate(j).value.starts_with(prefix)) {
-          return true;
-        }
-      }
-    }
-    return false;
-  }
 };
 
 TEST_F(VersionRewriterTest, CapabilityTest) {
@@ -103,38 +95,118 @@ TEST_F(VersionRewriterTest, MobileEnvironmentTest) {
   }
 }
 
-
 TEST_F(VersionRewriterTest, RewriteTestVersion) {
-#ifdef GOOGLE_JAPANESE_INPUT_BUILD
-  constexpr absl::string_view kVersionPrefixExpected = "GoogleJapaneseInput-";
-  constexpr absl::string_view kVersionPrefixUnexpected = "Mozc-";
-#else   // GOOGLE_JAPANESE_INPUT_BUILD
-  constexpr absl::string_view kVersionPrefixExpected = "Mozc-";
-  constexpr absl::string_view kVersionPrefixUnexpected = "GoogleJapaneseInput-";
-#endif  // GOOGLE_JAPANESE_INPUT_BUILD
-
-  VersionRewriter version_rewriter(kDummyDataVersion);
-
+  VersionRewriter rewriter(kDummyDataVersion);
   const ConversionRequest request;
-  {
+  constexpr struct {
+    absl::string_view key;
+    absl::string_view value;
+  } kCases[] = {
+      {"ばーじょん", "バージョン"},
+      {"う゛ぁーじょん", "ヴァージョン"},
+      {"ゔぁーじょん", "ヴァージョン"},
+      {"Version", "Version"},
+  };
+  for (const auto& [key, value] : kCases) {
+    SCOPED_TRACE(key);
     Segments segments;
-    VersionRewriterTest::AddSegment("ばーじょん", "バージョン", &segments);
+    Segment* segment = segments.push_back_segment();
+    segment->set_key(std::string(key));
+    converter::Candidate* base = segment->add_candidate();
+    base->value = std::string(value);
+    base->lid = 12;
+    base->rid = 34;
+    base->cost = 567;
 
-    EXPECT_TRUE(version_rewriter.Rewrite(request, &segments));
-    EXPECT_TRUE(VersionRewriterTest::FindCandidateWithPrefix(
-        kVersionPrefixExpected, segments));
-    EXPECT_FALSE(VersionRewriterTest::FindCandidateWithPrefix(
-        kVersionPrefixUnexpected, segments));
+    ASSERT_TRUE(rewriter.Rewrite(request, &segments));
+#ifdef GOOGLE_JAPANESE_INPUT_BUILD
+    ASSERT_EQ(segment->candidates_size(), 2);
+    EXPECT_EQ(segment->candidate(1).value,
+              absl::StrCat("GoogleJapaneseInput-", Version::GetMozcVersion(),
+                           "+", kDummyDataVersion));
+#else
+    ASSERT_EQ(segment->candidates_size(), 3);
+    const std::string release =
+        absl::StrCat("Mozkey ", Version::GetMozkeyReleaseVersion());
+    EXPECT_EQ(segment->candidate(1).value, release);
+    const std::string& detail = segment->candidate(2).value;
+    const std::string suffix =
+        absl::StrCat("; Mozc-", Version::GetMozcVersion(), "+",
+                     kDummyDataVersion, ")");
+    EXPECT_TRUE(detail.starts_with(absl::StrCat(release, " (")));
+    EXPECT_TRUE(detail.ends_with(suffix));
+    if constexpr (port::IsMacos()) {
+      EXPECT_TRUE(detail.starts_with(absl::StrCat(release, " (macOS ")));
+    } else if constexpr (port::IsWindows()) {
+      EXPECT_TRUE(detail.starts_with(absl::StrCat(release, " (Windows ")));
+    } else if constexpr (port::IsLinux()) {
+      EXPECT_TRUE(detail.starts_with(absl::StrCat(release, " (Linux ")));
+    }
+#if defined(_M_ARM64EC)
+    EXPECT_NE(detail.find(" ARM64EC; "), std::string::npos);
+#elif defined(__aarch64__) || defined(__arm64__) || defined(_M_ARM64)
+    EXPECT_NE(detail.find(" ARM64; "), std::string::npos);
+#elif defined(__x86_64__) || defined(_M_X64) || defined(_M_AMD64)
+    EXPECT_NE(detail.find(" x64; "), std::string::npos);
+#endif
+#endif  // GOOGLE_JAPANESE_INPUT_BUILD
+    EXPECT_EQ(segment->candidate(0).value, value);
+    for (size_t i = 1; i < segment->candidates_size(); ++i) {
+      const converter::Candidate& c = segment->candidate(static_cast<int>(i));
+      EXPECT_EQ(c.key, key);
+      EXPECT_EQ(c.content_key, key);
+      EXPECT_EQ(c.content_value, c.value);
+      EXPECT_EQ(c.lid, 12);
+      EXPECT_EQ(c.rid, 34);
+      EXPECT_EQ(c.cost, 567);
+      EXPECT_EQ(c.attributes & converter::Attribute::NO_LEARNING,
+                converter::Attribute::NO_LEARNING);
+    }
+    const size_t size = segment->candidates_size();
+    EXPECT_FALSE(rewriter.Rewrite(request, &segments));
+    EXPECT_EQ(segment->candidates_size(), size);
   }
-  {
-    Segments segments;
-    VersionRewriterTest::AddSegment("Version", "Version", &segments);
+}
 
-    EXPECT_TRUE(version_rewriter.Rewrite(request, &segments));
-    EXPECT_TRUE(VersionRewriterTest::FindCandidateWithPrefix(
-        kVersionPrefixExpected, segments));
-    EXPECT_FALSE(VersionRewriterTest::FindCandidateWithPrefix(
-        kVersionPrefixUnexpected, segments));
+TEST_F(VersionRewriterTest, PreserveInsertionRankAndOriginalOrder) {
+  VersionRewriter rewriter(kDummyDataVersion);
+  const ConversionRequest request;
+  Segments segments;
+  Segment* segment = segments.push_back_segment();
+  segment->set_key("ばーじょん");
+  AddCandidate("ばーじょん", "バージョン", segment);
+  for (int i = 1; i < 12; ++i) {
+    AddCandidate("ばーじょん", absl::StrCat("original", i), segment);
+  }
+  ASSERT_TRUE(rewriter.Rewrite(request, &segments));
+#ifdef GOOGLE_JAPANESE_INPUT_BUILD
+  constexpr int kAdded = 1;
+  EXPECT_TRUE(segment->candidate(9).value.starts_with("GoogleJapaneseInput-"));
+#else
+  constexpr int kAdded = 2;
+  const std::string release =
+      absl::StrCat("Mozkey ", Version::GetMozkeyReleaseVersion());
+  EXPECT_EQ(segment->candidate(9).value, release);
+  EXPECT_TRUE(segment->candidate(10).value.starts_with(
+      absl::StrCat(release, " (")));
+#endif
+  ASSERT_EQ(segment->candidates_size(), 12 + kAdded);
+  EXPECT_EQ(segment->candidate(0).value, "バージョン");
+  for (int i = 1; i < 12; ++i) {
+    EXPECT_EQ(segment->candidate(i < 9 ? i : i + kAdded).value,
+              absl::StrCat("original", i));
+  }
+}
+
+TEST_F(VersionRewriterTest, RequiresMatchingKeyAndBaseCandidate) {
+  VersionRewriter rewriter(kDummyDataVersion);
+  const ConversionRequest request;
+  Segments segments;
+  AddSegment("ばーじょん", "別の候補", &segments);
+  AddSegment("べつのよみ", "バージョン", &segments);
+  EXPECT_FALSE(rewriter.Rewrite(request, &segments));
+  for (const Segment& segment : segments) {
+    EXPECT_EQ(segment.candidates_size(), 1);
   }
 }
 

@@ -29,14 +29,18 @@
 
 #include "session/key_event_transformer.h"
 
+#include <array>
+#include <cstddef>
 #include <cstdint>
 #include <string>
+#include <string_view>
 
 #include "absl/log/check.h"
 #include "absl/log/log.h"
 #include "base/japanese_util.h"
 #include "composer/key_event_util.h"
 #include "config/config_handler.h"
+#include "config/simple_logical_layout_presets.h"
 #include "protocol/commands.pb.h"
 #include "protocol/config.pb.h"
 
@@ -47,6 +51,51 @@ namespace {
 using ::mozc::commands::KeyEvent;
 using ::mozc::config::Config;
 
+bool IsLowerAsciiLetter(uint32_t code) {
+  return code >= 'a' && code <= 'z';
+}
+
+using ::mozc::config::IsSimpleLogicalLayoutCode;
+
+// Build once per config reload. Invalid or disabled mappings are entirely
+// inert, not partially applied. Kana input never uses this table.
+std::array<uint8_t, 128> BuildSimpleLogicalLayout(const Config& config) {
+  if (config.preedit_method() != Config::ROMAN ||
+      !config.enable_simple_logical_layout()) {
+    return {};
+  }
+  std::array<uint8_t, 128> mapping{};
+  const auto add_entry = [&mapping](uint32_t source, uint32_t target) {
+    if (!IsSimpleLogicalLayoutCode(source) ||
+        !IsSimpleLogicalLayoutCode(target) || mapping[source] != 0) {
+      return false;
+    }
+    mapping[source] = static_cast<uint8_t>(target);
+    return true;
+  };
+  if (config.simple_logical_layout_preset_id().empty()) {
+    for (const auto& entry : config.simple_logical_layout()) {
+      if (!entry.has_source() || !entry.has_target() ||
+          !add_entry(entry.source(), entry.target())) {
+        return {};
+      }
+    }
+  } else {
+    const auto* preset = ::mozc::config::FindSimpleLogicalLayoutPreset(
+        config.simple_logical_layout_preset_id());
+    if (preset == nullptr || preset->source.size() != preset->target.size()) {
+      return {};
+    }
+    for (std::size_t i = 0; i < preset->source.size(); ++i) {
+      if (!add_entry(static_cast<uint8_t>(preset->source[i]),
+                     static_cast<uint8_t>(preset->target[i]))) {
+        return {};
+      }
+    }
+  }
+  return mapping;
+}
+
 }  // namespace
 
 KeyEventTransformer::KeyEventTransformer() {
@@ -55,6 +104,8 @@ KeyEventTransformer::KeyEventTransformer() {
 
 void KeyEventTransformer::ReloadConfig(const Config& config) {
   numpad_character_form_ = config.numpad_character_form();
+
+  simple_logical_layout_ = BuildSimpleLogicalLayout(config);
 
   table_.clear();
   const Config::PunctuationMethod punctuation = config.punctuation_method();
@@ -110,6 +161,38 @@ bool KeyEventTransformer::TransformKeyEvent(KeyEvent* key_event) const {
     return true;
   }
   return false;
+}
+
+// Intentionally separate from TransformKeyEvent(): command dispatch must see
+// the original character, and normalized numpad/kana events must not be mapped.
+uint32_t KeyEventTransformer::MapSimpleLogicalLayoutKeyCode(
+    const KeyEvent& key_event) const {
+  const auto& mapping = simple_logical_layout_;
+  const uint32_t original = key_event.key_code();
+  if (!key_event.has_key_code() ||
+      original >= mapping.size() ||
+      key_event.has_special_key() || key_event.has_key_string() ||
+      key_event.input_style() != KeyEvent::FOLLOW_MODE ||
+      !key_event.probable_key_event().empty()) {
+    return original;
+  }
+  // Ordinary shifted letters are already represented by uppercase codes.
+  // Explicit modifier combinations and release events retain their meaning.
+  if ((KeyEventUtil::GetModifiers(key_event) &
+       ~static_cast<uint32_t>(KeyEvent::CAPS)) != 0) {
+    return original;
+  }
+  const bool upper = original >= 'A' && original <= 'Z';
+  const uint32_t source = upper ? original + ('a' - 'A') : original;
+  const uint32_t target = mapping[source];
+  if (target == 0) {
+    return original;
+  }
+  if (upper) {
+    // No custom Shift layer: only letter-to-letter case propagation.
+    return IsLowerAsciiLetter(target) ? target - ('a' - 'A') : original;
+  }
+  return target;
 }
 
 bool KeyEventTransformer::TransformKeyEventForNumpad(

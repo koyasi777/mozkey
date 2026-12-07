@@ -44,6 +44,7 @@ upstream Mozc との追従性および既存インストールとの互換性を
 - **英字表記辞書（IME 切り替え不要）：** 日本語入力（ひらがなモード）のまま、`GitHub` や `ChatGPT` などの英字表記を入力・選択できます。別の IME や半角英数モードへの手動切り替えは不要です。登録語ごとに「自動英字化」と「候補のみ」を選べ、推奨語彙の管理や TSV / JSON の入出力にも対応します。
 - **外部辞書（TSV ファイルの動的読み込み）：** 商品マスターや連絡先、製品型番、定型文などを外部の TSV ファイルから変換候補として利用できます。ファイルの更新を自動で反映するため、辞書を登録し直す必要はありません。複数の辞書を名前付きで管理でき、ファイルごとに完全一致または完全一致＋前方一致を選択できます。Git や業務システム、自作スクリプトによる TSV の管理・生成とも連携でき、為替・天気・ニュースなどの動的な情報も外部プログラム経由で候補にできます。[外部辞書の使い方](#外部辞書tsv-ファイルの動的読み込み)を参照してください。
 - **柔軟なローマ字入力とキー設定：** プリセットの保存・管理、ローマ字テーブルの検索・編集、曖昧な規則の途中表示、句読点・記号の単打確定、複数コマンドや待機ステップを組み合わせたキー割り当てに対応します。
+- **日本語ローマ字入力専用の論理配列（Windows / macOS）：** 普段お使いの QWERTY キーボードのまま、大西配列・大和配列・夏目配列・Colemak・US Dvorak などの論理配列を試せます。キーごとの文字の割り当ての編集や JSON の入出力にも対応し、英数入力やショートカットには影響しません。[論理配列の使い方](#論理配列windows--macos)を参照してください。
 - **日本語の変換品質と辞書の拡張：** 日常語彙・固有名詞・口語表現を補強し、文節分割や不自然な漢字化を抑制。日付・曜日の変換候補も拡張しています。
 - **ローカルファーストと OS 連携：** Zenz の推論はローカルで実行し、利用統計の送信機能を無効化。シークレット入力への配慮や、Windows Search などの入力欄での候補表示にも対応しています。
 
@@ -131,6 +132,7 @@ Windows の `universal` MSI は、製品全体が x64 / ARM64 の両方でネイ
 - ローマ字テーブル編集画面に、そのオプション用のチェックボックス UI を追加
 - カスタムローマ字テーブルの 1 規則あたりの出力を UTF-8 で 1024 bytes 未満まで扱えるように拡張。入力・次入力の上限は従来どおり 300 bytes 未満
 - ローマ字テーブルにプリセット機能を追加。プリセットの新規保存・上書き・管理、規則の検索・行全体の枠線強調に対応
+- 日本語ローマ字入力専用の論理配列を追加（Windows / macOS）。内蔵プリセットの選択、文字の割り当ての編集、お試し入力、カスタム配列の JSON 入出力に対応
 - 句読点・記号を単打で確定できるオプションを追加
 - 単打確定の対象を設定画面のチェックボックスで選択可能
 - 句読点変換と句読点・記号の単打確定は排他的に動作
@@ -349,6 +351,38 @@ macOS の Zenz 同梱構成では、Mozc から scorer へユーザーごとの 
 編集画面では、入力キー・出力を大文字小文字を区別せずに検索できます。「前へ」「次へ」および検索欄での Enter で一致行を移動し、現在の一致行を枠線で強調します。検索は規則を並べ替えたりフィルターで隠したりせず、**入力順序と挿入位置を維持**します。検索欄で Enter を押しても編集画面は閉じません。
 
 保存時には未完成の規則を行番号付きで警告し、保存を中止します。ファイル読み込み時も全行を検証してからテーブルを置き換えるため、形式に問題がある場合は編集中の規則を保持します。同じ入力キーに**異なる規則**がある場合、個人用プリセットの保存前に確認します。同一内容の重複は競合として警告しません。元のデータで規則の順序が意味を持つ可能性があるため、自動並べ替えは行いません。
+
+### 論理配列（Windows / macOS）
+
+普段お使いの QWERTY キーボードで、キーボード本体や OS の設定を変更することなく、新しい論理配列を気軽に試せます。
+
+プロパティのキー設定にある「論理配列（ローマ字）」から使用する配列を選択できます。初期設定は「変更しない」です。
+
+**内蔵プリセット**
+
+- 大西配列
+- 大和配列
+- 夏目配列
+- Colemak
+- US Dvorak
+
+「編集…」から論理配列の編集画面を開き、対象キーを選んで、割り当て可能な文字を入力するか文字パレットから選択できます。カスタム配列の JSON ファイルへの書き出し・読み込みにも対応しています。内蔵プリセットに切り替えても、保存済みのカスタム配列は保持されます。お試し入力では Shift なしの文字の割り当てを確認できます（実際の IME 変換は行いません）。
+
+論理配列はローマ字テーブルとは独立した機能です。論理配列で文字の割り当てを変更したうえで、既存のローマ字テーブルによる日本語入力を行います。
+
+**適用範囲と制限**
+
+論理配列は日本語ローマ字入力時のみ適用されます。かな入力・IME OFF・英数入力（Shift 一時英数を含む）・ショートカットは対象外です。
+
+内蔵プリセットは文字の割り当てのみを再現するものであり、Shift 記号や物理キーの配置、レイヤー、同時打鍵などは変更しません。
+
+キーボード本体や OS 側で既に配列を変更している場合は「変更しない」を選択してください。システム全体の配列変更や高度な配列機能には、プログラマブルキーボードや外部のリマッピングツールをおすすめします。
+
+**論理配列をもっと知る**
+
+- [新配列カタログ](https://shinhairetsu-catalog.pages.dev/)
+- [Keyflow Analyzer](https://keyflow.koyasi777.com/)
+- [keydist](https://keydist.tokiokashi.com/)
 
 ### 長いカスタムローマ字テーブル出力
 
@@ -1273,6 +1307,7 @@ Mozkey is not an official Google Japanese Input or google/mozc distribution.
 - **English spelling dictionary (no manual IME switching):** Enter or select spellings such as `GitHub` and `ChatGPT` while remaining in Japanese hiragana input, without manually switching to another IME or alphanumeric input mode. Registered rules either present the preferred ASCII spelling automatically or offer it only as a selectable candidate. Manage built-in presets and custom TSV/JSON rules.
 - **External dictionaries (automatic TSV reload):** Use product catalogs, contacts, product codes, and reusable text from external TSV files as conversion candidates. Changes are reflected automatically without re-importing the dictionary. Manage multiple named dictionaries, each with exact matching or exact plus prefix matching. Use TSV files maintained through Git, business systems, or custom scripts, including frequently updated information such as exchange rates, weather, and news. See [External dictionaries](#external-dictionaries-automatic-tsv-reload).
 - **Customizable romaji and shortcuts:** Save and manage romaji presets, search and edit romaji-table rules, display intermediate output for ambiguous rules, commit punctuation and symbols with a single key, and assign ordered key commands with delays.
+- **Logical layouts for Japanese romaji input (Windows / macOS):** Try Onishi, Yamato, Natsume, Colemak, or US Dvorak on your usual QWERTY keyboard. Edit character assignments or import and export layouts as JSON without affecting alphanumeric input or shortcuts. See [Logical layouts](#logical-layouts-windows--macos).
 - **Improved Japanese conversion and dictionaries:** Enhances everyday expressions and names, reduces unwanted segmentation and kanji conversion, and adds date and weekday suggestions.
 - **Local-first operation and OS integration:** Runs Zenz inference locally, disables inherited usage-statistics reporting, supports privacy-aware input behavior, and improves candidate display in Windows Search and other immersive TSF hosts.
 
@@ -1454,6 +1489,7 @@ Main features added in this fork
 - Adds a checkbox UI for that option to the romaji table editor
 - Allows a custom romaji-table rule to produce output shorter than 1024 UTF-8 bytes while keeping the existing input and pending limits below 300 bytes
 - Adds romaji-table presets with options to create, overwrite, and manage presets, search rules, and highlight the current matching row with a full-row outline
+- Adds logical layouts for Japanese romaji input on Windows / macOS, including bundled presets, editable character assignments, trial input, and custom layout JSON import/export
 - Adds an option to directly commit punctuations and symbols with a single key press
 - Allows choosing direct-commit punctuations and symbols from the config dialog
 - Makes punctuation conversion and punctuation/symbol direct commit mutually exclusive
@@ -1630,6 +1666,38 @@ In the editor, you can search input keys and outputs case-insensitively. Use Pre
 Incomplete rules are reported with their row numbers, and saving is aborted. Imported files are fully validated before the table is replaced, so the current rules are preserved if the file is invalid. Before saving a personal preset, rules sharing the same input key but having **different definitions** trigger a confirmation. Identical duplicate rules do not trigger a conflict warning. Rules are not sorted automatically, because their original order may be significant.
 
 The sources and licenses of bundled presets are available under “Sources and Licenses” in the editor. Bundled data is stored in `src/gui/config_dialog/roman_table_presets/`. Simplified-AZIK and Shingetsu carry MIT license notices; the bundled Seoto materials include MIT and BSD-style license notices. See the `README.md` and license files in that directory for details.
+
+### Logical layouts (Windows / macOS)
+
+Try a new logical layout on your usual QWERTY keyboard without changing your keyboard hardware or OS settings.
+
+Choose a layout under “Logical layout (romaji)” in the key settings of the config dialog. The default is “Do not change”.
+
+**Bundled presets**
+
+- Onishi
+- Yamato
+- Natsume
+- Colemak
+- US Dvorak
+
+Open the layout editor with “Edit...”, select a key, and type an assignable character or choose one from the character palette. Custom layouts can be imported and exported as JSON. Switching to a bundled preset preserves the saved custom layout. Trial input checks unshifted character assignments without performing actual IME conversion.
+
+Logical layouts are independent of romaji tables. Mozkey applies the character mapping before processing Japanese input with the existing romaji table.
+
+**Scope and limitations**
+
+Logical layouts apply only to Japanese romaji input. Kana input, IME-off input, alphanumeric input (including temporary Shift mode), and shortcuts are unaffected.
+
+The bundled presets reproduce character assignments only; they do not change shifted symbols, physical key positions, layers, or simultaneous keystrokes.
+
+If you have already changed your keyboard layout in hardware or the OS, select “Do not change”. For system-wide remapping or advanced layout features, use a programmable keyboard or an external remapping tool.
+
+**Explore logical layouts**
+
+- [Shinhairetsu Catalog](https://shinhairetsu-catalog.pages.dev/)
+- [Keyflow Analyzer](https://keyflow.koyasi777.com/)
+- [keydist](https://keydist.tokiokashi.com/)
 
 ### Long custom romaji-table outputs
 

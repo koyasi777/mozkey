@@ -141,6 +141,9 @@ class ConfigDialog : public QDialog, private Ui::ConfigDialog {
   std::string custom_roman_table_;
   std::vector<config::Config::EnglishInputException> english_input_exceptions_;
   std::string roman_table_preset_id_;
+  void RefreshLogicalLayoutUi();
+  void SelectLogicalLayoutPreset(int index);
+  void EditLogicalLayout();
   void RefreshRomanPresetUi();
   void SelectRomanPreset(int index);
   // Only populated by a successful GET_CONFIG or conditional save response.

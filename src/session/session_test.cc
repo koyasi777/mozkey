@@ -1224,6 +1224,514 @@ TEST_F(SessionTest, TestOfTestForSetup) {
   }
 }
 
+TEST_F(SessionTest, SimpleLogicalLayoutMapsOnlyTextInsertion) {
+  MockEngine engine;
+  std::shared_ptr<MockConverter> converter = CreateEngineConverterMock(&engine);
+  config::Config config;
+  config::ConfigHandler::GetDefaultConfig(&config);
+  config.set_use_live_conversion(false);
+  config.set_use_auto_conversion(false);
+  config.set_use_direct_commit(false);
+  config.set_enable_simple_logical_layout(true);
+  auto* entry = config.add_simple_logical_layout();
+  entry->set_source('w');
+  entry->set_target('k');
+  entry = config.add_simple_logical_layout();
+  entry->set_source('e');
+  entry->set_target('a');
+  // An explicit original-key binding takes priority over remapping.
+  config.set_session_keymap(config::Config::CUSTOM);
+  config.set_custom_keymap_table(
+      "status\tkey\tcommand\nComposition\tw\tBackspace\n");
+  Session session(engine);
+  session.SetConfig(config);
+  session.SetKeyMapManager(std::make_shared<keymap::KeyMapManager>(config));
+  InitSessionToPrecomposition(&session);
+  commands::Command command;
+  ASSERT_TRUE(TestSendKey("w", &session, &command));
+  EXPECT_TRUE(command.output().consumed());
+  EXPECT_EQ(session.context().composer().GetLength(), 0);
+  ASSERT_TRUE(SendKey("w", &session, &command));
+  EXPECT_EQ(session.context().composer().GetRawString(), "k");
+  ASSERT_TRUE(SendKey("e", &session, &command));
+  EXPECT_SINGLE_SEGMENT("か", command);
+  EXPECT_EQ(command.input().key().key_code(), 'e');
+  ASSERT_TRUE(SendKey("w", &session, &command));
+  EXPECT_EQ(session.context().composer().GetLength(), 0);
+}
+
+TEST_F(SessionTest, SimpleLogicalLayoutBuiltInPresets) {
+  struct TestCase {
+    const char* id;
+    const char* consonant;
+    const char* vowel;
+  };
+  for (const auto& test : {TestCase{"onishi", "h", "d"},
+                           TestCase{"yamato", "a", "j"},
+                           TestCase{"natsume", "l", "d"},
+                           TestCase{"seoto", "b", "j"},
+                           TestCase{"seoto_lite", "v", "j"}}) {
+    SCOPED_TRACE(test.id);
+    MockEngine engine;
+    std::shared_ptr<MockConverter> converter =
+        CreateEngineConverterMock(&engine);
+    config::Config config;
+    config::ConfigHandler::GetDefaultConfig(&config);
+    config.set_use_live_conversion(false);
+    config.set_use_auto_conversion(false);
+    config.set_use_direct_commit(false);
+    config.set_enable_simple_logical_layout(true);
+    config.set_simple_logical_layout_preset_id(test.id);
+    Session session(engine);
+    session.SetConfig(config);
+    InitSessionToPrecomposition(&session);
+    commands::Command command;
+    ASSERT_TRUE(SendKey(test.consonant, &session, &command));
+    ASSERT_TRUE(SendKey(test.vowel, &session, &command));
+    EXPECT_SINGLE_SEGMENT("か", command);
+    EXPECT_EQ(session.context().composer().GetRawString(), "ka");
+  }
+}
+
+TEST_F(SessionTest, SimpleLogicalLayoutDisabledAndAsciiModePassThrough) {
+  MockEngine engine;
+  std::shared_ptr<MockConverter> converter = CreateEngineConverterMock(&engine);
+  config::Config config;
+  config::ConfigHandler::GetDefaultConfig(&config);
+  config.set_use_live_conversion(false);
+  config.set_use_auto_conversion(false);
+  config.set_use_direct_commit(false);
+  auto* entry = config.add_simple_logical_layout();
+  entry->set_source('a');
+  entry->set_target('i');
+  {
+    Session session(engine);
+    session.SetConfig(config);
+    InitSessionToPrecomposition(&session);
+    commands::Command command;
+    ASSERT_TRUE(SendKey("a", &session, &command));
+    EXPECT_SINGLE_SEGMENT("あ", command);
+  }
+  {
+    config.set_enable_simple_logical_layout(true);
+    Session session(engine);
+    session.SetConfig(config);
+    InitSessionToPrecomposition(&session);
+    commands::Command command;
+    ASSERT_TRUE(SendKeyWithMode("a", commands::HALF_ASCII, &session, &command));
+    EXPECT_PREEDIT("a", command);
+    EXPECT_EQ(session.context().composer().GetRawString(), "a");
+    ASSERT_TRUE(SendKey("a", &session, &command));
+    EXPECT_PREEDIT("aa", command);
+  }
+  {
+    Session session(engine);
+    session.SetConfig(config);
+    InitSessionToPrecomposition(&session);
+    commands::Command command;
+    ASSERT_TRUE(TestSendKeyWithModeAndActivated(
+        "a", false, commands::DIRECT, &session, &command));
+    EXPECT_FALSE(command.output().consumed());
+    ASSERT_TRUE(SendKeyWithModeAndActivated(
+        "a", false, commands::DIRECT, &session, &command));
+    EXPECT_FALSE(command.output().consumed());
+    EXPECT_EQ(command.input().key().key_code(), 'a');
+  }
+}
+
+TEST_F(SessionTest, SimpleLogicalLayoutDirectCommitUsesMappedPunctuation) {
+  MockEngine engine;
+  std::shared_ptr<MockConverter> converter = CreateEngineConverterMock(&engine);
+  config::Config config;
+  config::ConfigHandler::GetDefaultConfig(&config);
+  config.set_use_live_conversion(false);
+  config.set_use_auto_conversion(false);
+  config.set_use_direct_commit(true);
+  config.set_direct_commit_key(config::Config::DIRECT_COMMIT_TOUTEN);
+  config.set_enable_simple_logical_layout(true);
+  auto* entry = config.add_simple_logical_layout();
+  entry->set_source('r');
+  entry->set_target(',');
+  entry = config.add_simple_logical_layout();
+  entry->set_source(',');
+  entry->set_target('a');
+  Session session(engine);
+  session.SetConfig(config);
+  InitSessionToPrecomposition(&session);
+  commands::Command command;
+  ASSERT_TRUE(SendKey(",", &session, &command));
+  EXPECT_SINGLE_SEGMENT("あ", command);
+  EXPECT_FALSE(command.output().has_result());
+  ASSERT_TRUE(SendKey("r", &session, &command));
+  EXPECT_RESULT("あ、", command);
+  EXPECT_FALSE(command.output().has_preedit());
+}
+
+namespace {
+
+config::Config CreateSimpleLogicalLayoutShiftTestConfig(
+    config::Config::ShiftKeyModeSwitch shift_mode) {
+  config::Config config;
+  config::ConfigHandler::GetDefaultConfig(&config);
+  config.set_preedit_method(config::Config::ROMAN);
+  config.set_use_live_conversion(false);
+  config.set_use_auto_conversion(false);
+  config.set_use_direct_commit(false);
+  config.set_use_dictionary_suggest(false);
+  config.set_auto_switch_composition_mode(false);
+  config.set_enable_english_input_exceptions(false);
+  config.set_shift_key_mode_switch(shift_mode);
+  config.set_enable_simple_logical_layout(true);
+  auto* entry = config.add_simple_logical_layout();
+  entry->set_source('a');
+  entry->set_target('i');
+  entry = config.add_simple_logical_layout();
+  entry->set_source('r');
+  entry->set_target(',');
+  entry = config.add_simple_logical_layout();
+  entry->set_source(',');
+  entry->set_target('a');
+  return config;
+}
+
+}  // namespace
+
+TEST_F(SessionTest, SimpleLogicalLayoutShiftAsciiEntryAndRevert) {
+  MockEngine engine;
+  std::shared_ptr<MockConverter> converter = CreateEngineConverterMock(&engine);
+  Session session(engine);
+  session.SetConfig(CreateSimpleLogicalLayoutShiftTestConfig(
+      config::Config::ASCII_INPUT_MODE));
+  InitSessionToPrecomposition(&session);
+  commands::Command command;
+  ASSERT_TRUE(TestSendKey("A", &session, &command));
+  EXPECT_TRUE(command.output().consumed());
+  EXPECT_EQ(session.context().composer().GetLength(), 0);
+  ASSERT_TRUE(SendKey("A", &session, &command));
+  EXPECT_PREEDIT("A", command);
+  EXPECT_EQ(session.context().composer().GetInputMode(),
+            transliteration::HALF_ASCII);
+  ASSERT_TRUE(SendKey("A", &session, &command));
+  EXPECT_PREEDIT("AA", command);
+  ASSERT_TRUE(SendKey("a", &session, &command));
+  EXPECT_PREEDIT("AAい", command);
+  EXPECT_EQ(session.context().composer().GetRawString(), "AAi");
+  EXPECT_EQ(session.context().composer().GetInputMode(),
+            transliteration::HIRAGANA);
+  EXPECT_TRUE(session.context().composer().is_in_shifted_ascii_revert_context());
+  EXPECT_EQ(command.input().key().key_code(), 'a');
+}
+
+TEST_F(SessionTest, SimpleLogicalLayoutShiftAsciiSingleShiftStaysAscii) {
+  MockEngine engine;
+  std::shared_ptr<MockConverter> converter = CreateEngineConverterMock(&engine);
+  Session session(engine);
+  session.SetConfig(CreateSimpleLogicalLayoutShiftTestConfig(
+      config::Config::ASCII_INPUT_MODE));
+  InitSessionToPrecomposition(&session);
+  commands::Command command;
+  ASSERT_TRUE(SendKey("A", &session, &command));
+  ASSERT_TRUE(SendKey("a", &session, &command));
+  ASSERT_TRUE(SendKey(",", &session, &command));
+  EXPECT_PREEDIT("Aa,", command);
+  EXPECT_EQ(session.context().composer().GetRawString(), "Aa,");
+  EXPECT_EQ(session.context().composer().GetInputMode(),
+            transliteration::HALF_ASCII);
+}
+
+TEST_F(SessionTest, SimpleLogicalLayoutShiftAsciiRevertMapsPunctuation) {
+  MockEngine engine;
+  std::shared_ptr<MockConverter> converter = CreateEngineConverterMock(&engine);
+  Session session(engine);
+  session.SetConfig(CreateSimpleLogicalLayoutShiftTestConfig(
+      config::Config::ASCII_INPUT_MODE));
+  InitSessionToPrecomposition(&session);
+  commands::Command command;
+  ASSERT_TRUE(SendKey("A", &session, &command));
+  ASSERT_TRUE(SendKey("A", &session, &command));
+  ASSERT_TRUE(SendKey("r", &session, &command));
+  EXPECT_EQ(session.context().composer().GetRawString(), "AA,");
+  EXPECT_EQ(session.context().composer().GetInputMode(),
+            transliteration::HIRAGANA);
+  EXPECT_TRUE(session.context().composer().is_in_shifted_ascii_revert_context());
+}
+
+TEST_F(SessionTest, SimpleLogicalLayoutShiftKatakanaKeepsModeIntent) {
+  MockEngine engine;
+  std::shared_ptr<MockConverter> converter = CreateEngineConverterMock(&engine);
+  Session session(engine);
+  session.SetConfig(CreateSimpleLogicalLayoutShiftTestConfig(
+      config::Config::KATAKANA_INPUT_MODE));
+  InitSessionToPrecomposition(&session);
+  commands::Command command;
+  ASSERT_TRUE(SendKey("A", &session, &command));
+  EXPECT_EQ(session.context().composer().GetRawString(), "I");
+  EXPECT_EQ(session.context().composer().GetInputMode(),
+            transliteration::FULL_KATAKANA);
+  ASSERT_TRUE(SendKey(",", &session, &command));
+  EXPECT_EQ(session.context().composer().GetRawString(), "Ia");
+  EXPECT_EQ(session.context().composer().GetInputMode(),
+            transliteration::FULL_KATAKANA);
+  ASSERT_TRUE(SendKey("r", &session, &command));
+  EXPECT_EQ(session.context().composer().GetRawString(), "Ia,");
+  EXPECT_EQ(session.context().composer().GetInputMode(),
+            transliteration::HIRAGANA);
+}
+
+TEST_F(SessionTest, SimpleLogicalLayoutShiftOffMapsUppercase) {
+  MockEngine engine;
+  std::shared_ptr<MockConverter> converter = CreateEngineConverterMock(&engine);
+  Session session(engine);
+  session.SetConfig(CreateSimpleLogicalLayoutShiftTestConfig(config::Config::OFF));
+  InitSessionToPrecomposition(&session);
+  commands::Command command;
+  ASSERT_TRUE(SendKey("A", &session, &command));
+  EXPECT_EQ(session.context().composer().GetRawString(), "I");
+  EXPECT_EQ(session.context().composer().GetInputMode(),
+            transliteration::HIRAGANA);
+}
+
+TEST_F(SessionTest, SimpleLogicalLayoutCapsLockPreservesModeIntent) {
+  MockEngine engine;
+  std::shared_ptr<MockConverter> converter = CreateEngineConverterMock(&engine);
+  Session session(engine);
+  session.SetConfig(CreateSimpleLogicalLayoutShiftTestConfig(
+      config::Config::ASCII_INPUT_MODE));
+  InitSessionToPrecomposition(&session);
+  commands::Command command;
+  // Caps + a is shifted; Caps + A is unshifted. A punctuation key which maps
+  // to a lower-case letter must not be mistaken for a shifted letter.
+  ASSERT_TRUE(SendKey("CAPS ,", &session, &command));
+  EXPECT_EQ(session.context().composer().GetRawString(), "a");
+  EXPECT_EQ(session.context().composer().GetInputMode(),
+            transliteration::HIRAGANA);
+  ASSERT_TRUE(SendKey("CAPS a", &session, &command));
+  EXPECT_EQ(session.context().composer().GetRawString(), "aa");
+  EXPECT_EQ(session.context().composer().GetInputMode(),
+            transliteration::HALF_ASCII);
+  ASSERT_TRUE(SendKey("CAPS a", &session, &command));
+  ASSERT_TRUE(SendKey("CAPS A", &session, &command));
+  EXPECT_EQ(session.context().composer().GetRawString(), "aaaI");
+  EXPECT_EQ(session.context().composer().GetInputMode(),
+            transliteration::HIRAGANA);
+}
+
+TEST_F(SessionTest, SimpleLogicalLayoutExplicitModeResetsShiftSequence) {
+  MockEngine engine;
+  std::shared_ptr<MockConverter> converter = CreateEngineConverterMock(&engine);
+  Session session(engine);
+  session.SetConfig(CreateSimpleLogicalLayoutShiftTestConfig(
+      config::Config::ASCII_INPUT_MODE));
+  InitSessionToPrecomposition(&session);
+  commands::Command command;
+  ASSERT_TRUE(SendKey("A", &session, &command));
+  ASSERT_TRUE(SendKey("A", &session, &command));
+  ASSERT_TRUE(SendKeyWithMode("a", commands::FULL_ASCII, &session, &command));
+  EXPECT_EQ(session.context().composer().GetRawString(), "AAa");
+  EXPECT_EQ(session.context().composer().GetInputMode(),
+            transliteration::FULL_ASCII);
+  ASSERT_TRUE(SendKeyWithMode("a", commands::HIRAGANA, &session, &command));
+  EXPECT_EQ(session.context().composer().GetRawString(), "AAai");
+  EXPECT_EQ(session.context().composer().GetInputMode(),
+            transliteration::HIRAGANA);
+  ASSERT_TRUE(SendKeyWithMode("A", commands::HIRAGANA, &session, &command));
+  EXPECT_EQ(session.context().composer().GetRawString(), "AAaiA");
+  EXPECT_EQ(session.context().composer().GetInputMode(),
+            transliteration::HALF_ASCII);
+}
+
+TEST_F(SessionTest, SimpleLogicalLayoutLiveConversionShiftAsciiCommitsOriginal) {
+  MockEngine engine;
+  std::shared_ptr<MockConverter> converter = CreateEngineConverterMock(&engine);
+  Session session(engine);
+  SessionTestPeer peer(session);
+  auto config = CreateSimpleLogicalLayoutShiftTestConfig(
+      config::Config::ASCII_INPUT_MODE);
+  config.set_use_live_conversion(true);
+  session.SetConfig(config);
+  InitSessionToPrecomposition(&session);
+  commands::Command command;
+  InsertCharacterChars("kyou", &session, &command);
+  ASSERT_EQ(session.context().composer().GetQueryForConversion(), "きょう");
+  peer.context_()->set_state(ImeContext::CONVERSION);
+  peer.live_conversion_active_() = true;
+  peer.live_conversion_key_() = "きょう";
+  peer.live_conversion_value_() = "今日";
+  ASSERT_TRUE(SendKey("A", &session, &command));
+  EXPECT_RESULT("今日", command);
+  EXPECT_PREEDIT("A", command);
+  EXPECT_EQ(session.context().composer().GetRawString(), "A");
+  EXPECT_EQ(session.context().composer().GetInputMode(),
+            transliteration::HALF_ASCII);
+}
+
+TEST_F(SessionTest, SimpleLogicalLayoutIgnoresRetiredAsciiShiftSettings) {
+  MockEngine engine;
+  std::shared_ptr<MockConverter> converter = CreateEngineConverterMock(&engine);
+  auto config = CreateSimpleLogicalLayoutShiftTestConfig(
+      config::Config::ASCII_INPUT_MODE);
+  // Retired independent mode and a -> e entry, encoded with the old field IDs.
+  ASSERT_TRUE(config.MergeFromString(
+      "\x80\x58\x02\x8a\x58\x04\x08" "a" "\x10" "e"));
+  Session session(engine);
+  session.SetConfig(config);
+  InitSessionToPrecomposition(&session);
+  commands::Command command;
+  ASSERT_TRUE(SendKey("A", &session, &command));
+  EXPECT_PREEDIT("A", command);
+  ASSERT_TRUE(SendKey("A", &session, &command));
+  EXPECT_PREEDIT("AA", command);
+  ASSERT_TRUE(SendKey("a", &session, &command));
+  EXPECT_PREEDIT("AAい", command);
+  EXPECT_EQ(session.context().composer().GetRawString(), "AAi");
+  EXPECT_EQ(command.input().key().key_code(), 'a');
+}
+
+TEST_F(SessionTest, SimpleLogicalLayoutIgnoresRetiredAsciiExplicitSettings) {
+  for (const std::string& legacy : {std::string("\x80\x58\x01"),
+                                  std::string("\x80\x58\x02\x8a\x58\x04\x08"
+                                              "a" "\x10" "e")}) {
+    MockEngine engine;
+    std::shared_ptr<MockConverter> converter = CreateEngineConverterMock(&engine);
+    auto config = CreateSimpleLogicalLayoutShiftTestConfig(config::Config::OFF);
+    ASSERT_TRUE(config.MergeFromString(legacy));
+    for (auto mode : {commands::HALF_ASCII, commands::FULL_ASCII}) {
+      Session session(engine);
+      session.SetConfig(config);
+      InitSessionToPrecomposition(&session);
+      commands::Command command;
+      ASSERT_TRUE(SendKeyWithMode("a", mode, &session, &command));
+      EXPECT_EQ(session.context().composer().GetRawString(), "a");
+      EXPECT_EQ(command.input().key().key_code(), 'a');
+      ASSERT_TRUE(SendKeyWithMode("a", commands::HIRAGANA, &session, &command));
+      EXPECT_EQ(session.context().composer().GetRawString(), "ai");
+    }
+  }
+}
+
+TEST_F(SessionTest, SimpleLogicalLayoutAsciiLetterDoesNotBecomePunctuation) {
+  MockEngine engine;
+  std::shared_ptr<MockConverter> converter = CreateEngineConverterMock(&engine);
+  auto config = CreateSimpleLogicalLayoutShiftTestConfig(config::Config::OFF);
+  config.set_use_direct_commit(true);
+  config.set_direct_commit_key(config::Config::DIRECT_COMMIT_TOUTEN);
+  // Retired independent mode and r -> comma must not trigger direct commit.
+  ASSERT_TRUE(config.MergeFromString(
+      "\x80\x58\x02\x8a\x58\x04\x08" "r" "\x10" ","));
+  Session session(engine);
+  session.SetConfig(config);
+  InitSessionToPrecomposition(&session);
+  commands::Command command;
+  ASSERT_TRUE(SendKeyWithMode("a", commands::HALF_ASCII, &session, &command));
+  ASSERT_TRUE(SendKey("r", &session, &command));
+  EXPECT_FALSE(command.output().has_result());
+  EXPECT_PREEDIT("ar", command);
+  EXPECT_EQ(session.context().composer().GetRawString(), "ar");
+}
+
+TEST_F(SessionTest, SimpleLogicalLayoutRetiredSharingDoesNotClaimDirectInput) {
+  MockEngine engine;
+  std::shared_ptr<MockConverter> converter = CreateEngineConverterMock(&engine);
+  auto config = CreateSimpleLogicalLayoutShiftTestConfig(config::Config::OFF);
+  ASSERT_TRUE(config.MergeFromString("\x80\x58\x01"));
+  Session session(engine);
+  session.SetConfig(config);
+  InitSessionToPrecomposition(&session);
+  commands::Command command;
+  ASSERT_TRUE(TestSendKeyWithModeAndActivated(
+      "a", false, commands::DIRECT, &session, &command));
+  EXPECT_FALSE(command.output().consumed());
+  ASSERT_TRUE(SendKeyWithModeAndActivated(
+      "a", false, commands::DIRECT, &session, &command));
+  EXPECT_FALSE(command.output().consumed());
+  EXPECT_EQ(command.input().key().key_code(), 'a');
+}
+
+TEST_F(SessionTest, SimpleLogicalLayoutRetiredAsciiLiveConversionShift) {
+  MockEngine engine;
+  std::shared_ptr<MockConverter> converter = CreateEngineConverterMock(&engine);
+  Session session(engine);
+  SessionTestPeer peer(session);
+  auto config = CreateSimpleLogicalLayoutShiftTestConfig(
+      config::Config::ASCII_INPUT_MODE);
+  config.set_use_live_conversion(true);
+  ASSERT_TRUE(config.MergeFromString(
+      "\x80\x58\x02\x8a\x58\x04\x08" "a" "\x10" "e"));
+  session.SetConfig(config);
+  InitSessionToPrecomposition(&session);
+  commands::Command command;
+  InsertCharacterChars("kyou", &session, &command);
+  ASSERT_EQ(session.context().composer().GetQueryForConversion(), "きょう");
+  peer.context_()->set_state(ImeContext::CONVERSION);
+  peer.live_conversion_active_() = true;
+  peer.live_conversion_key_() = "きょう";
+  peer.live_conversion_value_() = "今日";
+  ASSERT_TRUE(SendKey("A", &session, &command));
+  EXPECT_RESULT("今日", command);
+  EXPECT_PREEDIT("A", command);
+  EXPECT_EQ(session.context().composer().GetRawString(), "A");
+}
+
+TEST_F(SessionTest, SimpleLogicalLayoutExplicitKatakanaModes) {
+  MockEngine engine;
+  std::shared_ptr<MockConverter> converter = CreateEngineConverterMock(&engine);
+  for (auto mode : {commands::FULL_KATAKANA, commands::HALF_KATAKANA}) {
+    Session session(engine);
+    session.SetConfig(
+        CreateSimpleLogicalLayoutShiftTestConfig(config::Config::OFF));
+    InitSessionToPrecomposition(&session);
+    commands::Command command;
+    ASSERT_TRUE(SendKeyWithMode("a", mode, &session, &command));
+    EXPECT_EQ(session.context().composer().GetRawString(), "i");
+    EXPECT_PREEDIT(mode == commands::FULL_KATAKANA ? "イ" : "ｲ", command);
+    EXPECT_EQ(command.input().key().key_code(), 'a');
+  }
+}
+
+TEST_F(SessionTest, SimpleLogicalLayoutExcludedInputContexts) {
+  // Compare against normal Mozc behavior rather than assuming that a special
+  // field or mobile request always inserts a character into the composer.
+  for (int kind = 0; kind < 4; ++kind) {
+    SCOPED_TRACE(kind);
+    commands::Request request;
+    if (kind == 1) request.set_mixed_conversion(true);
+    if (kind == 2) {
+      request.set_special_romanji_table(Request::QWERTY_MOBILE_TO_HIRAGANA);
+    }
+    std::string baseline_raw;
+    std::string baseline_preedit;
+    std::string baseline_result;
+    bool baseline_consumed = false;
+    for (bool enabled : {false, true}) {
+      MockEngine engine;
+      std::shared_ptr<MockConverter> converter = CreateEngineConverterMock(&engine);
+      auto config = CreateSimpleLogicalLayoutShiftTestConfig(config::Config::OFF);
+      config.set_enable_simple_logical_layout(enabled);
+      if (kind == 3) config.set_preedit_method(config::Config::KANA);
+      Session session(engine);
+      session.SetConfig(config);
+      InitSessionToPrecomposition(&session, request);
+      if (kind == 0) SwitchInputFieldType(commands::Context::PASSWORD, &session);
+      commands::Command command;
+      ASSERT_TRUE(SendKey("a", &session, &command));
+      const std::string raw = session.context().composer().GetRawString();
+      const std::string preedit = GetComposition(command);
+      const std::string result = command.output().result().value();
+      if (!enabled) {
+        baseline_raw = raw;
+        baseline_preedit = preedit;
+        baseline_result = result;
+        baseline_consumed = command.output().consumed();
+      } else {
+        EXPECT_EQ(raw, baseline_raw);
+        EXPECT_EQ(preedit, baseline_preedit);
+        EXPECT_EQ(result, baseline_result);
+        EXPECT_EQ(command.output().consumed(), baseline_consumed);
+      }
+    }
+  }
+}
+
 TEST_F(SessionTest, KeymapCommandSequenceCommitAndImeOffFromComposition) {
   MockEngine engine;
   std::shared_ptr<MockConverter> converter = CreateEngineConverterMock(&engine);
