@@ -32,14 +32,15 @@
 #include "gui/config_dialog/config_dialog.h"
 
 #include <QByteArray>
+#include <QClipboard>
 #include <QComboBox>
-#include <QDesktopServices>
 #include <QDialog>
 #include <QDialogButtonBox>
 #include <QFile>
 #include <QFileDialog>
 #include <QFont>
 #include <QGridLayout>
+#include <QGuiApplication>
 #include <QHBoxLayout>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -52,7 +53,6 @@
 #include <QSignalBlocker>
 #include <QSizePolicy>
 #include <QString>
-#include <QUrl>
 #include <QVariant>
 #include <QVBoxLayout>
 #include <QWidget>
@@ -372,28 +372,30 @@ void ConfigDialog::EditLogicalLayout() {
   preview->addWidget(result, 1, 1);
   outer->addLayout(preview);
   add_description(tr("Preview shows unshifted character assignments only, not actual IME conversion."));
-  add_description(tr("Learn more about keyboard layouts"));
+  auto* links_caption = add_description(
+      tr("Learn more about keyboard layouts (click a button to copy its URL)"));
   auto* links = new QHBoxLayout;
   const auto add_link = [&](const QString& name, const QString& description,
-                            const QUrl& url) {
+                            const QString& url) {
     auto* link = new QPushButton(name, &dialog);
     link->setAutoDefault(false);
-    link->setToolTip(description);
-    link->setAccessibleDescription(description);
-    QObject::connect(link, &QPushButton::clicked, &dialog, [&, url]() {
-      if (!QDesktopServices::openUrl(url)) {
-        QMessageBox::warning(&dialog, dialog.windowTitle(),
-                             tr("Could not open the link."));
-      }
-    });
+    const QString details = description + QStringLiteral("\n") + url;
+    link->setToolTip(details);
+    link->setAccessibleDescription(details);
+    QObject::connect(link, &QPushButton::clicked, &dialog,
+                     [links_caption, url]() {
+                       QGuiApplication::clipboard()->setText(url);
+                       links_caption->setText(
+                           ConfigDialog::tr("URL copied: %1").arg(url));
+                     });
     links->addWidget(link);
   };
   add_link(tr("Shinhairetsu Catalog"), tr("Explore layouts"),
-           QUrl(QStringLiteral("https://shinhairetsu-catalog.pages.dev/")));
+           QStringLiteral("https://shinhairetsu-catalog.pages.dev/"));
   add_link(QStringLiteral("Keyflow Analyzer"), tr("Analyze and design layouts"),
-           QUrl(QStringLiteral("https://keyflow.koyasi777.com/")));
+           QStringLiteral("https://keyflow.koyasi777.com/"));
   add_link(QStringLiteral("keydist"), tr("Compare and analyze layouts"),
-           QUrl(QStringLiteral("https://keydist.tokiokashi.com/")));
+           QStringLiteral("https://keydist.tokiokashi.com/"));
   links->addStretch();
   outer->addLayout(links);
   auto* confirm = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dialog);

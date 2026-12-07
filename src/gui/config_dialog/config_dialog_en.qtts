@@ -1935,8 +1935,8 @@ The current Windows default IME override will be saved so it can be restored lat
         <translation>If you have already changed your keyboard layout in hardware or the OS, select Do not change. For system-wide remapping or advanced layout features, we recommend a programmable keyboard or an external remapping tool.</translation>
     </message>
     <message>
-        <source>Learn more about keyboard layouts</source>
-        <translation>Learn more about keyboard layouts</translation>
+        <source>Learn more about keyboard layouts (click a button to copy its URL)</source>
+        <translation>Learn more about keyboard layouts (click a button to copy its URL)</translation>
     </message>
     <message>
         <source>Shinhairetsu Catalog</source>
@@ -1955,8 +1955,8 @@ The current Windows default IME override will be saved so it can be restored lat
         <translation>Compare and analyze layouts</translation>
     </message>
     <message>
-        <source>Could not open the link.</source>
-        <translation>Could not open the link.</translation>
+        <source>URL copied: %1</source>
+        <translation>URL copied: %1</translation>
     </message>
 </context>
 <context>

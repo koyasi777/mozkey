@@ -1998,8 +1998,8 @@ The active input method may require a sign-out or restart to update.</source>
         <translation>キーボード本体やOS側で既に配列を変更している場合は「変更しない」を選択してください。システム全体の配列変更や高度な配列機能には、プログラマブルキーボードや外部のリマッピングツールをおすすめします。</translation>
     </message>
     <message>
-        <source>Learn more about keyboard layouts</source>
-        <translation>もっと配列について知る</translation>
+        <source>Learn more about keyboard layouts (click a button to copy its URL)</source>
+        <translation>もっと配列について知る（ボタンを押すとURLをコピーします）</translation>
     </message>
     <message>
         <source>Shinhairetsu Catalog</source>
@@ -2018,8 +2018,8 @@ The active input method may require a sign-out or restart to update.</source>
         <translation>配列の比較・分析</translation>
     </message>
     <message>
-        <source>Could not open the link.</source>
-        <translation>リンクを開けませんでした。</translation>
+        <source>URL copied: %1</source>
+        <translation>URLをコピーしました：%1</translation>
     </message>
 </context>
 <context>
