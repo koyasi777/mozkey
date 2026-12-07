@@ -30,9 +30,9 @@
 // Qt component of configure dialog for Mozc
 #include "gui/config_dialog/config_dialog.h"
 
-#ifdef __APPLE__
+#if defined(_WIN32) || defined(__APPLE__)
 #include "gui/config_dialog/typing_sound_settings.h"
-#endif  // __APPLE__
+#endif  // _WIN32 || __APPLE__
 
 #include <QAbstractItemView>
 #include <QAction>
@@ -840,10 +840,17 @@ ConfigDialog::ConfigDialog()
   IMEHotKeyDisabledCheckBox->setVisible(false);
 #endif  // _WIN32
 
-#ifdef __APPLE__
-  typing_sound_reset_ = AddTypingSoundControls(inputSupportContentLayout,
-                                              inputSupportScrollAreaWidgetContents);
-#endif  // __APPLE__
+#if defined(_WIN32) || defined(__APPLE__)
+  auto typing_sound = AddTypingSoundControls(inputSupportContentLayout,
+      inputSupportScrollAreaWidgetContents, [this] { EnableApplyButton(); });
+  typing_sound_reset_ = std::move(typing_sound.reset);
+  typing_sound_modified_ = std::move(typing_sound.modified);
+  typing_sound_apply_ = std::move(typing_sound.apply);
+  typing_sound_discard_ = std::move(typing_sound.discard);
+  connect(this, &QDialog::rejected, this, [this] {
+    if (typing_sound_discard_) typing_sound_discard_();
+  });
+#endif  // _WIN32 || __APPLE__
 
   // QScrollArea does not automatically propagate child minimumSizeHint().
   // Recalculate the two tab widths after translations and platform filtering.
@@ -1225,6 +1232,14 @@ bool ConfigDialog::Update() {
 #endif  // __APPLE__
 
   RecordCurrentStateAsApplied();
+#if defined(_WIN32) || defined(__APPLE__)
+  // Conversion config has committed. A failed sound save must stay retryable;
+  // do not close the dialog or mark its draft applied.
+  if (typing_sound_apply_ && !typing_sound_apply_()) {
+    EnableApplyButton();
+    return false;
+  }
+#endif  // _WIN32 || __APPLE__
   EnableApplyButton();
 
   return true;
@@ -8018,6 +8033,9 @@ void ConfigDialog::clicked(QAbstractButton *button) {
       Update();
       break;
     case QDialogButtonBox::RejectRole:
+#if defined(_WIN32) || defined(__APPLE__)
+      if (typing_sound_discard_) typing_sound_discard_();
+#endif  // _WIN32 || __APPLE__
       QWidget::close();
       break;
     default:
@@ -9295,11 +9313,11 @@ void ConfigDialog::ResetToDefaults() {
          " - Input history\n"
          " - Administrator settings")
           .arg(GuiUtil::ProductName());
-#ifdef __APPLE__
+#if defined(_WIN32) || defined(__APPLE__)
   message += QLocale().language() == QLocale::Japanese
-      ? QString::fromUtf8("\n\n打鍵音の設定は即時初期化されます。登録音源は保持されます。")
-      : QStringLiteral("\n\nTyping sound settings reset immediately. Registered sounds are kept.");
-#endif  // __APPLE__
+      ? QString::fromUtf8("\n\n打鍵音の設定も初期値に戻ります。登録音源は保持されます。")
+      : QStringLiteral("\n\nTyping sound settings will also reset. Registered sounds are kept.");
+#endif  // _WIN32 || __APPLE__
   if (QMessageBox::Ok ==
       QMessageBox::question(this, windowTitle(), message,
                             QMessageBox::Ok | QMessageBox::Cancel,
@@ -9314,9 +9332,9 @@ void ConfigDialog::ResetToDefaults() {
     }
     ConvertFromProto(defaults);
     UpdateDependentControls();
-#ifdef __APPLE__
+#if defined(_WIN32) || defined(__APPLE__)
     if (typing_sound_reset_) typing_sound_reset_();
-#endif  // __APPLE__
+#endif  // _WIN32 || __APPLE__
     suppress_apply_button_update_ = was_suppressed;
     EnableApplyButton();
   }
@@ -9462,6 +9480,9 @@ void ConfigDialog::RecordCurrentStateAsApplied() {
 }
 
 bool ConfigDialog::IsModified() const {
+#if defined(_WIN32) || defined(__APPLE__)
+  if (typing_sound_modified_ && typing_sound_modified_()) return true;
+#endif  // _WIN32 || __APPLE__
   config::Config current_config;
   ConvertToProto(&current_config);
 

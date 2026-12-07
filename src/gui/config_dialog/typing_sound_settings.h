@@ -34,7 +34,13 @@
 class QVBoxLayout;
 class QWidget;
 namespace mozc::gui {
-// Returns the immediate reset operation for the settings dialog.
-std::function<void()> AddTypingSoundControls(QVBoxLayout* layout, QWidget* parent);
+struct TypingSoundControls {
+  std::function<void()> reset;
+  std::function<bool()> modified;
+  std::function<bool()> apply;
+  std::function<void()> discard;
+};
+TypingSoundControls AddTypingSoundControls(QVBoxLayout* layout, QWidget* parent,
+                                          std::function<void()> changed);
 }  // namespace mozc::gui
 #endif  // MOZC_GUI_CONFIG_DIALOG_TYPING_SOUND_SETTINGS_H_

@@ -30,24 +30,10 @@
 #ifndef MOZC_MAC_TYPING_SOUND_H_
 #define MOZC_MAC_TYPING_SOUND_H_
 
-#include <string>
-
-#include "mac/typing_sound_selection.h"
-
-namespace mozc::mac::typing_sound {
-const char* PresetName(int preset);
-// Settings UI only. Native preferences are shared explicitly between the
-// config tool and input method, independently of conversion configuration.
-Settings ReadSettings();
-enum class SaveResult { kFailed, kSaved, kSavedNotificationFailed };
-SaveResult ChangeSetting(SettingChange change, int value = 0);
-SaveResult ImportSound(int slot, const std::string& path, std::string* error);
-SaveResult RemoveSound(int slot);
-// Settings UI only: zero previews the saved selection; otherwise audition
-// the specified existing preset without saving it. False means request dropped.
-bool Preview(int preset = 0);
-// Input method only: no settings I/O or audio synthesis on the key path.
+namespace mozc::typing_sound {
+// macOS input method only: no settings I/O or audio synthesis on the key path.
 void WarmUp();
 void TryPlay();
-}  // namespace mozc::mac::typing_sound
+}  // namespace mozc::typing_sound
+
 #endif  // MOZC_MAC_TYPING_SOUND_H_

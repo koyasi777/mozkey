@@ -451,7 +451,7 @@ NSString *TrimIncompleteZenzSurrogateEdges(NSString *text) {
   }
   [self handleConfig];
   if (secureEventInputStateForTest_ < 0) {
-    mozc::mac::typing_sound::WarmUp();
+    mozc::typing_sound::WarmUp();
   }
 
   // Sets this controller as the active controller to receive messages from the renderer process.
@@ -1476,7 +1476,7 @@ NSString *TrimIncompleteZenzSurrogateEdges(NSString *text) {
        keyEvent.special_key() == KeyEvent::ENTER ||
        keyEvent.special_key() == KeyEvent::BACKSPACE ||
        keyEvent.special_key() == KeyEvent::TAB)) {
-    mozc::mac::typing_sound::TryPlay();
+    mozc::typing_sound::TryPlay();
   }
 
   const bool canAcquireSurroundingContext =

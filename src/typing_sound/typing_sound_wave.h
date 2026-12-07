@@ -27,15 +27,15 @@
 // (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 // OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
-#ifndef MOZC_MAC_TYPING_SOUND_WAVE_H_
-#define MOZC_MAC_TYPING_SOUND_WAVE_H_
+#ifndef MOZC_TYPING_SOUND_WAVE_H_
+#define MOZC_TYPING_SOUND_WAVE_H_
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
 #include <vector>
 
-namespace mozc::mac::typing_sound::wave {
+namespace mozc::typing_sound::wave {
 inline constexpr size_t kMaxImportBytes = 128 * 1024;
 inline constexpr int kMaxDurationMs = 250;
 inline constexpr int kPeak = 26214;
@@ -137,5 +137,5 @@ inline bool IsCanonical(const uint8_t* p, size_t n) {
   }
   return true;
 }
-}  // namespace mozc::mac::typing_sound::wave
-#endif  // MOZC_MAC_TYPING_SOUND_WAVE_H_
+}  // namespace mozc::typing_sound::wave
+#endif  // MOZC_TYPING_SOUND_WAVE_H_

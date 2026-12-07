@@ -214,7 +214,10 @@ mozc_cc_qt_library(
         ":moc_keymap_editor",
         ":moc_roman_table_editor",
         ":qrc_config_dialog",
-    ] + mozc_select(macos = ["typing_sound_settings.cc"]),
+    ] + mozc_select(
+        macos = ["typing_sound_settings.cc"],
+        windows = ["typing_sound_settings.cc"],
+    ),
     hdrs = [
         "character_form_editor.h",
         "command_sequence_delegate.h",
@@ -228,7 +231,10 @@ mozc_cc_qt_library(
         ":uic_config_dialog",
         ":uic_generic_table_editor",
         ":uic_keybinding_editor",
-    ] + mozc_select(macos = ["typing_sound_settings.h"]),
+    ] + mozc_select(
+        macos = ["typing_sound_settings.h"],
+        windows = ["typing_sound_settings.h"],
+    ),
     # Add uic generated headers to additional_compiler_inputs to track changes to the .ui files.
     additional_compiler_inputs = [
         ":uic_config_dialog",
@@ -282,10 +288,14 @@ mozc_cc_qt_library(
         macos = [
             "//base/mac:mac_util",
             "//mac:typing_sound",
+            "//typing_sound:core",
         ],
         windows = [
             "//gui/base:win_util",
             "//win32/base:imm_util",
+            "//win32/typing_sound:preview",
+            "//win32/typing_sound:store",
+            "//typing_sound:core",
         ],
     ),
 )

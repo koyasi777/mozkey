@@ -552,6 +552,10 @@ message Context {
   // context must not be persisted as new personalization.
   optional bool is_private_input = 1004 [default = false];
 
+  // One-shot Windows typing feedback request. Never persisted, replayed, or
+  // passed through to the conversion engine. Absent means no request.
+  optional bool request_typing_sound = 1005 [default = false];
+
   // If this is true, suggestion feature is disabled regardless the
   // configuration.  If this is false, suggestion feature is followed
   // by the user's configuration.  If you want to omit interim

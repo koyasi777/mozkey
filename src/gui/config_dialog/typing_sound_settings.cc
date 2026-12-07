@@ -53,8 +53,9 @@
 #include <algorithm>
 #include <cstdint>
 #include <string>
+#include <memory>
 
-#include "mac/typing_sound.h"
+#include "typing_sound/typing_sound.h"
 
 namespace mozc::gui {
 namespace {
@@ -101,6 +102,12 @@ class PresetComboBox final : public QComboBox {
         last_preview_.elapsed() < 300) return;
     Play(id);
   }
+  void SetPreview(std::function<bool(int)> preview) { preview_ = std::move(preview); }
+  void InvalidatePreview() {
+    CancelPending();
+    last_preview_id_ = 0;
+    last_preview_.invalidate();
+  }
   void PreviewCurrent() {
     CancelPending();
     Play(currentData().toInt());  // Explicit button always plays again.
@@ -140,11 +147,12 @@ class PresetComboBox final : public QComboBox {
   }
   void Play(int id) {
     if (!preview_allowed_ || !isEnabled() || id <= 0) return;
-    if (mozc::mac::typing_sound::Preview(id)) {
+    if (preview_ && preview_(id)) {
       last_preview_id_ = id;
       last_preview_.start();
     }
   }
+  std::function<bool(int)> preview_;
   QListView* popup_ = nullptr;
   QTimer timer_;
   QElapsedTimer last_preview_;
@@ -155,10 +163,12 @@ class PresetComboBox final : public QComboBox {
   bool preview_allowed_ = false;
 };
 }  // namespace
-// The typing-sound settings are intentionally immediate and independent of
-// the conversion configuration's Apply/Cancel transaction.
-std::function<void()> AddTypingSoundControls(QVBoxLayout* layout, QWidget* parent) {
-  namespace sound = mozc::mac::typing_sound;
+// The edit state belongs exclusively to this dialog until Apply or OK.
+TypingSoundControls AddTypingSoundControls(QVBoxLayout* layout, QWidget* parent,
+                                          std::function<void()> changed) {
+  namespace sound = mozc::typing_sound;
+  const auto applied = std::make_shared<sound::EditState>(sound::ReadEditState());
+  const auto draft = std::make_shared<sound::EditState>(*applied);
   const bool ja = QLocale().language() == QLocale::Japanese;
   const auto label = [ja](const char* japanese, const char* english) {
     return QString::fromUtf8(ja ? japanese : english);
@@ -171,7 +181,7 @@ std::function<void()> AddTypingSoundControls(QVBoxLayout* layout, QWidget* paren
   auto* heading = new QHBoxLayout(header);
   heading->setContentsMargins(9, 9, 9, 9);
   heading->setSpacing(6);
-  heading->addWidget(new QLabel(label("打鍵音", "Typing sound"), header));
+  heading->addWidget(new QLabel(label("打鍵音（IME ON時のみ）", "Typing sound (IME on only)"), header));
   auto* line = new QFrame(header);
   line->setFrameShape(QFrame::HLine);
   line->setFrameShadow(QFrame::Sunken);
@@ -194,6 +204,7 @@ std::function<void()> AddTypingSoundControls(QVBoxLayout* layout, QWidget* paren
   auto* controls = new QHBoxLayout;
   controls->setSpacing(8);
   auto* preset = new PresetComboBox(details);
+  preset->SetPreview([draft](int id) { return sound::PreviewDraft(*draft, id); });
   preset->setObjectName(QStringLiteral("typingSoundPresetComboBox"));
   preset->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
   auto* volume = new QSpinBox(details);
@@ -224,9 +235,9 @@ std::function<void()> AddTypingSoundControls(QVBoxLayout* layout, QWidget* paren
   detail_layout->addLayout(buttons);
   form->addWidget(details);
   auto* note = new QLabel(label(
-      "変更は即時保存されます（適用・キャンセルの対象外）。音源は最大8個。"
+      "音源は最大8個。"
       "16-bit PCM WAV、モノラル／ステレオ、44.1／48 kHz、5〜250 msのみ。",
-      "Changes are saved immediately, independently of Apply/Cancel. Up to 8 custom sounds. "
+      "Up to 8 custom sounds. "
       "16-bit PCM WAV, mono/stereo, 44.1/48 kHz, 5–250 ms only."), group);
   note->setWordWrap(true);
   note->setTextFormat(Qt::PlainText);
@@ -251,7 +262,7 @@ std::function<void()> AddTypingSoundControls(QVBoxLayout* layout, QWidget* paren
     const QSignalBlocker block_enabled(enabled);
     const QSignalBlocker block_preset(preset);
     const QSignalBlocker block_volume(volume);
-    const sound::Settings settings = sound::ReadSettings();
+    const sound::Settings& settings = draft->settings;
     // Avoid clearing the combo during a user selection signal unless its
     // available sounds actually changed (e.g. import or deletion).
     if (preset->count() == 0 ||
@@ -272,31 +283,35 @@ std::function<void()> AddTypingSoundControls(QVBoxLayout* layout, QWidget* paren
     volume->setValue(settings.volume);
     update_buttons(settings);
   };
-  const auto save = [=](sound::SettingChange change, int value) {
+  const auto edit = [=](sound::SettingChange change, int value) {
     preset->CancelPending();
-    const auto result = sound::ChangeSetting(change, value);
-    if (result == sound::SaveResult::kFailed) {
+    if (!sound::EditSetting(*draft, change, value)) {
       QMessageBox::warning(group, label("打鍵音", "Typing sound"),
-                           label("設定を保存できませんでした。", "Could not save settings."));
+                           label("設定を変更できませんでした。初期化してください。", "Could not edit settings. Reset settings to recover."));
+      refresh();
+      return false;
     }
-    // Reflect the latest snapshot, including changes made by another tool.
+    if (change != sound::SettingChange::kPreset || !draft->settings.enabled || draft->settings.volume == 0) {
+      preset->InvalidatePreview();
+      sound::StopPreview();
+    }
     refresh();
-    notify_failure(result);
-    return result;
+    changed();
+    return true;
   };
   QObject::connect(preset, &QComboBox::activated, group, [=](int row) {
     const int id = preset->itemData(row).toInt();
-    if (save(sound::SettingChange::kPreset, id) == sound::SaveResult::kSaved &&
+    if (edit(sound::SettingChange::kPreset, id) &&
         preset->currentData().toInt() == id) {
       preset->PreviewConfirmed(id);
     }
   });
   QObject::connect(volume, QOverload<int>::of(&QSpinBox::valueChanged),
-                   group, [=](int value) { save(sound::SettingChange::kVolume, value); });
+                   group, [=](int value) { edit(sound::SettingChange::kVolume, value); });
   QObject::connect(preview, &QPushButton::clicked, group,
                    [=] { preset->PreviewCurrent(); });
   QObject::connect(enabled, &QCheckBox::toggled, group, [=](bool on) {
-    save(sound::SettingChange::kEnabled, on ? 1 : 0);
+    edit(sound::SettingChange::kEnabled, on ? 1 : 0);
   });
   QObject::connect(import_button, &QPushButton::clicked, group, [=] {
     preset->CancelPending();
@@ -304,20 +319,27 @@ std::function<void()> AddTypingSoundControls(QVBoxLayout* layout, QWidget* paren
         group, label("打鍵音を登録", "Import typing sound"), QString(),
         label("WAV音源 (*.wav *.WAV)", "WAV audio (*.wav *.WAV)"));
     if (path.isEmpty()) return;
-    const auto settings = sound::ReadSettings();
+    const auto& settings = draft->settings;
     int slot = 0;
     while (slot < sound::kCustomCount && (settings.custom_mask & (uint32_t(1) << slot))) ++slot;
     std::string error;
-    const auto result = slot == sound::kCustomCount ? sound::SaveResult::kFailed :
-        sound::ImportSound(slot, QFile::encodeName(path).toStdString(), &error);
-    if (result == sound::SaveResult::kFailed) {
+    // Windows store expects UTF-8 before converting to a native UTF-16 path.
+#ifdef _WIN32
+    const auto encoded_path = path.toUtf8();
+#else
+    const auto encoded_path = QFile::encodeName(path);
+#endif  // _WIN32
+    const bool ok = slot < sound::kCustomCount &&
+        sound::ImportDraftSound(*draft, slot, encoded_path.toStdString(), &error);
+    if (!ok) {
       QMessageBox::warning(group, label("登録できません", "Cannot import"),
           label("短い非圧縮PCM WAVを選択してください。空き枠と形式も確認してください。",
                 "Choose a short uncompressed PCM WAV and check the available slots.") +
           (error.empty() ? QString() : QStringLiteral("\n") + QString::fromStdString(error)));
     }
+    sound::StopPreview();
     refresh();
-    notify_failure(result);
+    changed();
   });
   QObject::connect(remove, &QPushButton::clicked, group, [=] {
     preset->CancelPending();
@@ -325,13 +347,13 @@ std::function<void()> AddTypingSoundControls(QVBoxLayout* layout, QWidget* paren
     if (slot < 0 || slot >= sound::kCustomCount) return;
     if (QMessageBox::question(group, label("登録を削除", "Remove sound"),
         label("選択したユーザー音源を削除しますか？", "Remove the selected custom sound?")) != QMessageBox::Yes) return;
-    const auto result = sound::RemoveSound(slot);
-    if (result == sound::SaveResult::kFailed) {
+    if (!sound::EditRemove(*draft, slot)) {
       QMessageBox::warning(group, label("打鍵音", "Typing sound"),
                            label("削除できませんでした。", "Could not remove sound."));
     }
+    sound::StopPreview();
     refresh();
-    notify_failure(result);
+    changed();
   });
   refresh();
   // Keep the existing bottom stretch at the end of the scrollable tab.
@@ -339,7 +361,27 @@ std::function<void()> AddTypingSoundControls(QVBoxLayout* layout, QWidget* paren
   while (index > 0 && layout->itemAt(index - 1)->spacerItem()) --index;
   layout->insertWidget(index, header);
   layout->insertWidget(index + 1, group);
-  return [=]() { save(sound::SettingChange::kReset, 0); };
+  QObject::connect(group, &QObject::destroyed, [] { sound::StopPreview(); });
+  return {
+      [=]() { sound::StopPreview(); edit(sound::SettingChange::kReset, 0); },
+      [=]() { return !(*draft == *applied); },
+      [=]() {
+        if (*draft == *applied) return true;
+        preset->CancelPending();
+        sound::StopPreview();
+        const auto result = sound::SaveEditState(*applied, *draft);
+        if (result == sound::SaveResult::kFailed) {
+          QMessageBox::warning(group, label("打鍵音", "Typing sound"),
+              label("打鍵音の設定を保存できませんでした。他の設定は適用済みです。別の設定画面で変更された場合は開き直してください。",
+                    "Typing sound settings could not be saved. Other settings have been applied. Reopen this dialog if settings were changed elsewhere."));
+          return false;
+        }
+        *applied = *draft;
+        notify_failure(result);
+        return true;
+      },
+      [=]() { preset->CancelPending(); sound::StopPreview(); *draft = *applied; refresh(); changed(); },
+  };
 }
 
 }  // namespace mozc::gui

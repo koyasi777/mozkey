@@ -27,14 +27,14 @@
 // (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 // OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
-#include "mac/typing_sound_wave.h"
+#include "typing_sound/typing_sound_wave.h"
 
 #include <random>
 #include <vector>
 
 #include "gtest/gtest.h"
 
-namespace mozc::mac::typing_sound::wave {
+namespace mozc::typing_sound::wave {
 namespace {
 TEST(TypingSoundWaveTest, CanonicalMonoAndSignedSamples) {
   for (int rate : {44100, 48000}) {
@@ -114,4 +114,4 @@ TEST(TypingSoundWaveTest, MutationDoesNotProduceUnsafeOutput) {
   }
 }
 }  // namespace
-}  // namespace mozc::mac::typing_sound::wave
+}  // namespace mozc::typing_sound::wave

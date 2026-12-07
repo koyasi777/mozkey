@@ -27,10 +27,12 @@
 // (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 // OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
-#include "mac/typing_sound_selection.h"
+#include "typing_sound/typing_sound.h"
+#include "typing_sound/typing_sound_selection.h"
+#include "typing_sound/typing_sound_synthesis.h"
 
 #include "gtest/gtest.h"
-namespace mozc::mac::typing_sound {
+namespace mozc::typing_sound {
 namespace {
 static_assert(!ResolveSelection(0,1,30,0).enabled);
 static_assert(ResolveSelection(0,24,30,0).preset==24);
@@ -94,4 +96,25 @@ TEST(TypingSoundSelectionTest, RejectsInvalidMutations) {
   EXPECT_EQ(s.volume, 30);
 }
 }  // namespace
-}  // namespace mozc::mac::typing_sound
+TEST(TypingSoundEditStateTest, DraftAndAppliedAreIndependent) {
+  const EditState applied;
+  EditState draft = applied;
+  EXPECT_TRUE(ValidEditState(draft));
+  EXPECT_TRUE(EditSetting(draft, SettingChange::kVolume, 70));
+  EXPECT_FALSE(draft == applied);
+  EXPECT_EQ(applied.settings.volume, kDefaultVolume);
+  EXPECT_TRUE(EditSetting(draft, SettingChange::kVolume, kDefaultVolume));
+  EXPECT_TRUE(draft == applied);
+  auto wave = MakeBuiltinWave(kDefaultPreset);
+  auto canonical = mozc::typing_sound::wave::Canonicalize(wave.data(), wave.size());
+  ASSERT_TRUE(EditImport(draft, 0, canonical));
+  EXPECT_TRUE(ValidEditState(draft));
+  EXPECT_FALSE(draft == applied);
+  EXPECT_TRUE(applied.sounds[0].empty());
+  EXPECT_TRUE(EditSetting(draft, SettingChange::kReset));
+  EXPECT_FALSE(draft.sounds[0].empty());
+  EXPECT_TRUE(EditRemove(draft, 0));
+  EXPECT_TRUE(draft == applied);
+}
+
+}  // namespace mozc::typing_sound

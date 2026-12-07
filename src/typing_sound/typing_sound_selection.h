@@ -27,11 +27,11 @@
 // (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 // OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
-#ifndef MOZC_MAC_TYPING_SOUND_SELECTION_H_
-#define MOZC_MAC_TYPING_SOUND_SELECTION_H_
+#ifndef MOZC_TYPING_SOUND_SELECTION_H_
+#define MOZC_TYPING_SOUND_SELECTION_H_
 #include <cstdint>
 
-namespace mozc::mac::typing_sound {
+namespace mozc::typing_sound {
 inline constexpr int kBuiltinCount = 30;
 inline constexpr int kCustomCount = 8;
 inline constexpr int kFirstCustom = kBuiltinCount + 1;
@@ -96,5 +96,5 @@ constexpr bool ApplySettingChange(Settings& settings, SettingChange change,
   }
   return false;
 }
-}  // namespace mozc::mac::typing_sound
-#endif  // MOZC_MAC_TYPING_SOUND_SELECTION_H_
+}  // namespace mozc::typing_sound
+#endif  // MOZC_TYPING_SOUND_SELECTION_H_

@@ -28,7 +28,9 @@
 // OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 #include "mac/typing_sound.h"
-#include "mac/typing_sound_wave.h"
+#include "typing_sound/typing_sound.h"
+#include "typing_sound/typing_sound_synthesis.h"
+#include "typing_sound/typing_sound_wave.h"
 
 #import <AVFoundation/AVFoundation.h>
 #import <Carbon/Carbon.h>
@@ -41,132 +43,17 @@
 #include <cerrno>
 
 #include <algorithm>
-#include <array>
 #include <atomic>
 #include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <vector>
 
-namespace mozc::mac::typing_sound {
+namespace mozc::typing_sound {
 namespace {
 
-constexpr int kSampleRate = 48000;
 constexpr int kVoices = 4;
-constexpr double kTwoPi = 6.283185307179586;
 using Clock = std::chrono::steady_clock;
-
-// Original synthetic samples, not recordings of commercial keyboards.
-struct Tone {
-  double low_hz;
-  double high_hz;
-  double low_decay;
-  double high_decay;
-  double low_gain;
-  double high_gain;
-  double noise_gain;
-  double noise_decay;
-  double second_hit;
-  double duration;
-  double level;
-};
-constexpr std::array<Tone, kBuiltinCount> kTones = {{
-    {210,  860, .023, .006, .85, .22, .22, .003, .18, .095, .82}, // Deep Thock
-    {320, 1250, .016, .007, .75, .27, .15, .004, .15, .080, .78}, // Creamy
-    {490, 2050, .015, .009, .65, .44, .19, .003, .20, .080, .80}, // Marble
-    {630, 2850, .008, .005, .42, .72, .40, .002, .22, .065, .80}, // Clacky
-    {400, 1850, .012, .006, .65, .43, .32, .004, .43, .075, .80}, // Tactile
-    {720, 3500, .007, .004, .30, .85, .55, .003, .66, .060, .78}, // Clicky
-    {260,  920, .006, .003, .70, .12, .08, .003, .04, .045, .33}, // Silent
-    {280, 1500, .017, .006, .73, .20, .17, .005, .28, .085, .70}, // Electrostatic
-    {540, 2600, .022, .015, .50, .72, .42, .004, .62, .120, .80}, // Typewriter
-    {880, 1760, .010, .008, .83, .30, .02, .002, .00, .055, .65}, // Digital
-    {145,  620, .030, .008, .90, .19, .16, .003, .16, .115, .80}, // Ultra Thock
-    {240,  760, .015, .005, .88, .16, .12, .003, .10, .075, .66}, // Soft Thock
-    {350, 1080, .021, .008, .78, .30, .12, .004, .19, .090, .78}, // Creamy Pro
-    {460, 1320, .010, .004, .83, .45, .25, .002, .26, .065, .77}, // Poppy
-    {570,  970, .012, .008, .78, .25, .05, .002, .05, .080, .67}, // Bubble
-    {300, 1700, .009, .004, .86, .29, .21, .003, .15, .065, .76}, // Wooden
-    {540, 2150, .007, .004, .65, .53, .24, .002, .31, .065, .76}, // Bamboo
-    {780, 3150, .014, .013, .33, .73, .13, .002, .24, .095, .72}, // Glass
-    {430, 2400, .018, .015, .60, .48, .12, .003, .22, .105, .73}, // Ceramic
-    {680, 4200, .012, .018, .33, .76, .27, .003, .45, .105, .75}, // Metallic
-    {330, 2100, .020, .009, .69, .48, .41, .004, .45, .110, .79}, // Vintage
-    {460, 3350, .018, .010, .55, .75, .49, .004, .85, .115, .80}, // Buckling Spring
-    {380, 2600, .014, .006, .58, .68, .42, .004, .61, .090, .78}, // Alps
-    {240, 1150, .012, .006, .76, .19, .10, .003, .15, .065, .58}, // Electrostatic Soft
-    {390, 1500, .011, .005, .78, .25, .18, .003, .09, .065, .74}, // Linear
-    {690, 2600, .006, .004, .45, .64, .31, .002, .17, .045, .68}, // Low Profile
-    {520, 1950, .005, .003, .53, .53, .28, .002, .20, .040, .62}, // Laptop
-    {720, 1440, .015, .010, .68, .49, .09, .003, .14, .090, .72}, // Retro Computer
-    {330,  990, .004, .002, .78, .15, .06, .001, .00, .025, .43}, // Minimal
-    {610, 1220, .023, .011, .84, .23, .03, .002, .13, .110, .65}, // Liquid
-}};
-
-void AppendLE(std::vector<uint8_t>& out, uint32_t value, int bytes) {
-  for (int i = 0; i < bytes; ++i) {
-    out.push_back(static_cast<uint8_t>(value >> (8 * i)));
-  }
-}
-
-void AppendTag(std::vector<uint8_t>& out, const char* tag) {
-  out.insert(out.end(), tag, tag + 4);
-}
-
-// Generate one tiny, deterministic PCM buffer on the audio worker, once per
-// selected preset. Fade both ends to avoid discontinuities. No runtime sound assets.
-std::vector<uint8_t> MakeWave(const Tone& tone) {
-  const int count = static_cast<int>(tone.duration * kSampleRate);
-  std::vector<double> samples(count);
-  uint32_t rng = 0x6d2b79f5u;
-  double previous_noise = 0.0;
-  double peak = 0.0;
-  for (int i = 0; i < count; ++i) {
-    const double t = static_cast<double>(i) / kSampleRate;
-    rng ^= rng << 13;
-    rng ^= rng >> 17;
-    rng ^= rng << 5;
-    const double noise = 2.0 * (static_cast<double>(rng) / 4294967295.0) - 1.0;
-    const double transient = noise - 0.65 * previous_noise;
-    previous_noise = noise;
-    double value = tone.low_gain * std::sin(kTwoPi * tone.low_hz * t) *
-                       std::exp(-t / tone.low_decay) +
-                   tone.high_gain * std::sin(kTwoPi * tone.high_hz * t) *
-                       std::exp(-t / tone.high_decay) +
-                   tone.noise_gain * transient * std::exp(-t / tone.noise_decay);
-    const double u = t - .007;
-    if (u >= 0) {
-      value += tone.second_hit * std::sin(kTwoPi * tone.high_hz * 0.77 * u) *
-               std::exp(-u / .005);
-    }
-    const double attack = std::min(1.0, t / .00035);
-    const double release = std::min(1.0, (count - 1 - i) / (kSampleRate * .006));
-    samples[i] = value * attack * release;
-    peak = std::max(peak, std::abs(samples[i]));
-  }
-
-  std::vector<uint8_t> wave;
-  wave.reserve(44 + count * 2);
-  AppendTag(wave, "RIFF");
-  AppendLE(wave, 36 + count * 2, 4);
-  AppendTag(wave, "WAVE");
-  AppendTag(wave, "fmt ");
-  AppendLE(wave, 16, 4);
-  AppendLE(wave, 1, 2);  // PCM
-  AppendLE(wave, 1, 2);  // Mono
-  AppendLE(wave, kSampleRate, 4);
-  AppendLE(wave, kSampleRate * 2, 4);
-  AppendLE(wave, 2, 2);
-  AppendLE(wave, 16, 2);
-  AppendTag(wave, "data");
-  AppendLE(wave, count * 2, 4);
-  const double scale = peak > 0 ? 32767.0 * tone.level / peak : 0;
-  for (const double sample : samples) {
-    const int16_t pcm = static_cast<int16_t>(std::lround(sample * scale));
-    AppendLE(wave, static_cast<uint16_t>(pcm), 2);
-  }
-  return wave;
-}
 
 // The preference contains only integers and bounded canonical PCM bytes. The
 // import path is never persisted or sent to the input method.
@@ -258,7 +145,7 @@ SaveResult Save(Snapshot& s) {
 NSData* DataFor(const Snapshot& s) {
   const int preset = s.settings.preset;
   if (preset >= 1 && preset <= kBuiltinCount) {
-    const auto bytes = MakeWave(kTones[preset - 1]);
+    const auto bytes = MakeBuiltinWave(preset);
     return [NSData dataWithBytes:bytes.data() length:bytes.size()];
   }
   if (preset >= kFirstCustom && preset < kFirstCustom + kCustomCount) {
@@ -274,6 +161,7 @@ std::atomic<bool> gPending{false};
 std::atomic<bool> gReady{false};
 std::atomic<bool> gWarmPending{false};
 std::atomic<bool> gPreviewPending{false};
+std::atomic<uint64_t> gPreviewGeneration{0};
 NSMutableArray<AVAudioPlayer*>* gPlayers = nil;
 AVAudioPlayer* gPreviewPlayer = nil;
 NSData* gCustomData = nil;
@@ -340,42 +228,42 @@ void ScheduleReload() {
 }
 }  // namespace
 
-const char* PresetName(int preset) {
-  static constexpr const char* kNames[] = {
-      "Deep Thock", "Creamy", "Marble", "Clacky", "Tactile", "Clicky",
-      "Silent", "Electrostatic", "Typewriter", "Digital", "Ultra Thock",
-      "Soft Thock", "Creamy Pro", "Poppy", "Bubble", "Wooden", "Bamboo",
-      "Glass", "Ceramic", "Metallic", "Vintage", "Buckling Spring", "Alps",
-      "Electrostatic Soft", "Linear", "Low Profile", "Laptop", "Retro Computer",
-      "Minimal", "Liquid"};
-  static_assert(sizeof(kNames) / sizeof(kNames[0]) == kBuiltinCount);
-  return preset >= 1 && preset <= kBuiltinCount ? kNames[preset - 1] : "";
+static EditState ToEditState(const Snapshot& s) {
+  EditState result;
+  result.valid = s.valid;
+  result.settings = s.settings;
+  for (int slot = 0; slot < kCustomCount; ++slot) {
+    NSData* data = s.dictionary[SlotKey(slot)];
+    if (ValidSound(data)) {
+      const auto* p = static_cast<const uint8_t*>(data.bytes);
+      result.sounds[slot].assign(p, p + data.length);
+    }
+  }
+  return result;
 }
-Settings ReadSettings() { @autoreleasepool { return Load().settings; } }
-SaveResult ChangeSetting(SettingChange change, int value) {
+EditState ReadEditState() { @autoreleasepool { return ToEditState(Load()); } }
+SaveResult SaveEditState(const EditState& expected, const EditState& edited) {
   @autoreleasepool {
-    Snapshot s = Load();
-    if (!s.valid || !ApplySettingChange(s.settings, change, value)) {
-      return SaveResult::kFailed;
+    if (!ValidEditState(edited)) return SaveResult::kFailed;
+    Snapshot current = Load();
+    if (!(ToEditState(current) == expected)) return SaveResult::kFailed;
+    Snapshot s;
+    s.valid = true;
+    s.settings = edited.settings;
+    s.dictionary = [NSMutableDictionary dictionary];
+    for (int slot = 0; slot < kCustomCount; ++slot) {
+      const auto& bytes = edited.sounds[slot];
+      if (!bytes.empty()) s.dictionary[SlotKey(slot)] =
+          [NSData dataWithBytes:bytes.data() length:bytes.size()];
     }
-    const SaveResult result = Save(s);
-    if (result == SaveResult::kFailed) return result;
-    if (!s.settings.enabled || s.settings.volume == 0) {
-      dispatch_async(AudioQueue(), ^{
-        @autoreleasepool {
-          [gPreviewPlayer stop];
-          gPreviewPlayer = nil;
-        }
-      });
-    }
-    return result;
+    return Save(s);
   }
 }
-SaveResult ImportSound(int slot, const std::string& path, std::string* error) {
+bool ImportDraftSound(EditState& edited, int slot, const std::string& path, std::string* error) {
   @autoreleasepool {
     auto fail = [error](const char* message) {
       if (error) *error = message;
-      return SaveResult::kFailed;
+      return false;
     };
     if (!ValidSlot(slot) || path.empty() || path.find('\0') != std::string::npos) return fail("Invalid slot or file path.");
     // Open only the chosen local file; never follow a final symlink or block
@@ -402,55 +290,41 @@ SaveResult ImportSound(int slot, const std::string& path, std::string* error) {
     if (read_bytes != bytes.size() || tail != 0) return fail("File changed or could not be read.");
     const auto canonical = wave::Canonicalize(bytes.data(), bytes.size());
     if (canonical.empty()) return fail("Use uncompressed 16-bit PCM WAV, mono/stereo, 44.1/48 kHz, 5–250 ms.");
-    Snapshot s = Load();
-    if (!s.valid || !s.settings.enabled || (s.settings.custom_mask & (uint32_t(1) << slot))) return fail("Slot is unavailable.");
-    s.dictionary[SlotKey(slot)] = [NSData dataWithBytes:canonical.data() length:canonical.size()];
-    s.settings.preset = kFirstCustom + slot;
-    const SaveResult result = Save(s);
-    if (result == SaveResult::kFailed) return fail("Cannot save typing sound settings.");
-    return result;
+    return EditImport(edited, slot, canonical) || fail("Slot unavailable.");
   }
 }
-SaveResult RemoveSound(int slot) {
-  @autoreleasepool {
-    if (!ValidSlot(slot)) return SaveResult::kFailed;
-    Snapshot s = Load();
-    if (!s.valid || !s.settings.enabled ||
-        !(s.settings.custom_mask & (uint32_t(1) << slot))) {
-      return SaveResult::kFailed;
-    }
-    [s.dictionary removeObjectForKey:SlotKey(slot)];
-    if (s.settings.preset == kFirstCustom + slot) s.settings.preset = kDefaultPreset;
-    const SaveResult result = Save(s);
-    if (result != SaveResult::kFailed) {
-      dispatch_async(AudioQueue(), ^{
-        @autoreleasepool {
-          [gPreviewPlayer stop];
-          gPreviewPlayer = nil;
-        }
-      });
-    }
-    return result;
-  }
-}
-bool Preview(int preset) {
-  if (preset < 0 || preset >= kFirstCustom + kCustomCount) return false;
-  if (gPreviewPending.exchange(true, std::memory_order_acq_rel)) return false;
+void StopPreview() {
+  gPreviewGeneration.fetch_add(1, std::memory_order_acq_rel);
   dispatch_async(AudioQueue(), ^{
     @autoreleasepool {
       [gPreviewPlayer stop];
       gPreviewPlayer = nil;
-      Snapshot s = Load();
-      if (s.valid && s.settings.enabled && s.settings.volume > 0 &&
-          !IsSecureEventInputEnabled() &&
-          (preset == 0 || ValidPreset(preset, s.settings.custom_mask))) {
-        // This local snapshot is never saved or published to the IME.
-        if (preset != 0) s.settings.preset = preset;
-        NSData* data = DataFor(s);
-        if (data) {
+    }
+  });
+}
+bool PreviewDraft(const EditState& edited, int preset) {
+  if (!edited.valid || !edited.settings.enabled || edited.settings.volume <= 0 ||
+      edited.settings.volume > 100 || !ValidPreset(preset, edited.settings.custom_mask)) return false;
+  if (gPreviewPending.exchange(true, std::memory_order_acq_rel)) return false;
+  const uint64_t generation = gPreviewGeneration.load(std::memory_order_acquire);
+  const int volume = edited.settings.volume;
+  std::vector<uint8_t> custom;
+  if (preset >= kFirstCustom) custom = edited.sounds[preset - kFirstCustom];
+  const auto requested = Clock::now();
+  dispatch_async(AudioQueue(), ^{
+    @autoreleasepool {
+      [gPreviewPlayer stop];
+      gPreviewPlayer = nil;
+      if (generation == gPreviewGeneration.load(std::memory_order_acquire) &&
+          Clock::now() - requested < std::chrono::milliseconds(500) &&
+          !IsSecureEventInputEnabled()) {
+        const auto bytes = preset < kFirstCustom ? MakeBuiltinWave(preset) : custom;
+        if (!bytes.empty() && (preset < kFirstCustom || wave::IsCanonical(bytes.data(), bytes.size()))) {
+          NSData* data = [NSData dataWithBytes:bytes.data() length:bytes.size()];
           gPreviewPlayer = [[AVAudioPlayer alloc] initWithData:data error:nullptr];
-          gPreviewPlayer.volume = s.settings.volume / 100.0f;
-          if (!IsSecureEventInputEnabled()) [gPreviewPlayer play];
+          gPreviewPlayer.volume = volume / 100.0f;
+          if (generation == gPreviewGeneration.load(std::memory_order_acquire) &&
+              !IsSecureEventInputEnabled()) [gPreviewPlayer play];
           else gPreviewPlayer = nil;
         }
       }
@@ -497,4 +371,4 @@ void TryPlay() {
     }
   });
 }
-}  // namespace mozc::mac::typing_sound
+}  // namespace mozc::typing_sound
