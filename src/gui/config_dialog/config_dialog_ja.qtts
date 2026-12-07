@@ -4,6 +4,10 @@
 <context>
     <name>ConfigDialog</name>
     <message>
+        <source>Logical layout (romaji)</source>
+        <translation>論理配列（ローマ字）</translation>
+    </message>
+    <message>
         <location filename="config_dialog.ui" line="0"/>
         <source>Learning deletion after immediate cancellation of a committed conversion</source>
         <translation>変換確定直後の取り消しによる学習削除</translation>
@@ -998,6 +1002,74 @@
 <context>
     <name>mozc::gui::ConfigDialog</name>
     <message>
+        <source>Do not change</source>
+        <translation>変更しない</translation>
+    </message>
+    <message>
+        <source>Onishi layout</source>
+        <translation>大西配列</translation>
+    </message>
+    <message>
+        <source>Yamato layout</source>
+        <translation>大和配列</translation>
+    </message>
+    <message>
+        <source>Seoto layout</source>
+        <translation>せおと配列</translation>
+    </message>
+    <message>
+        <source>Seoto Lite layout</source>
+        <translation>せおと配列 Lite</translation>
+    </message>
+    <message>
+        <source>Unavailable layout (%1)</source>
+        <translation>利用できない配列（%1）</translation>
+    </message>
+    <message>
+        <source>Edit logical layout</source>
+        <translation>論理配列の編集</translation>
+    </message>
+    <message>
+        <source>Additional symbol keys (US/JIS)</source>
+        <translation>その他の記号キー（US/JIS）</translation>
+    </message>
+    <message>
+        <source>Import...</source>
+        <translation>インポート…</translation>
+    </message>
+    <message>
+        <source>Reset to unchanged keys</source>
+        <translation>変更のない配列に戻す</translation>
+    </message>
+    <message>
+        <source>Try unshifted input</source>
+        <translation>お試し入力（Shiftなし）</translation>
+    </message>
+    <message>
+        <source>Type source characters here</source>
+        <translation>変更前の文字を入力してください</translation>
+    </message>
+    <message>
+        <source>Logical layout files (*.json)</source>
+        <translation>論理配列ファイル (*.json)</translation>
+    </message>
+    <message>
+        <source>Invalid logical layout file.</source>
+        <translation>論理配列ファイルの形式が正しくありません。</translation>
+    </message>
+    <message>
+        <source>Could not write the logical layout file.</source>
+        <translation>論理配列ファイルを書き込めませんでした。</translation>
+    </message>
+    <message>
+        <source>Replace the saved custom layout?</source>
+        <translation>保存済みのカスタム配列を上書きしますか？</translation>
+    </message>
+    <message>
+        <source>The layout is inactive in kana input mode.</source>
+        <translation>かな入力モードでは論理配列の変更は適用されません。</translation>
+    </message>
+    <message>
         <source>Edit...</source>
         <translation>編集…</translation>
     </message>
@@ -1852,6 +1924,102 @@ The active input method may require a sign-out or restart to update.</source>
         <location filename="config_dialog.cc" line="0"/>
         <source>Failed to restore the previous Windows default IME setting. The saved restore point has not been intentionally consumed. Some settings may have changed.</source>
         <translation>以前のWindowsの既定IME設定を復元できませんでした。復元用の設定情報は意図的に削除していませんが、一部の設定が変更された可能性があります。</translation>
+    </message>
+    <message>
+        <source>Natsume layout</source>
+        <translation>夏目配列</translation>
+    </message>
+    <message>
+        <source>Colemak</source>
+        <translation>Colemak</translation>
+    </message>
+    <message>
+        <source>US Dvorak</source>
+        <translation>US Dvorak</translation>
+    </message>
+    <message>
+        <source>%1 (legacy)</source>
+        <translation>%1（旧配列）</translation>
+    </message>
+    <message>
+        <source>Configure the logical layout for Japanese romaji input.</source>
+        <translation>日本語ローマ字入力時の論理配列を設定します。</translation>
+    </message>
+    <message>
+        <source>Try a new logical layout on your usual QWERTY keyboard without changing your keyboard or OS settings.</source>
+        <translation>普段お使いのQWERTYキーボードで、キーボード本体やOSの設定を変更することなく、新しい論理配列を気軽に試せます。</translation>
+    </message>
+    <message>
+        <source>Layout preset</source>
+        <translation>プリセット</translation>
+    </message>
+    <message>
+        <source>Select a key, then type its new character or choose it from the palette. Small: source; large: output.</source>
+        <translation>キーを選択し、割り当てたい文字を入力するか、文字パレットから選択してください。小：変更前、大：変更後。</translation>
+    </message>
+    <message>
+        <source>Type a character</source>
+        <translation>割り当てたい文字を入力</translation>
+    </message>
+    <message>
+        <source>Reset selected key</source>
+        <translation>選択キーを元に戻す</translation>
+    </message>
+    <message>
+        <source>Mapped text</source>
+        <translation>配列変換後</translation>
+    </message>
+    <message>
+        <source>Preview shows unshifted character assignments only, not actual IME conversion.</source>
+        <translation>お試し入力はShiftなしの文字の割り当てを確認するもので、実際のIME変換は行いません。</translation>
+    </message>
+    <message>
+        <source>The saved custom layout is invalid. Edit a key to replace it.</source>
+        <translation>保存済みのカスタム配列が不正です。キーを編集すると新しい配列に置き換えられます。</translation>
+    </message>
+    <message>
+        <source>%1 changed keys</source>
+        <translation>変更済み：%1キー</translation>
+    </message>
+    <message>
+        <source>%1 to %2</source>
+        <translation>%1 → %2</translation>
+    </message>
+    <message>
+        <source>Selected: %1 to %2</source>
+        <translation>選択中：%1 → %2</translation>
+    </message>
+    <message>
+        <source>Logical layouts apply only to Japanese romaji input. Kana input, IME-off input, alphanumeric input (including temporary Shift mode), and shortcuts are unaffected. Presets reproduce character assignments only; shifted symbols, physical key positions, layers, and simultaneous keystrokes are not changed.</source>
+        <translation>論理配列は日本語ローマ字入力時のみ適用されます。かな入力・IME OFF・英数入力（Shift一時英数を含む）・ショートカットは対象外です。プリセットは文字の割り当てのみを再現するものであり、Shift記号や物理キーの配置、レイヤー、同時打鍵などは変更しません。</translation>
+    </message>
+    <message>
+        <source>If you have already changed your keyboard layout in hardware or the OS, select Do not change. For system-wide remapping or advanced layout features, we recommend a programmable keyboard or an external remapping tool.</source>
+        <translation>キーボード本体やOS側で既に配列を変更している場合は「変更しない」を選択してください。システム全体の配列変更や高度な配列機能には、プログラマブルキーボードや外部のリマッピングツールをおすすめします。</translation>
+    </message>
+    <message>
+        <source>Learn more about keyboard layouts</source>
+        <translation>もっと配列について知る</translation>
+    </message>
+    <message>
+        <source>Shinhairetsu Catalog</source>
+        <translation>新配列カタログ</translation>
+    </message>
+    <message>
+        <source>Explore layouts</source>
+        <translation>配列を探す・知る</translation>
+    </message>
+    <message>
+        <source>Analyze and design layouts</source>
+        <translation>配列の分析・設計</translation>
+    </message>
+    <message>
+        <source>Compare and analyze layouts</source>
+        <translation>配列の比較・分析</translation>
+    </message>
+    <message>
+        <source>Could not open the link.</source>
+        <translation>リンクを開けませんでした。</translation>
     </message>
 </context>
 <context>

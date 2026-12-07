@@ -4,6 +4,10 @@
 <context>
     <name>ConfigDialog</name>
     <message>
+        <source>Logical layout (romaji)</source>
+        <translation>Logical layout (romaji)</translation>
+    </message>
+    <message>
         <location filename="config_dialog.ui" line="0"/>
         <source>Learning deletion after immediate cancellation of a committed conversion</source>
         <translation>Learning deletion after immediate cancellation of a committed conversion</translation>
@@ -998,6 +1002,74 @@
 <context>
     <name>mozc::gui::ConfigDialog</name>
     <message>
+        <source>Do not change</source>
+        <translation>Do not change</translation>
+    </message>
+    <message>
+        <source>Onishi layout</source>
+        <translation>Onishi layout</translation>
+    </message>
+    <message>
+        <source>Yamato layout</source>
+        <translation>Yamato layout</translation>
+    </message>
+    <message>
+        <source>Seoto layout</source>
+        <translation>Seoto layout</translation>
+    </message>
+    <message>
+        <source>Seoto Lite layout</source>
+        <translation>Seoto Lite layout</translation>
+    </message>
+    <message>
+        <source>Unavailable layout (%1)</source>
+        <translation>Unavailable layout (%1)</translation>
+    </message>
+    <message>
+        <source>Edit logical layout</source>
+        <translation>Edit logical layout</translation>
+    </message>
+    <message>
+        <source>Additional symbol keys (US/JIS)</source>
+        <translation>Additional symbol keys (US/JIS)</translation>
+    </message>
+    <message>
+        <source>Import...</source>
+        <translation>Import...</translation>
+    </message>
+    <message>
+        <source>Reset to unchanged keys</source>
+        <translation>Reset to unchanged keys</translation>
+    </message>
+    <message>
+        <source>Try unshifted input</source>
+        <translation>Try unshifted input</translation>
+    </message>
+    <message>
+        <source>Type source characters here</source>
+        <translation>Type source characters here</translation>
+    </message>
+    <message>
+        <source>Logical layout files (*.json)</source>
+        <translation>Logical layout files (*.json)</translation>
+    </message>
+    <message>
+        <source>Invalid logical layout file.</source>
+        <translation>Invalid logical layout file.</translation>
+    </message>
+    <message>
+        <source>Could not write the logical layout file.</source>
+        <translation>Could not write the logical layout file.</translation>
+    </message>
+    <message>
+        <source>Replace the saved custom layout?</source>
+        <translation>Replace the saved custom layout?</translation>
+    </message>
+    <message>
+        <source>The layout is inactive in kana input mode.</source>
+        <translation>The layout is inactive in kana input mode.</translation>
+    </message>
+    <message>
         <source>Edit...</source>
         <translation>Edit...</translation>
     </message>
@@ -1781,6 +1853,110 @@ The current Windows default IME override will be saved so it can be restored lat
         <location filename="config_dialog.cc" line="0"/>
         <source>Zenz correction maximum wait must be at least 50 ms.</source>
         <translation>Zenz correction maximum wait must be at least 50 ms.</translation>
+    </message>
+    <message>
+        <source>Natsume layout</source>
+        <translation>Natsume layout</translation>
+    </message>
+    <message>
+        <source>Colemak</source>
+        <translation>Colemak</translation>
+    </message>
+    <message>
+        <source>US Dvorak</source>
+        <translation>US Dvorak</translation>
+    </message>
+    <message>
+        <source>%1 (legacy)</source>
+        <translation>%1 (legacy)</translation>
+    </message>
+    <message>
+        <source>Configure the logical layout for Japanese romaji input.</source>
+        <translation>Configure the logical layout for Japanese romaji input.</translation>
+    </message>
+    <message>
+        <source>Try a new logical layout on your usual QWERTY keyboard without changing your keyboard or OS settings.</source>
+        <translation>Try a new logical layout on your usual QWERTY keyboard without changing your keyboard or OS settings.</translation>
+    </message>
+    <message>
+        <source>Layout preset</source>
+        <translation>Layout preset</translation>
+    </message>
+    <message>
+        <source>Select a key, then type its new character or choose it from the palette. Small: source; large: output.</source>
+        <translation>Select a key, then type its new character or choose it from the palette. Small: source; large: output.</translation>
+    </message>
+    <message>
+        <source>Type a character</source>
+        <translation>Type a character</translation>
+    </message>
+    <message>
+        <source>Reset selected key</source>
+        <translation>Reset selected key</translation>
+    </message>
+    <message>
+        <source>Mapped text</source>
+        <translation>Mapped text</translation>
+    </message>
+    <message>
+        <source>Preview shows unshifted character assignments only, not actual IME conversion.</source>
+        <translation>Preview shows unshifted character assignments only, not actual IME conversion.</translation>
+    </message>
+    <message>
+        <source>The saved custom layout is invalid. Edit a key to replace it.</source>
+        <translation>The saved custom layout is invalid. Edit a key to replace it.</translation>
+    </message>
+    <message>
+        <source>%1 changed keys</source>
+        <translation>%1 changed keys</translation>
+    </message>
+    <message>
+        <source>%1 to %2</source>
+        <translation>%1 to %2</translation>
+    </message>
+    <message>
+        <source>Selected: %1 to %2</source>
+        <translation>Selected: %1 to %2</translation>
+    </message>
+    <message>
+        <source>Cancel</source>
+        <translation>Cancel</translation>
+    </message>
+    <message>
+        <source>  Ok  </source>
+        <translation>  Ok  </translation>
+    </message>
+    <message>
+        <source>Logical layouts apply only to Japanese romaji input. Kana input, IME-off input, alphanumeric input (including temporary Shift mode), and shortcuts are unaffected. Presets reproduce character assignments only; shifted symbols, physical key positions, layers, and simultaneous keystrokes are not changed.</source>
+        <translation>Logical layouts apply only to Japanese romaji input. Kana input, IME-off input, alphanumeric input (including temporary Shift mode), and shortcuts are unaffected. Presets reproduce character assignments only; shifted symbols, physical key positions, layers, and simultaneous keystrokes are not changed.</translation>
+    </message>
+    <message>
+        <source>If you have already changed your keyboard layout in hardware or the OS, select Do not change. For system-wide remapping or advanced layout features, we recommend a programmable keyboard or an external remapping tool.</source>
+        <translation>If you have already changed your keyboard layout in hardware or the OS, select Do not change. For system-wide remapping or advanced layout features, we recommend a programmable keyboard or an external remapping tool.</translation>
+    </message>
+    <message>
+        <source>Learn more about keyboard layouts</source>
+        <translation>Learn more about keyboard layouts</translation>
+    </message>
+    <message>
+        <source>Shinhairetsu Catalog</source>
+        <translation>Shinhairetsu Catalog</translation>
+    </message>
+    <message>
+        <source>Explore layouts</source>
+        <translation>Explore layouts</translation>
+    </message>
+    <message>
+        <source>Analyze and design layouts</source>
+        <translation>Analyze and design layouts</translation>
+    </message>
+    <message>
+        <source>Compare and analyze layouts</source>
+        <translation>Compare and analyze layouts</translation>
+    </message>
+    <message>
+        <source>Could not open the link.</source>
+        <translation>Could not open the link.</translation>
     </message>
 </context>
 <context>
