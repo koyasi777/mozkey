@@ -1052,6 +1052,23 @@ class TipTextServiceImpl
     }
     return it->second->get();
   }
+  TipPrivateContext* GetOrCreatePrivateContext(ITfContext* context) override {
+    if (auto* private_context = GetPrivateContext(context)) {
+      return private_context;
+    }
+    if (context == nullptr || !thread_mgr_) {
+      return nullptr;
+    }
+
+    // A context created before activation may receive input before we get a
+    // document focus or push notification. Only initialize attached contexts.
+    wil::com_ptr_nothrow<ITfDocumentMgr> document_mgr;
+    if (context->GetDocumentMgr(&document_mgr) != S_OK || !document_mgr) {
+      return nullptr;
+    }
+    EnsurePrivateContextExists(context);
+    return GetPrivateContext(context);
+  }
   TipThreadContext* GetThreadContext() override {
     return thread_context_.get();
   }
