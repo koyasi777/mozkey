@@ -11,9 +11,13 @@
 #include <unistd.h>
 #endif  // !_WIN32
 
-#if defined(__linux__)
+#if defined(__linux__) || defined(__APPLE__)
 #include <sys/stat.h>
-#endif  // __linux__
+#endif  // __linux__ || __APPLE__
+
+#if defined(__APPLE__)
+#include <climits>
+#endif  // __APPLE__
 
 namespace mozc {
 namespace zenz {
@@ -66,6 +70,26 @@ std::string GetValidatedRuntimeRoot() {
 }
 #endif  // __linux__
 
+#if defined(__APPLE__)
+std::string GetValidatedDarwinUserTempDirectory() {
+  char raw[PATH_MAX] = {};
+  const size_t size = ::confstr(_CS_DARWIN_USER_TEMP_DIR, raw, sizeof(raw));
+  if (size == 0 || size > sizeof(raw)) {
+    return "";
+  }
+  char canonical[PATH_MAX] = {};
+  if (::realpath(raw, canonical) == nullptr) {
+    return "";
+  }
+  struct stat status = {};
+  if (::lstat(canonical, &status) != 0 || !S_ISDIR(status.st_mode) ||
+      status.st_uid != ::geteuid() || (status.st_mode & 07777) != 0700) {
+    return "";
+  }
+  return canonical;
+}
+#endif  // __APPLE__
+
 }  // namespace
 
 std::string GetZenzUnixSocketDirectory() {
@@ -73,6 +97,11 @@ std::string GetZenzUnixSocketDirectory() {
   return "";
 #elif defined(__linux__)
   const std::string root = GetValidatedRuntimeRoot();
+  return root.empty() ? std::string() : absl::StrCat(root, "/mozkey-zenz");
+#elif defined(__APPLE__)
+  // Not /tmp: any local user can pre-create a predictable directory there
+  // and serve a socket that receives another user's typed text.
+  const std::string root = GetValidatedDarwinUserTempDirectory();
   return root.empty() ? std::string() : absl::StrCat(root, "/mozkey-zenz");
 #else
   return absl::StrCat("/tmp/mozc_zenz_",

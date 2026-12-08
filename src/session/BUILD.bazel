@@ -210,6 +210,9 @@ mozc_cc_library(
         "zenz_named_pipe_client.h",
         "zenz_unix_socket_client.h",
     ],
+    linkopts = mozc_select(
+        macos = ["-lbsm"],
+    ),
     visibility = [
         "//evaluation/candidates_diff_checker:__pkg__",
     ],

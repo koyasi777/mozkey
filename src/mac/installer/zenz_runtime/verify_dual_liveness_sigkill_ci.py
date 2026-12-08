@@ -158,7 +158,11 @@ def wait_child(ppid, exe, seconds=15, parent_proc=None):
 
 
 def ensure_absent_namespace():
-    directory = Path("/tmp/mozc_zenz_" + str(os.geteuid()))
+    user_temp = subprocess.run(["/usr/bin/getconf", "DARWIN_USER_TEMP_DIR"],
+                               check=True, capture_output=True,
+                               text=True).stdout.strip()
+    need(bool(user_temp), "DARWIN_USER_TEMP_DIR_UNAVAILABLE")
+    directory = Path(os.path.realpath(user_temp)) / "mozkey-zenz"
     need(not os.path.lexists(directory),
          "EXISTING_ZENZ_NAMESPACE_REFUSE_TO_TOUCH " + str(directory))
     return directory

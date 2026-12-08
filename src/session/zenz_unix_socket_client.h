@@ -35,6 +35,12 @@ class ZenzUnixSocketClient final : public ZenzClient {
   ZenzUnixSocketClient(std::string socket_path,
                        ScorerLauncher scorer_launcher,
                        absl::Duration startup_timeout);
+  // On macOS, a non-empty |expected_peer_executable| must match the
+  // kernel-reported image of the process serving the socket.
+  ZenzUnixSocketClient(std::string socket_path,
+                       ScorerLauncher scorer_launcher,
+                       absl::Duration startup_timeout,
+                       std::string expected_peer_executable);
   ZenzUnixSocketClient(std::string socket_path,
                        CancellableScorerLauncher scorer_launcher,
                        absl::Duration startup_timeout);
@@ -48,6 +54,7 @@ class ZenzUnixSocketClient final : public ZenzClient {
   const ScorerLauncher scorer_launcher_;
   const CancellableScorerLauncher cancellable_scorer_launcher_;
   const absl::Duration startup_timeout_;
+  const std::string expected_peer_executable_;
 };
 
 }  // namespace session

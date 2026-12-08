@@ -23,6 +23,14 @@
 #include <unistd.h>
 #endif  // !_WIN32
 
+#if defined(__APPLE__)
+#include <bsm/libbsm.h>
+#include <libproc.h>
+#include <sys/stat.h>
+
+#include <climits>
+#endif  // __APPLE__
+
 namespace mozc {
 namespace session {
 namespace {
@@ -292,6 +300,50 @@ bool ReadAll(int fd, void* data, uint32_t size, absl::Time deadline,
   return true;
 }
 
+#if defined(__APPLE__)
+bool IsPrivateSocketDirectory(const std::string& socket_path) {
+  const size_t slash = socket_path.rfind('/');
+  if (slash == std::string::npos || slash == 0) {
+    return false;
+  }
+  const std::string directory = socket_path.substr(0, slash);
+  struct stat status = {};
+  return ::lstat(directory.c_str(), &status) == 0 &&
+         S_ISDIR(status.st_mode) && status.st_uid == ::geteuid() &&
+         (status.st_mode & 07777) == 0700;
+}
+
+bool IsTrustedScorerPeer(int fd, const std::string& expected_executable) {
+  uid_t uid = 0;
+  gid_t gid = 0;
+  if (::getpeereid(fd, &uid, &gid) != 0 || uid != ::geteuid()) {
+    return false;
+  }
+  if (expected_executable.empty()) {
+    return true;
+  }
+
+  // Not LOCAL_PEERPID + proc_pidpath(): the audit token carries the PID
+  // version, so a recycled PID cannot impersonate the original scorer.
+  audit_token_t token = {};
+  socklen_t length = sizeof(token);
+  if (::getsockopt(fd, SOL_LOCAL, LOCAL_PEERTOKEN, &token, &length) != 0 ||
+      length != sizeof(token) || ::audit_token_to_euid(token) != ::geteuid()) {
+    return false;
+  }
+  char image[PROC_PIDPATHINFO_MAXSIZE] = {};
+  if (::proc_pidpath_audittoken(&token, image, sizeof(image)) <= 0 ||
+      std::memchr(image, '\0', sizeof(image)) == nullptr) {
+    return false;
+  }
+  char expected[PATH_MAX] = {};
+  if (::realpath(expected_executable.c_str(), expected) == nullptr) {
+    return false;
+  }
+  return std::strcmp(image, expected) == 0;
+}
+#endif  // __APPLE__
+
 #endif  // !_WIN32
 
 }  // namespace
@@ -308,11 +360,18 @@ ZenzUnixSocketClient::ZenzUnixSocketClient(
 ZenzUnixSocketClient::ZenzUnixSocketClient(
     std::string socket_path, ScorerLauncher scorer_launcher,
     absl::Duration startup_timeout)
+    : ZenzUnixSocketClient(std::move(socket_path), std::move(scorer_launcher),
+                           startup_timeout, std::string()) {}
+
+ZenzUnixSocketClient::ZenzUnixSocketClient(
+    std::string socket_path, ScorerLauncher scorer_launcher,
+    absl::Duration startup_timeout, std::string expected_peer_executable)
     : socket_path_(std::move(socket_path)),
       scorer_launcher_(std::move(scorer_launcher)),
       startup_timeout_(startup_timeout > absl::ZeroDuration()
                            ? startup_timeout
-                           : absl::Milliseconds(1)) {}
+                           : absl::Milliseconds(1)),
+      expected_peer_executable_(std::move(expected_peer_executable)) {}
 
 ZenzUnixSocketClient::ZenzUnixSocketClient(
     std::string socket_path, CancellableScorerLauncher scorer_launcher,
@@ -439,6 +498,15 @@ ZenzLiveResponse ZenzUnixSocketClient::Convert(
   }
 
   ScopedFd socket_fd(connection.fd);
+#if defined(__APPLE__)
+  // Never send the user's text before the endpoint is proven to be ours, even
+  // when the path looks private: a later path swap must not redirect input.
+  if (!IsPrivateSocketDirectory(socket_path_) ||
+      !IsTrustedScorerPeer(socket_fd.get(), expected_peer_executable_)) {
+    response.debug = "socket_peer_untrusted";
+    return response;
+  }
+#endif  // __APPLE__
   bool timed_out = false;
 
   ZenzWireRequestHeader request_header = {};

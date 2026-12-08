@@ -22,6 +22,10 @@
 #include <unistd.h>
 #endif  // !_WIN32
 
+#if defined(__APPLE__)
+#include <libproc.h>
+#endif  // __APPLE__
+
 namespace mozc {
 namespace session {
 namespace {
@@ -417,6 +421,111 @@ TEST(ZenzUnixSocketClientTest, TimesOutWhenScorerNeverCreatesSocket) {
   EXPECT_TRUE(response.timeout);
   EXPECT_EQ(response.debug, "socket_startup_timeout");
 }
+
+#if defined(__APPLE__)
+
+bool AcceptAndReceiveNothing(int server_fd) {
+  pollfd descriptor = {};
+  descriptor.fd = server_fd;
+  descriptor.events = POLLIN;
+  if (::poll(&descriptor, 1, 2000) <= 0) {
+    return false;
+  }
+  const int client_fd = ::accept(server_fd, nullptr, nullptr);
+  if (client_fd < 0) {
+    return false;
+  }
+  descriptor.fd = client_fd;
+  bool received_nothing = false;
+  if (::poll(&descriptor, 1, 2000) > 0) {
+    char byte = 0;
+    received_nothing = ::recv(client_fd, &byte, 1, 0) == 0;
+  }
+  ::close(client_fd);
+  return received_nothing;
+}
+
+std::string GetOwnExecutablePath() {
+  char path[PROC_PIDPATHINFO_MAXSIZE] = {};
+  if (::proc_pidpath(::getpid(), path, sizeof(path)) <= 0) {
+    return "";
+  }
+  return path;
+}
+
+TEST(ZenzUnixSocketClientTest, SendsNothingToUnexpectedPeerExecutable) {
+  ScopedSocketDirectory socket_directory;
+  ASSERT_FALSE(socket_directory.directory().empty());
+  const int server_fd = CreateListeningSocket(socket_directory.socket_path());
+  ASSERT_GE(server_fd, 0);
+
+  std::atomic<bool> received_nothing = false;
+  std::thread server(
+      [&] { received_nothing.store(AcceptAndReceiveNothing(server_fd)); });
+
+  ZenzUnixSocketClient client(socket_directory.socket_path(),
+                              ZenzUnixSocketClient::ScorerLauncher(),
+                              absl::Seconds(1), "/usr/bin/true");
+  const ZenzLiveResponse response =
+      client.Convert(MakeRequest(61, "secret typed text", 1000));
+  server.join();
+  ::close(server_fd);
+
+  EXPECT_TRUE(received_nothing.load());
+  EXPECT_FALSE(response.ok);
+  EXPECT_EQ(response.debug, "socket_peer_untrusted");
+}
+
+TEST(ZenzUnixSocketClientTest, ExchangesWithExpectedPeerExecutable) {
+  ScopedSocketDirectory socket_directory;
+  ASSERT_FALSE(socket_directory.directory().empty());
+  const std::string own_executable = GetOwnExecutablePath();
+  ASSERT_FALSE(own_executable.empty());
+  const int server_fd = CreateListeningSocket(socket_directory.socket_path());
+  ASSERT_GE(server_fd, 0);
+
+  const ZenzLiveRequest request = MakeRequest(62, "trusted prompt", 1000);
+  std::atomic<bool> server_ok = false;
+  std::thread server([&] {
+    server_ok.store(
+        ServeOneRequest(server_fd, request, "trusted result", "trusted_ok"));
+  });
+
+  ZenzUnixSocketClient client(socket_directory.socket_path(),
+                              ZenzUnixSocketClient::ScorerLauncher(),
+                              absl::Seconds(1), own_executable);
+  const ZenzLiveResponse response = client.Convert(request);
+  server.join();
+  ::close(server_fd);
+
+  EXPECT_TRUE(server_ok.load());
+  EXPECT_TRUE(response.ok);
+  EXPECT_EQ(response.value, "trusted result");
+}
+
+TEST(ZenzUnixSocketClientTest, SendsNothingThroughDirectoryOpenToOthers) {
+  ScopedSocketDirectory socket_directory;
+  ASSERT_FALSE(socket_directory.directory().empty());
+  const int server_fd = CreateListeningSocket(socket_directory.socket_path());
+  ASSERT_GE(server_fd, 0);
+  ASSERT_EQ(::chmod(socket_directory.directory().c_str(), 0755), 0);
+
+  std::atomic<bool> received_nothing = false;
+  std::thread server(
+      [&] { received_nothing.store(AcceptAndReceiveNothing(server_fd)); });
+
+  ZenzUnixSocketClient client(socket_directory.socket_path());
+  const ZenzLiveResponse response =
+      client.Convert(MakeRequest(63, "secret typed text", 1000));
+  server.join();
+  ::close(server_fd);
+
+  EXPECT_TRUE(received_nothing.load());
+  EXPECT_FALSE(response.ok);
+  EXPECT_EQ(response.debug, "socket_peer_untrusted");
+}
+
+#endif  // __APPLE__
 
 TEST(ZenzUnixSocketClientTest, RejectsInvalidSocketPath) {
   ZenzUnixSocketClient client("");
