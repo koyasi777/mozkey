@@ -63,6 +63,8 @@ struct TipSurroundingTextInfo {
   // True when surrounding text came from the legacy IMM32 document-feed
   // fallback rather than a synchronous TSF text-range read.
   bool used_legacy_imm32_fallback = false;
+  // Positive evidence from this exact synchronous TSF read; unknown is false.
+  bool typing_sound_scope_allowed = false;
 };
 
 class TipSurroundingText {
@@ -139,6 +141,9 @@ class TipSurroundingTextUtil {
   static bool ShouldMoveAnchorForReconversion(
       bool move_anchor, bool retrieve_selected_text,
       const TipSurroundingTextInfo& info);
+
+  // Audio-only policy. Do not change existing Zenz or conversion scope rules.
+  static bool AllowsTypingSound(const std::vector<InputScope>& input_scopes);
 
   // Returns true when the scope list explicitly contains IS_PASSWORD.
   static bool ContainsPasswordInputScope(

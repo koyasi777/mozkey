@@ -1,0 +1,122 @@
+# Copyright 2010-2021, Google Inc.
+# All rights reserved.
+#
+# Redistribution and use in source and binary forms, with or without
+# modification, are permitted provided that the following conditions are
+# met:
+#
+#     * Redistributions of source code must retain the above copyright
+# notice, this list of conditions and the following disclaimer.
+#     * Redistributions in binary form must reproduce the above
+# copyright notice, this list of conditions and the following disclaimer
+# in the documentation and/or other materials provided with the
+# distribution.
+#     * Neither the name of Google Inc. nor the names of its
+# contributors may be used to endorse or promote products derived from
+# this software without specific prior written permission.
+#
+# THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS
+# "AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT
+# LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR
+# A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT
+# OWNER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL,
+# SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT
+# LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE,
+# DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY
+# THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+# (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+# OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+
+load("//:build_defs.bzl", "MOZC_TAGS", "mozc_cc_library", "mozc_cc_test")
+
+package(default_visibility = ["//visibility:private"])
+
+mozc_cc_library(
+    name = "player",
+    srcs = ["typing_sound_player.cc"],
+    hdrs = ["typing_sound_player.h"],
+    linkopts = ["/DEFAULTLIB:ole32.lib"],
+    tags = MOZC_TAGS.WIN_ONLY,
+    target_compatible_with = ["@platforms//os:windows"],
+    deps = ["//typing_sound:core"],
+)
+
+mozc_cc_test(
+    name = "typing_sound_player_test",
+    size = "small",
+    srcs = ["typing_sound_player_test.cc"],
+    tags = MOZC_TAGS.WIN_ONLY,
+    target_compatible_with = ["@platforms//os:windows"],
+    deps = [
+        ":player",
+        "//testing:gunit_main",
+        "//typing_sound:core",
+    ],
+)
+
+mozc_cc_library(
+    name = "snapshot",
+    hdrs = ["typing_sound_snapshot.h"],
+    tags = MOZC_TAGS.WIN_ONLY,
+    target_compatible_with = ["@platforms//os:windows"],
+    deps = ["//typing_sound:core"],
+)
+
+mozc_cc_library(
+    name = "store",
+    srcs = ["typing_sound_store.cc"],
+    hdrs = ["typing_sound_store.h"],
+    tags = MOZC_TAGS.WIN_ONLY,
+    target_compatible_with = ["@platforms//os:windows"],
+    visibility = ["//gui/config_dialog:__pkg__"],
+    deps = [
+        ":snapshot",
+        "//base:system_util",
+        "//base/win32:wide_char",
+        "//typing_sound:core",
+    ],
+)
+
+mozc_cc_library(
+    name = "worker",
+    srcs = ["typing_sound_worker.cc"],
+    hdrs = ["typing_sound_worker.h"],
+    tags = MOZC_TAGS.WIN_ONLY,
+    target_compatible_with = ["@platforms//os:windows"],
+    visibility = ["//session:__pkg__"],
+    deps = [
+        ":player",
+        ":snapshot",
+        ":store",
+        "//bazel/win32:user32",
+        "//typing_sound:core",
+    ],
+)
+
+mozc_cc_test(
+    name = "typing_sound_snapshot_test",
+    size = "small",
+    srcs = ["typing_sound_snapshot_test.cc"],
+    tags = MOZC_TAGS.WIN_ONLY,
+    target_compatible_with = ["@platforms//os:windows"],
+    deps = [
+        ":snapshot",
+        "//testing:gunit_main",
+        "//typing_sound:core",
+    ],
+)
+
+mozc_cc_library(
+    name = "preview",
+    srcs = ["typing_sound_preview.cc"],
+    tags = MOZC_TAGS.WIN_ONLY,
+    target_compatible_with = ["@platforms//os:windows"],
+    visibility = ["//gui/config_dialog:__pkg__"],
+    deps = [
+        ":player",
+        ":snapshot",
+        ":store",
+        "//bazel/win32:user32",
+        "//typing_sound:core",
+    ],
+)

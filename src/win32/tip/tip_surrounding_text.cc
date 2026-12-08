@@ -94,6 +94,8 @@ class SurroudingTextUpdater final : public TipComImplements<ITfEditSession> {
       std::vector<InputScope> input_scopes;
       if (SUCCEEDED(TipRangeUtil::GetInputScopes(
               selected_range.get(), edit_cookie, &input_scopes))) {
+        result_.typing_sound_scope_allowed =
+            TipSurroundingTextUtil::AllowsTypingSound(input_scopes);
         result_.is_private_input_scope =
             TipSurroundingTextUtil::ContainsPrivateInputScope(input_scopes);
 
@@ -486,6 +488,20 @@ bool TipSurroundingTextUtil::ShouldMoveAnchorForReconversion(
   }
   return info.has_selected_text && !info.selected_text.empty() &&
          !ContainsEmbeddedObject(info.selected_text);
+}
+
+bool TipSurroundingTextUtil::AllowsTypingSound(
+    const std::vector<InputScope>& input_scopes) {
+  if (input_scopes.empty()) return false;
+  for (const InputScope scope : input_scopes) {
+    if (scope < IS_DEFAULT || scope > IS_CHAT_WITHOUT_EMOJI ||
+        scope == IS_PASSWORD || scope == IS_PRIVATE ||
+        scope == IS_NUMERIC_PASSWORD || scope == IS_NUMERIC_PIN ||
+        scope == IS_ALPHANUMERIC_PIN || scope == IS_ALPHANUMERIC_PIN_SET) {
+      return false;
+    }
+  }
+  return true;
 }
 
 bool TipSurroundingTextUtil::ContainsPasswordInputScope(

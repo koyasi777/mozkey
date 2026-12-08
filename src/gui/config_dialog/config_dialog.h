@@ -38,6 +38,7 @@
 
 class QCheckBox;
 class QLabel;
+#include <functional>
 #include <map>
 #include <memory>
 #include <optional>
@@ -123,6 +124,12 @@ class ConfigDialog : public QDialog, private Ui::ConfigDialog {
   void RecordCurrentStateAsApplied();
   bool IsModified() const;
 
+#if defined(_WIN32) || defined(__APPLE__)
+  std::function<void()> typing_sound_reset_;
+  std::function<bool()> typing_sound_modified_;
+  std::function<bool()> typing_sound_apply_;
+  std::function<void()> typing_sound_discard_;
+#endif  // _WIN32 || __APPLE__
   QWidget* conversion_status_preview_ = nullptr;
   // The settings-only controls are added to the existing Dictionary tab.
   QCheckBox* external_dictionary_enabled_ = nullptr;

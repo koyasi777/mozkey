@@ -45,6 +45,7 @@
 #include "ipc/named_event.h"
 #include "protocol/commands.pb.h"
 #include "session/session_handler.h"
+#include "typing_sound/typing_sound_request.h"
 
 #if defined(__APPLE__) && TARGET_OS_OSX
 #include <libproc.h>
@@ -84,6 +85,11 @@ SessionServer::SessionServer()
           std::make_unique<SessionHandler>(EngineFactory::Create().value())) {
   // start session watch dog timer
   session_handler_->StartWatchDog();
+
+#ifdef _WIN32
+  // Optional feedback: failure must not prevent conversion or IPC startup.
+  if (Connected()) typing_sound_worker_.Start();
+#endif  // _WIN32
 
   // Send a notification event to the UI.
   NamedEventNotifier notifier(kEventName);
@@ -144,6 +150,14 @@ bool SessionServer::Process(absl::string_view request, std::string* response) {
     response->clear();
     return true;
   }
+
+  // Strip the one-shot marker before conversion or logging. Only a boolean
+  // reaches the worker; the key path never reads settings or calls XAudio2.
+  [[maybe_unused]] const bool typing_sound_requested =
+      typing_sound::TakeRequest(*command.mutable_input());
+#ifdef _WIN32
+  if (typing_sound_requested) typing_sound_worker_.TryPlay();
+#endif  // _WIN32
 
 #if defined(__APPLE__) && TARGET_OS_OSX
   const bool available = dictionary_cost_service_.RunOrdinary(

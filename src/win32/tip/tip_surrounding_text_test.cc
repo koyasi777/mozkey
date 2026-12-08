@@ -110,6 +110,19 @@ TEST(TipSurroundingTextUtilTest, ShouldMoveAnchorForReconversion) {
       true, true, info));
 }
 
+TEST(TipSurroundingTextUtilTest, AllowsTypingSoundRequiresKnownSafeScope) {
+  EXPECT_FALSE(TipSurroundingTextInfo{}.typing_sound_scope_allowed);
+  EXPECT_FALSE(TipSurroundingTextUtil::AllowsTypingSound({}));
+  EXPECT_TRUE(TipSurroundingTextUtil::AllowsTypingSound({IS_DEFAULT}));
+  EXPECT_TRUE(TipSurroundingTextUtil::AllowsTypingSound({IS_HIRAGANA, IS_TEXT}));
+  for (const auto scope : {IS_PASSWORD, IS_PRIVATE, IS_NUMERIC_PASSWORD,
+                           IS_NUMERIC_PIN, IS_ALPHANUMERIC_PIN,
+                           IS_ALPHANUMERIC_PIN_SET, IS_PHRASELIST}) {
+    EXPECT_FALSE(TipSurroundingTextUtil::AllowsTypingSound({scope}));
+    EXPECT_FALSE(TipSurroundingTextUtil::AllowsTypingSound({IS_DEFAULT, scope}));
+  }
+}
+
 TEST(TipSurroundingTextUtilTest, ContainsPasswordInputScope) {
   EXPECT_FALSE(TipSurroundingTextUtil::ContainsPasswordInputScope({}));
   EXPECT_FALSE(TipSurroundingTextUtil::ContainsPasswordInputScope(
