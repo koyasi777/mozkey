@@ -210,6 +210,9 @@ mozc_cc_library(
         "zenz_named_pipe_client.h",
         "zenz_unix_socket_client.h",
     ],
+    linkopts = mozc_select(
+        macos = ["-lbsm"],
+    ),
     visibility = [
         "//evaluation/candidates_diff_checker:__pkg__",
     ],
@@ -706,6 +709,7 @@ mozc_cc_library(
         "//ipc",
         "//ipc:named_event",
         "//protocol:commands_cc_proto",
+        "//typing_sound:request",
         "@com_google_absl//absl/log",
         "@com_google_absl//absl/strings",
         "@com_google_absl//absl/time",
@@ -716,6 +720,7 @@ mozc_cc_library(
             "//base:system_util",
             "//ipc:macos_dictionary_cost_socket",
         ],
+        windows = ["//win32/typing_sound:worker"],
     ),
 )
 

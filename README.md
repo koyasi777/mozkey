@@ -40,6 +40,7 @@ upstream Mozc との追従性および既存インストールとの互換性を
 - **縦書きに対応した入力 UI（Windows / macOS）：** 候補・サジェスト・用例・ルビを縦書きに合わせて配置し、対応するキー設定では候補や文節の移動方向も調整します。
 - **変換状態インジケータ（Windows / macOS）：** 未確定文字の近くで「入力中・Mozc・Zenz処理中・Zenz適用済み」を表示し、配色・形状・位置を調整できます。
 - **幅広い外観カスタマイズ：** 候補・サジェスト・ルビの配色（ライト／ダーク／自動／カスタム）、サイズ、角丸、透明度、影を個別に設定。Windows ではフォント・文字の太さ・未確定文字の色や下線、IME インジケータも調整できます。
+- **カスタマイズできる打鍵音（Windows / macOS）：** IME ON 時の入力に、30 種類の標準音源と最大 8 種類のユーザー音源を利用できます。プリセットの試聴、音量調整、ON / OFF に対応します。
 - **英字表記辞書（IME 切り替え不要）：** 日本語入力（ひらがなモード）のまま、`GitHub` や `ChatGPT` などの英字表記を入力・選択できます。別の IME や半角英数モードへの手動切り替えは不要です。登録語ごとに「自動英字化」と「候補のみ」を選べ、推奨語彙の管理や TSV / JSON の入出力にも対応します。
 - **外部辞書（TSV ファイルの動的読み込み）：** 商品マスターや連絡先、製品型番、定型文などを外部の TSV ファイルから変換候補として利用できます。ファイルの更新を自動で反映するため、辞書を登録し直す必要はありません。複数の辞書を名前付きで管理でき、ファイルごとに完全一致または完全一致＋前方一致を選択できます。Git や業務システム、自作スクリプトによる TSV の管理・生成とも連携でき、為替・天気・ニュースなどの動的な情報も外部プログラム経由で候補にできます。[外部辞書の使い方](#外部辞書tsv-ファイルの動的読み込み)を参照してください。
 - **柔軟なローマ字入力とキー設定：** プリセットの保存・管理、ローマ字テーブルの検索・編集、曖昧な規則の途中表示、句読点・記号の単打確定、複数コマンドや待機ステップを組み合わせたキー割り当てに対応します。
@@ -126,6 +127,7 @@ Windows の `universal` MSI は、製品全体が x64 / ARM64 の両方でネイ
 ---------------------------
 
 - Windows / macOS の通常変換候補を右クリックして「先頭に固定」または「固定を解除」。固定した候補を即座に第1候補へ移動し、「固」マークを表示。読みごとの固定内容をローカルに保存し、再起動後も維持
+- Windows / macOS 版に打鍵音を追加。IME ON 時のみ再生し、30 種類の標準音源、最大 8 種類のユーザー音源、音量調整、ホバー試聴に対応。設定変更は「適用」または「OK」で反映
 - 曖昧なローマ字規則でも途中表示できるオプションを追加
 - ローマ字テーブル編集画面に、そのオプション用のチェックボックス UI を追加
 - カスタムローマ字テーブルの 1 規則あたりの出力を UTF-8 で 1024 bytes 未満まで扱えるように拡張。入力・次入力の上限は従来どおり 300 bytes 未満
@@ -1150,6 +1152,19 @@ Windows 版の IME 切り替えインジケータは、設定画面から「シ�
 
 入力位置がモニターの作業領域端付近にある場合は、インジケータが画面外にはみ出さないよう表示位置を自動調整します。外観設定の「リセット」はテーマとカスタム値を既定値へ戻しますが、インジケータの表示 ON/OFF 設定は変更しません。
 
+### 打鍵音（Windows / macOS）
+
+設定画面の「打鍵音（IME ON時のみ）」から、キー入力に合わせて再生する音を設定できます。メカニカルキーボード風の音など、30 種類の標準プリセットに加え、最大 8 種類のユーザー音源を登録できます。
+
+- 「打鍵音を有効にする」で ON / OFF を切り替えます。未設定の初期値は ON、プリセットは `Silent`（控えめな打鍵音）、音量は 25% です。`Silent` は無音ではありません。無音にするには OFF または音量 0% を選択してください。
+- プリセットの一覧で項目にマウスを合わせるか、「試聴」を押すと、編集中の設定で音を確認できます。
+- 音源は「音源を登録…」から追加し、「登録を削除」で削除できます。対応形式は非圧縮 16-bit PCM WAV、モノラル / ステレオ、44.1 / 48 kHz、5～250 ms、最大 128 KiB です。
+- プリセット、音量（0～100%）、有効 / 無効、音源の登録・削除は「適用」または「OK」で保存・反映されます。「キャンセル」は未適用の変更を破棄します。
+
+打鍵音は IME ON 時の対象となるキー入力でのみ再生され、IME OFF の直接入力や他の IME の使用中は再生されません。Windows では TSF の入力スコープ、macOS では Secure Event Input などの OS の情報に基づき、機密入力時の再生を抑制します。アプリケーションが適切な情報を提供しない場合など、すべての機密入力を識別できるわけではありません。Windows では入力スコープが取得できない入力欄などでも再生されない場合があります。
+
+音源処理と再生は入力処理から分離し、Windows では XAudio2、macOS では AVFoundation を利用します。グローバルキーボードフックや追加の常駐プロセスは使用しません。打鍵音は Windows x64 と Apple Silicon Mac で実機確認済みです。Windows ARM64、Intel Mac での実機検証は未実施で、Linux 版の打鍵音は未対応です。
+
 ### Windows TSF プライベート入力（`IS_PRIVATE`）
 
 Windows 版では、TSF input scope に `IS_PRIVATE` が含まれる入力を、Mozkey のシークレットモードとは別の private-input 状態として扱います。Chrome Incognito、Edge InPrivate、Firefox Private Browser など、この scope を通知する環境では、既存の Mozc 学習履歴や Zenz feedback を候補生成・ranking に利用でき、Zenz のローカル推論も継続しますが、その private input を起点とする新しい永続学習は保存しません。
@@ -1288,6 +1303,7 @@ Mozkey is not an official Google Japanese Input or google/mozc distribution.
 - **Vertical-writing UI on Windows and macOS:** Candidate, suggestion, infolist, and ruby layouts adapt to vertical text; supported keymaps can follow the visual navigation direction.
 - **Conversion-status indicator (Windows / macOS):** Displays Reading, Mozc, Zenz processing, or Zenz applied near the composition, with adjustable position, shape, and colors. The new macOS indicator has not yet been verified on native macOS hardware.
 - **Extensive appearance customization:** Configure colors (light/dark/system/custom), dimensions, rounded corners, opacity, and shadows per window. Windows additionally supports font/weight, preedit colors and underlines, and IME-indicator styling.
+- **Customizable typing sound (Windows / macOS):** Choose from 30 built-in sounds and up to 8 custom sounds for supported keystrokes while the IME is on, with sound previews, volume control, and an on/off setting.
 - **English spelling dictionary (no manual IME switching):** Enter or select spellings such as `GitHub` and `ChatGPT` while remaining in Japanese hiragana input, without manually switching to another IME or alphanumeric input mode. Registered rules either present the preferred ASCII spelling automatically or offer it only as a selectable candidate. Manage built-in presets and custom TSV/JSON rules.
 - **External dictionaries (automatic TSV reload):** Use product catalogs, contacts, product codes, and reusable text from external TSV files as conversion candidates. Changes are reflected automatically without re-importing the dictionary. Manage multiple named dictionaries, each with exact matching or exact plus prefix matching. Use TSV files maintained through Git, business systems, or custom scripts, including frequently updated information such as exchange rates, weather, and news. See [External dictionaries](#external-dictionaries-automatic-tsv-reload).
 - **Customizable romaji and shortcuts:** Save and manage romaji presets, search and edit romaji-table rules, display intermediate output for ambiguous rules, commit punctuation and symbols with a single key, and assign ordered key commands with delays.
@@ -1468,6 +1484,7 @@ Main features added in this fork
 --------------------------------
 
 - Adds candidate pinning on Windows / macOS: right-click an ordinary conversion candidate to pin or unpin it, promote it immediately to the first position, show a `固` marker, and persist the preference per reading across restarts
+- Adds typing sounds on Windows / macOS for supported keystrokes while the IME is on, with 30 built-in presets, up to 8 custom sounds, volume control, and hover previews; settings take effect on Apply or OK
 - Adds an option to display ambiguous romaji rules before the input is fully disambiguated
 - Adds a checkbox UI for that option to the romaji table editor
 - Allows a custom romaji-table rule to produce output shorter than 1024 UTF-8 bytes while keeping the existing input and pending limits below 300 bytes
@@ -2821,6 +2838,19 @@ When the input position is near an edge of the monitor work area, the indicator
 is automatically repositioned to stay on-screen. Reset restores the indicator
 theme and custom appearance values to their defaults without changing whether
 the indicator itself is enabled.
+
+### Typing sound (Windows / macOS)
+
+Use the **Typing sound (IME on only)** section of the config dialog to configure audio feedback for supported keystrokes. Choose from 30 built-in presets, including mechanical-keyboard-style sounds, or import up to 8 custom sounds.
+
+- Use **Enable typing sound** to turn playback on or off. When no preference has been saved, typing sound defaults to on, the `Silent` preset (a quiet but audible sound), and 25% volume. Disable typing sound or set the volume to 0% for silence.
+- Hover over a preset in the list or select **Preview** to hear the sound using the settings currently being edited.
+- Use **Import sound…** and **Remove sound** to manage custom sounds. Supported files are uncompressed 16-bit PCM WAV, mono/stereo, 44.1/48 kHz, 5–250 ms, up to 128 KiB.
+- Preset, volume (0–100%), enable/disable, and custom sound changes are saved and applied only when **Apply** or **OK** is selected. **Cancel** discards unapplied changes.
+
+Typing sound plays only for supported keystrokes while the IME is on; it does not play during direct input with the IME off or while another IME is selected. Playback is suppressed for sensitive input based on OS signals, including TSF input scopes on Windows and Secure Event Input on macOS. These signals cannot identify every sensitive input field. On Windows, playback may also be suppressed in fields whose input scope cannot be determined.
+
+Sound processing and playback are separated from input processing, using XAudio2 on Windows and AVFoundation on macOS. No global keyboard hook or additional resident process is used. Runtime behavior has been verified on Windows x64 and Apple Silicon Macs. Windows ARM64 and Intel Mac runtime validation has not been performed; typing sound is not implemented on Linux.
 
 ### Windows TSF private input (`IS_PRIVATE`)
 

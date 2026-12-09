@@ -16,6 +16,7 @@
 #include <thread>
 
 #include "absl/log/log.h"
+#include "absl/time/time.h"
 #include "base/file_util.h"
 #include "base/process.h"
 #include "base/system_util.h"
@@ -69,6 +70,15 @@ namespace {
 constexpr char kZenzRuntimeDirectory[] = "ZenzRuntime";
 constexpr char kZenzScorerExecutable[] = "mozc_zenz_scorer";
 constexpr auto kScorerLaunchThrottle = std::chrono::seconds(2);
+constexpr absl::Duration kScorerStartupTimeout = absl::Milliseconds(1500);
+
+std::string GetMacZenzScorerPath() {
+  return FileUtil::JoinPath({
+      SystemUtil::GetServerDirectory(),
+      kZenzRuntimeDirectory,
+      kZenzScorerExecutable,
+  });
+}
 
 bool LaunchMacZenzScorer() {
   // MozcConverter is normally a singleton, but several Zenz worker requests
@@ -84,11 +94,7 @@ bool LaunchMacZenzScorer() {
     return true;
   }
 
-  const std::string scorer_path = FileUtil::JoinPath({
-      SystemUtil::GetServerDirectory(),
-      kZenzRuntimeDirectory,
-      kZenzScorerExecutable,
-  });
+  const std::string scorer_path = GetMacZenzScorerPath();
 
   size_t pid = 0;
   // The converter may concurrently create IPC descriptors and set CLOEXEC
@@ -153,7 +159,8 @@ std::unique_ptr<ZenzClient> CreateLinuxZenzClientForTest(
 std::unique_ptr<ZenzClient> CreateZenzClient() {
 #if defined(__APPLE__) && TARGET_OS_OSX
   return std::make_unique<ZenzUnixSocketClient>(
-      ::mozc::zenz::GetZenzUnixSocketPath(), &LaunchMacZenzScorer);
+      ::mozc::zenz::GetZenzUnixSocketPath(), &LaunchMacZenzScorer,
+      kScorerStartupTimeout, GetMacZenzScorerPath());
 #elif defined(__linux__) && !defined(__ANDROID__)
   const std::string socket_path = ::mozc::zenz::GetZenzUnixSocketPath();
   if (socket_path.empty()) {

@@ -8,6 +8,12 @@
 #include <unistd.h>
 #endif  // __linux__
 
+#if defined(__APPLE__)
+#include <climits>
+#include <cstdlib>
+#include <unistd.h>
+#endif  // __APPLE__
+
 #include "testing/gunit.h"
 
 namespace mozc {
@@ -90,6 +96,12 @@ TEST(ZenzUnixSocketPathTest, ReturnsPlatformEndpoint) {
   EXPECT_FALSE(socket_path.empty());
 #if defined(__linux__)
   EXPECT_EQ(directory, root.path() + "/mozkey-zenz");
+#elif defined(__APPLE__)
+  char raw[PATH_MAX] = {};
+  ASSERT_GT(::confstr(_CS_DARWIN_USER_TEMP_DIR, raw, sizeof(raw)), 0);
+  char canonical[PATH_MAX] = {};
+  ASSERT_NE(::realpath(raw, canonical), nullptr);
+  EXPECT_EQ(directory, std::string(canonical) + "/mozkey-zenz");
 #else
   EXPECT_EQ(directory.find("/tmp/mozc_zenz_"), 0);
 #endif

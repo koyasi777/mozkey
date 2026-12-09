@@ -60,6 +60,7 @@
 #include "protocol/dictionary_cost_limits.h"
 #include "protocol/config.pb.h"
 #include "session/key_info_util.h"
+#include "typing_sound/typing_sound_request.h"
 
 #ifdef _WIN32
 #include <windows.h>
@@ -267,6 +268,7 @@ void Client::PlaybackHistory() {
   MOZC_VLOG(1) << "Playback history: size=" << history_inputs_.size();
   for (size_t i = 0; i < history_inputs_.size(); ++i) {
     history_inputs_[i].set_id(id_);
+    typing_sound::ClearRequest(history_inputs_[i]);
     if (!Call(history_inputs_[i], &output)) {
       LOG(ERROR) << "playback history failed: " << history_inputs_[i];
       break;
@@ -394,7 +396,14 @@ bool Client::EnsureCallCommand(commands::Input *input,
   InitInput(input);
   output->set_id(0);
 
-  if (!CallAndCheckVersion(*input, output)) {  // server is not running
+  // An audio request belongs only to the first real SEND_KEY attempt. Clear
+  // before retries, history playback, history storage, or query-of-death dumps.
+  if (input->type() != commands::Input::SEND_KEY) {
+    typing_sound::ClearRequest(*input);
+  }
+  const bool call_succeeded = CallAndCheckVersion(*input, output);
+  typing_sound::ClearRequest(*input);
+  if (!call_succeeded) {  // server is not running
     LOG(ERROR) << "Call command failed";
   } else if (output->id() != input->id()) {  // invalid ID
     LOG(ERROR) << "Session id is void. re-issue session id";

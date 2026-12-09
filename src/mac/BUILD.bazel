@@ -187,6 +187,21 @@ mozc_cc_test(
 )
 
 mozc_objc_library(
+    name = "typing_sound",
+    srcs = ["typing_sound.mm"],
+    hdrs = ["typing_sound.h"],
+    sdk_frameworks = [
+        "AVFoundation",
+        "Carbon",
+        "Foundation",
+    ],
+    visibility = ["//gui/config_dialog:__pkg__"],
+    deps = [
+        "//typing_sound:core",
+    ],
+)
+
+mozc_objc_library(
     name = "mozc_imk_input_controller",
     srcs = ["mozc_imk_input_controller.mm"],
     hdrs = ["mozc_imk_input_controller.h"],
@@ -204,6 +219,7 @@ mozc_objc_library(
         ":common",
         ":keycode_map",
         ":renderer_receiver",
+        ":typing_sound",
         ":zenz_context_acquisition",
         "//base:const",
         "//base:process",

@@ -39,6 +39,10 @@
 #include "ipc/ipc.h"
 #include "session/session_handler.h"
 
+#ifdef _WIN32
+#include "win32/typing_sound/typing_sound_worker.h"
+#endif  // _WIN32
+
 #ifdef __APPLE__
 #include <TargetConditionals.h>
 #if TARGET_OS_OSX
@@ -75,6 +79,9 @@ class SessionServer : public IPCServer {
 
  private:
   std::unique_ptr<SessionHandler> session_handler_;
+#ifdef _WIN32
+  win32::typing_sound::Worker typing_sound_worker_;
+#endif  // _WIN32
 #if defined(__APPLE__) && TARGET_OS_OSX
   // Destroy (join) the auxiliary worker before destroying session_handler_.
   MacDictionaryCostService dictionary_cost_service_;

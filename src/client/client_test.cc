@@ -362,6 +362,35 @@ TEST_F(ClientTest, SendKeyWithContext) {
   EXPECT_TRUE(input.context().vertical_writing());
 }
 
+TEST_F(ClientTest, TypingSoundRequestOnlyOnRealSendKey) {
+  ASSERT_TRUE(SetupConnection(123));
+  commands::KeyEvent key;
+  key.set_key_code('a');
+  commands::Context context;
+  context.set_request_typing_sound(true);
+  context.set_preceding_text(kPrecedingText);
+  commands::Output mock_output;
+  mock_output.set_id(123);
+  mock_output.set_consumed(true);
+  SetMockOutput(mock_output);
+  commands::Output output;
+  ASSERT_TRUE(client_->SendKeyWithContext(key, context, &output));
+  commands::Input input;
+  GetGeneratedInput(&input);
+  EXPECT_TRUE(input.context().request_typing_sound());
+  EXPECT_EQ(input.context().preceding_text(), kPrecedingText);
+  std::vector<commands::Input> history;
+  ClientTestPeer(*client_).GetHistoryInputs(&history);
+  ASSERT_FALSE(history.empty());
+  for (const auto& saved : history) {
+    EXPECT_FALSE(saved.context().has_request_typing_sound());
+  }
+  ASSERT_TRUE(client_->TestSendKeyWithContext(key, context, &output));
+  GetGeneratedInput(&input);
+  EXPECT_FALSE(input.context().has_request_typing_sound());
+  EXPECT_EQ(input.context().preceding_text(), kPrecedingText);
+}
+
 TEST_F(ClientTest, TestSendKey) {
   const int mock_id = 512;
   EXPECT_TRUE(SetupConnection(mock_id));
@@ -1332,6 +1361,33 @@ TEST_F(SessionPlaybackTest, PushAndResetHistoryWithDirectTest) {
   // history is reset, and initializer should not be added.
   client_peer().GetHistoryInputs(&history);
   EXPECT_EQ(history.size(), 0);
+}
+
+TEST_F(SessionPlaybackTest, TypingSoundRequestNotRetriedOrReplayed) {
+  ASSERT_TRUE(SetupConnection(123));
+  commands::KeyEvent key;
+  key.set_key_code('a');
+  commands::Context context;
+  context.set_request_typing_sound(true);
+  commands::Output mock_output;
+  mock_output.set_id(123);
+  mock_output.set_consumed(true);
+  SetMockOutput(mock_output);
+  commands::Output output;
+  ASSERT_TRUE(client_->SendKeyWithContext(key, context, &output));
+  mock_output.set_id(456);  // The existing invalid-session retry path.
+  SetMockOutput(mock_output);
+  ASSERT_TRUE(client_->SendKeyWithContext(key, context, &output));
+  commands::Input last;
+  ASSERT_TRUE(last.ParseFromString(ipc_client_factory_->GetGeneratedRequest()));
+  EXPECT_EQ(last.type(), commands::Input::SEND_KEY);
+  EXPECT_FALSE(last.context().has_request_typing_sound());
+  std::vector<commands::Input> history;
+  client_peer().GetHistoryInputs(&history);
+  ASSERT_FALSE(history.empty());
+  for (const auto& saved : history) {
+    EXPECT_FALSE(saved.context().has_request_typing_sound());
+  }
 }
 
 TEST_F(SessionPlaybackTest, PlaybackHistoryTest) {

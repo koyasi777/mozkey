@@ -673,6 +673,19 @@ HRESULT OnKey(TipTextService* text_service, ITfContext* context,
         text_service, context, has_generic_info ? &generic_info : nullptr,
         zenz_context_request, &mozc_context);
 
+    // Mark only real TSF key-down events with positive scope evidence. Reuse
+    // the existing edit session; do not acquire text or perform another IPC.
+    // The converted KeyEvent is filtered again at the server boundary.
+    if (open && is_key_down && has_generic_info &&
+        generic_info.typing_sound_scope_allowed &&
+        !generic_info.used_legacy_imm32_fallback &&
+        !keyboard_status.IsPressed(VK_CONTROL) &&
+        !keyboard_status.IsPressed(VK_MENU) &&
+        !keyboard_status.IsPressed(VK_LWIN) &&
+        !keyboard_status.IsPressed(VK_RWIN)) {
+      mozc_context.set_request_typing_sound(true);
+    }
+
     InputState next_state;
     const KeyEventHandlerResult result = KeyEventHandler::ImeToAsciiEx(
         vk, key_info.GetScanCodeForMapVirtualKey(), is_key_down, keyboard_status,
