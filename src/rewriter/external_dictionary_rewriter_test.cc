@@ -2,11 +2,14 @@
 #include "rewriter/external_dictionary_rewriter.h"
 
 #include <chrono>
+#include <cstddef>
 #include <memory>
 #include <string>
 
 #include "base/file_util.h"
 #include "base/file/temp_dir.h"
+#include "composer/composer.h"
+#include "composer/table.h"
 #include "converter/attribute.h"
 #include "converter/candidate.h"
 #include "converter/segments.h"
@@ -54,6 +57,21 @@ class ExternalDictionaryRewriterTest : public ::testing::Test {
         .Build();
   }
 
+  composer::Composer RomanComposer(const std::string& input) {
+    auto table = std::make_shared<composer::Table>();
+    commands::Request request;
+    config::Config config;
+    config.set_preedit_method(config::Config::ROMAN);
+    table->InitializeWithRequestAndConfig(request, config);
+    composer::Composer composer(table, request, config);
+    for (unsigned char c : input) {
+      commands::KeyEvent key;
+      key.set_key_code(c);
+      composer.InsertCharacterKeyEvent(key);
+    }
+    return composer;
+  }
+
   TempDirectory dir_ = testing::MakeTempDirectoryOrDie();
   std::shared_ptr<dictionary::ExternalDictionaryManager> manager_;
   ExternalDictionaryRewriter rewriter_;
@@ -77,6 +95,126 @@ TEST_F(ExternalDictionaryRewriterTest, ExactMatchPreservesNativeTop) {
               converter::Attribute::NO_VARIANTS_EXPANSION);
   EXPECT_TRUE(segment.candidate(1).ranking_constraints &
               converter::RankingConstraint::NO_TOP);
+}
+
+TEST_F(ExternalDictionaryRewriterTest, RawRomanAndReadingExactThenPrefix) {
+  const auto composer = RomanComposer("abc");
+  ASSERT_EQ(composer.GetRawString(), "abc");
+  const std::string reading = composer.GetQueryForConversion();
+  ASSERT_EQ(reading, "あbc");
+  Load(reading + "\tReadingExact\n" + reading + "\tShared\n" +
+           "abc\tRawExact\nabc\tShared\n" + reading +
+           "x\tReadingPrefix\nabcx\tRawPrefix\nabcx\tReadingExact\n",
+       true);
+  const auto request = ConversionRequestBuilder()
+                           .SetComposer(composer)
+                           .SetRequestType(ConversionRequest::CONVERSION)
+                           .Build();
+  Segments segments = OneSegment(reading, "Native");
+  ASSERT_TRUE(rewriter_.Rewrite(request, &segments));
+  const auto& segment = segments.conversion_segment(0);
+  ASSERT_EQ(segment.candidates_size(), 6u);
+  EXPECT_EQ(segment.candidate(0).value, "Native");
+  EXPECT_EQ(segment.candidate(1).value, "ReadingExact");
+  EXPECT_EQ(segment.candidate(2).value, "Shared");
+  EXPECT_EQ(segment.candidate(3).value, "RawExact");
+  EXPECT_EQ(segment.candidate(4).value, "ReadingPrefix");
+  EXPECT_EQ(segment.candidate(5).value, "RawPrefix");
+  for (size_t i = 1; i < segment.candidates_size(); ++i) {
+    EXPECT_EQ(segment.candidate(i).key, reading);
+    EXPECT_EQ(segment.candidate(i).content_key, reading);
+    EXPECT_TRUE(segment.candidate(i).attributes & converter::Attribute::NO_LEARNING);
+    EXPECT_TRUE(segment.candidate(i).ranking_constraints &
+                converter::RankingConstraint::NO_TOP);
+  }
+}
+
+TEST_F(ExternalDictionaryRewriterTest, RawRomanConsumesNativeSegments) {
+  const auto composer = RomanComposer("abc");
+  ASSERT_EQ(composer.GetQueryForConversion(), "あbc");
+  Load("abc\tRawExact\nabcx\tNotEnabledPrefix\n");
+  const auto request = ConversionRequestBuilder()
+                           .SetComposer(composer)
+                           .SetRequestType(ConversionRequest::CONVERSION)
+                           .Build();
+  Segments segments = OneSegment("あ", "亜");
+  auto* tail = segments.push_back_segment();
+  tail->set_key("bc");
+  auto* native = tail->add_candidate();
+  native->key = "bc";
+  native->value = "bc";
+  ASSERT_TRUE(rewriter_.Rewrite(request, &segments));
+  ASSERT_EQ(segments.conversion_segments_size(), 2u);
+  EXPECT_FALSE(segments.resized());
+  ASSERT_EQ(segments.conversion_segment(0).candidates_size(), 2u);
+  const auto& candidate = segments.conversion_segment(0).candidate(1);
+  EXPECT_EQ(candidate.value, "RawExact");
+  EXPECT_EQ(candidate.key, "あbc");
+  EXPECT_EQ(candidate.content_key, "あbc");
+  EXPECT_EQ(candidate.effective_converted_segment_count(), 2u);
+}
+
+TEST_F(ExternalDictionaryRewriterTest, RawRomanRequiresMatchingComposer) {
+  const auto composer = RomanComposer("abc");
+  Load("abc\tRawExact\n");
+  const auto request = ConversionRequestBuilder()
+                           .SetComposer(composer)
+                           .SetRequestType(ConversionRequest::CONVERSION)
+                           .SetKey("別")
+                           .Build();
+  Segments segments = OneSegment("別", "別");
+  EXPECT_FALSE(rewriter_.Rewrite(request, &segments));
+  EXPECT_EQ(segments.conversion_segment(0).candidates_size(), 1u);
+}
+
+TEST_F(ExternalDictionaryRewriterTest, RawRomanRejectsReconversionSource) {
+  auto composer = RomanComposer("abc");
+  composer.set_source_text("元の文字列");
+  const std::string reading = composer.GetQueryForConversion();
+  Load("abc\tRawExact\n");
+  const auto request = ConversionRequestBuilder()
+                           .SetComposer(composer)
+                           .SetRequestType(ConversionRequest::CONVERSION)
+                           .Build();
+  Segments segments = OneSegment(reading, "Native");
+  EXPECT_FALSE(rewriter_.Rewrite(request, &segments));
+  EXPECT_EQ(segments.conversion_segment(0).candidates_size(), 1u);
+}
+
+TEST_F(ExternalDictionaryRewriterTest, RawRomanRejectsPrivateConversion) {
+  const auto composer = RomanComposer("abc");
+  const std::string reading = composer.GetQueryForConversion();
+  Load("abc\tRawExact\nabcx\tRawPrefix\n", true);
+  commands::Context context;
+  context.set_is_private_input(true);
+  const auto request = ConversionRequestBuilder()
+                           .SetComposer(composer)
+                           .SetContext(context)
+                           .SetRequestType(ConversionRequest::CONVERSION)
+                           .Build();
+  Segments segments = OneSegment(reading, "Native");
+  EXPECT_FALSE(rewriter_.Rewrite(request, &segments));
+  EXPECT_EQ(segments.conversion_segment(0).candidates_size(), 1u);
+}
+
+TEST_F(ExternalDictionaryRewriterTest, RawRomanSharesExactCandidateLimit) {
+  const auto composer = RomanComposer("abc");
+  const std::string reading = composer.GetQueryForConversion();
+  std::string tsv;
+  for (int i = 0; i < 63; ++i) {
+    tsv += reading + "\tR" + std::to_string(i) + "\n";
+  }
+  tsv += "abc\tA\nabc\tB\n";
+  Load(tsv);
+  const auto request = ConversionRequestBuilder()
+                           .SetComposer(composer)
+                           .SetRequestType(ConversionRequest::CONVERSION)
+                           .Build();
+  Segments segments = OneSegment(reading, "Native");
+  ASSERT_TRUE(rewriter_.Rewrite(request, &segments));
+  const auto& segment = segments.conversion_segment(0);
+  ASSERT_EQ(segment.candidates_size(), 65u);
+  EXPECT_EQ(segment.candidate(64).value, "A");
 }
 
 TEST_F(ExternalDictionaryRewriterTest, RequiresExactFullKey) {

@@ -41,10 +41,12 @@ class ExternalDictionaryManager final {
     // sources are indexed; values are not copied into a second dictionary.
     std::vector<PrefixEntry> prefix_entries;
 
-    // Strict prefix only, at least three Unicode code points. Excludes values
-    // already available by exact match. Bounded to ten unique results and
-    // 256 inspected value references per query.
-    std::vector<std::string> LookupPrefix(absl::string_view key) const;
+    // Strict prefix only, at least three Unicode code points per key.
+    // Primary key first, then an optional distinct secondary key. Excludes
+    // exact matches of either key. Both keys share the ten-result and
+    // 256-inspected-value-reference limits.
+    std::vector<std::string> LookupPrefix(
+        absl::string_view key, absl::string_view secondary_key = {}) const;
   };
 
   enum class State { kDisabled, kLoading, kReady, kError };

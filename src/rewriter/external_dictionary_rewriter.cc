@@ -1,6 +1,7 @@
 // Copyright 2026 Mozkey contributors.
 #include "rewriter/external_dictionary_rewriter.h"
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
@@ -57,9 +58,34 @@ bool ExternalDictionaryRewriter::Rewrite(
 
   Segment* segment = segments->mutable_conversion_segment(0);
   const auto snapshot = manager_->GetSnapshot();
+  if (snapshot->entries.empty()) return false;
+
+  // Raw Roman input is an additional lookup key, never a segment key.
+  // Only use it when the composer still describes this entire conversion.
+  // In particular, do not borrow raw input for a partial or reverse conversion.
+  std::string raw_key;
+  const auto& composer = request.composer();
+  if (request.options().input_mode ==
+          ConversionRequest::Options::InputMode::ROMAN &&
+      composer.source_text().empty() &&
+      composer.GetHandwritingCompositions().empty()) {
+    raw_key = composer.GetRawString();
+    if (raw_key.empty() || raw_key == full_key || raw_key.size() > 256 ||
+        !std::all_of(raw_key.begin(), raw_key.end(), [](unsigned char c) {
+          return c >= 0x20 && c <= 0x7e;
+        }) ||
+        composer.GetQueryForConversion() != full_key) {
+      raw_key.clear();
+    }
+  }
   const auto found = snapshot->entries.find(full_key);
-  const auto prefix_values = snapshot->LookupPrefix(full_key);
-  if (found == snapshot->entries.end() && prefix_values.empty()) return false;
+  const auto raw_found = raw_key.empty() ? snapshot->entries.end()
+                                        : snapshot->entries.find(raw_key);
+  const auto prefix_values = snapshot->LookupPrefix(full_key, raw_key);
+  if (found == snapshot->entries.end() && raw_found == snapshot->entries.end() &&
+      prefix_values.empty()) {
+    return false;
+  }
 
   // Preserve Phase 1 placement for exact matches. Prefix matches follow exact
   // matches, never replacing the native top or an existing identical candidate.
@@ -109,9 +135,19 @@ bool ExternalDictionaryRewriter::Rewrite(
     candidate->ranking_constraints |= converter::RankingConstraint::NO_TOP;
     changed = true;
   };
-  if (found != snapshot->entries.end()) {
-    for (const std::string& value : found->second) insert(value, false);
-  }
+  // Keep the existing 64-candidate exact-match ceiling across both keys.
+  // Native-reading exact matches retain priority; raw exact matches precede
+  // all prefix matches. The insertion helper deduplicates candidate surfaces.
+  constexpr size_t kMaxExactCandidates = 64;
+  const auto insert_exact = [&](const auto& matches) {
+    if (matches == snapshot->entries.end()) return;
+    for (const std::string& value : matches->second) {
+      if (insertion_index - 1 == kMaxExactCandidates) return;
+      insert(value, false);
+    }
+  };
+  insert_exact(found);
+  insert_exact(raw_found);
   for (const std::string& value : prefix_values) insert(value, true);
   return changed;
 }

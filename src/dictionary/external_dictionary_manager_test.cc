@@ -353,6 +353,46 @@ TEST_F(ExternalDictionaryManagerTest, PrefixDoesNotExposeExactOnlyPairs) {
   EXPECT_TRUE(manager.GetSnapshot()->LookupPrefix("abc").empty());
 }
 
+TEST_F(ExternalDictionaryManagerTest, DualPrefixSharesLimitsAndExactExclusion) {
+  const std::string path = File("dual.tsv");
+  std::string contents = "abc\tRawExact\nあbc\tReadingExact\n"
+                         "あbc0\tRawExact\nabc0\tReadingExact\n";
+  for (int i = 0; i < 8; ++i) {
+    contents += "あbc" + std::to_string(10 + i) + "\tR" +
+                std::to_string(i) + "\n";
+    contents += "abc" + std::to_string(10 + i) + "\tA" +
+                std::to_string(i) + "\n";
+  }
+  Write(path, contents);
+  ExternalDictionaryManager manager(std::chrono::seconds(3), false);
+  manager.SetSources({{path, true}});
+  ASSERT_TRUE(manager.PollOnceForTesting().ok());
+  const auto snapshot = manager.GetSnapshot();
+  EXPECT_EQ(snapshot->LookupPrefix("あbc", "abc"),
+            (std::vector<std::string>{"R0", "R1", "R2", "R3", "R4",
+                                      "R5", "R6", "R7", "A0", "A1"}));
+  EXPECT_EQ(snapshot->LookupPrefix("abc", "abc"),
+            snapshot->LookupPrefix("abc"));
+}
+
+TEST_F(ExternalDictionaryManagerTest, DualPrefixSharesVisitBudget) {
+  const std::string path = File("dual_budget.tsv");
+  std::string contents;
+  for (int i = 1000; i < 1256; ++i) {
+    contents += "あbc" + std::to_string(i) + "\tSame\n";
+  }
+  contents += "abc0\tBeyondSharedBudget\n";
+  Write(path, contents);
+  ExternalDictionaryManager manager(std::chrono::seconds(3), false);
+  manager.SetSources({{path, true}});
+  ASSERT_TRUE(manager.PollOnceForTesting().ok());
+  const auto snapshot = manager.GetSnapshot();
+  EXPECT_EQ(snapshot->LookupPrefix("あbc", "abc"),
+            std::vector<std::string>{"Same"});
+  EXPECT_EQ(snapshot->LookupPrefix("abc"),
+            std::vector<std::string>{"BeyondSharedBudget"});
+}
+
 TEST_F(ExternalDictionaryManagerTest, PrefixOrderingAndResultLimit) {
   const std::string a = File("many.tsv");
   std::string contents;
