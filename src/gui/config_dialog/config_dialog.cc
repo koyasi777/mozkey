@@ -8222,7 +8222,7 @@ Mozkey の英字表記辞書にインポートできる TSV ファイルを作�
 UTF-8 TSV、先頭行は次の4列を実際のタブで区切ってください。
 input	preferred	mode	enabled
 - input: 小文字 ASCII 英字 a-z、2～64文字。重複禁止。
-- preferred: 空白を含まない印字可能 ASCII、1～128文字。
+- preferred: 印字可能 ASCII、1～128文字。内部の半角スペースは可、前後の空白・タブ・改行は不可。
 - mode: auto または candidate。迷えば candidate。
 - enabled: true または false。
 - 入力と表記は正式な綴りを確認し、捏造しない。
@@ -8231,6 +8231,7 @@ input	preferred	mode	enabled
 例（別々の行です）:
 github	GitHub	auto	true
 ios	iOS	candidate	true
+visualstudio	Visual Studio	candidate	true
 対象分野: 【普段よく使う分野に書き換える。例：医学、統計、ソフトウェア開発】
 必要な語だけを30～100語程度。数合わせで増やさない。
 日本語のローマ字入力との衝突が大きい語は登録せず、迷う語は candidate にする。
@@ -8437,7 +8438,7 @@ bool ReadEnglishExceptionRows(QTableWidget* table,
     }
     EnglishEntry rule;
     rule.set_input(input->text().trimmed().toStdString());
-    rule.set_preferred(preferred->text().trimmed().toStdString());
+    rule.set_preferred(preferred->text().toStdString());
     rule.set_behavior(mode->currentIndex() == 1
                           ? EnglishEntry::CANDIDATE_ONLY
                           : EnglishEntry::AUTO_ASCII);
@@ -8448,7 +8449,7 @@ bool ReadEnglishExceptionRows(QTableWidget* table,
     }
     if (!EnglishRules::IsValidEntry(rule)) {
       *error = QString::fromUtf8(
-          "行%1が無効です。入力は小文字a-zの2～64文字、表記は空白を含まないASCIIの1～128文字です。")
+          "行%1が無効です。入力は小文字a-zの2～64文字、表記は印字可能ASCIIの1～128文字です。表記の内部の半角スペースは使用できますが、前後の空白・タブ・改行は使用できません。")
                    .arg(row + 1);
       return false;
     }
