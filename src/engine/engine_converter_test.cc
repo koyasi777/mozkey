@@ -913,6 +913,53 @@ TEST_F(EngineConverterTest, CandidateOnlyLivePrefersJapaneseButManualKeepsEnglis
   EXPECT_EQ(manual_segments.conversion_segment(0).candidate(0).value, "AI");
 }
 
+TEST_F(EngineConverterTest,
+       CandidateOnlyLivePrefersJapaneseButManualKeepsEnglishWithInternalSpace) {
+  config_->set_enable_english_input_exceptions(true);
+  config_->set_preedit_method(Config::ROMAN);
+  auto* rule = config_->add_english_input_exceptions();
+  rule->set_input("ai");
+  rule->set_preferred("AI Assistant");
+  rule->set_behavior(Config::EnglishInputException::CANDIDATE_ONLY);
+  table_->InitializeWithRequestAndConfig(*request_, *config_);
+  composer_ = std::make_unique<composer::Composer>(table_, *request_, *config_);
+  for (char ch : std::string("ai")) {
+    commands::KeyEvent key;
+    key.set_key_code(ch);
+    ASSERT_TRUE(composer_->InsertCharacterKeyEvent(key));
+  }
+  ASSERT_EQ(composer_->GetRawString(), "ai");
+  auto backend = std::make_shared<MockConverter>();
+  EngineConverter converter(backend, request_, config_);
+  Segments prepared;
+  Segment* part = prepared.add_segment();
+  part->set_key(composer_->GetQueryForConversion());
+  for (const char* value : {"AI Assistant", "ai", "愛"}) {
+    converter::Candidate* candidate = part->add_candidate();
+    candidate->key = part->key();
+    candidate->content_key = candidate->key;
+    candidate->value = value;
+    candidate->content_value = value;
+  }
+  EXPECT_CALL(*backend, StartConversion(_, _))
+      .WillOnce(DoAll(SetArgPointee<1>(prepared), Return(true)));
+  ConversionPreferences live = converter.conversion_preferences();
+  live.prevent_candidate_only_english_auto_selection = true;
+  ASSERT_TRUE(converter.Convert(*composer_, Context(), live));
+  Segments live_segments;
+  GetSegments(converter, &live_segments);
+  EXPECT_EQ(live_segments.conversion_segment(0).candidate(0).value, "愛");
+  Mock::VerifyAndClearExpectations(backend.get());
+  converter.Cancel();
+  EXPECT_CALL(*backend, StartConversion(_, _))
+      .WillOnce(DoAll(SetArgPointee<1>(prepared), Return(true)));
+  live.prevent_candidate_only_english_auto_selection = false;
+  ASSERT_TRUE(converter.Convert(*composer_, Context(), live));
+  Segments manual_segments;
+  GetSegments(converter, &manual_segments);
+  EXPECT_EQ(manual_segments.conversion_segment(0).candidate(0).value, "AI Assistant");
+}
+
 // The ordinary prediction key can remove the final unresolved consonant in
 // chatgpt. A full exact dictionary trigger must instead use the full key.
 TEST_F(EngineConverterTest, CandidateOnlySuggestPreservesFullRomanQuery) {
