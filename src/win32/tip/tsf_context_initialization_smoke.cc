@@ -70,6 +70,20 @@ bool CheckResult(HRESULT result, const char* operation) {
   return false;
 }
 
+struct InputUnderTest {
+  ITfContext* context;
+  ITfThreadMgrEventSink* mozkey_events;
+
+  bool ResetPrivateContext() const {
+    // The TSF context stays attached and focused during Mozkey's cleanup.
+    if (mozkey_events == nullptr) {
+      return true;
+    }
+    const HRESULT pop_result = mozkey_events->OnPopContext(context);
+    return CheckResult(pop_result, "Clear Mozkey private context");
+  }
+};
+
 struct TestSession {
   ComPtr<ITfThreadMgrEx> thread;
   ComPtr<ITfDocumentMgr> text;
@@ -94,10 +108,11 @@ bool SelectJapaneseLayoutForTestThread() {
   const int count =
       GetKeyboardLayoutList(static_cast<int>(layouts.size()), layouts.data());
   for (int i = 0; i < count; ++i) {
-    if (LOWORD(reinterpret_cast<ULONG_PTR>(layouts[i])) ==
-        TsfProfile::GetLangId()) {
+    const HKL layout = layouts[i];
+    const LANGID layout_language = LOWORD(reinterpret_cast<ULONG_PTR>(layout));
+    if (layout_language == TsfProfile::GetLangId()) {
       // Flags 0 affect only the calling thread.
-      return ActivateKeyboardLayout(layouts[i], 0) != nullptr;
+      return ActivateKeyboardLayout(layout, 0) != nullptr;
     }
   }
   return false;
@@ -108,10 +123,14 @@ bool VerifyTipModule(ITfFunctionProvider* provider, const wchar_t* expected) {
   // presence in the process would not prove TSF used the requested binary.
   const void* vtable {};
   std::memcpy(&vtable, static_cast<const void*>(provider), sizeof(vtable));
-  HMODULE module {};
-  if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
-                              GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
-                          static_cast<LPCWSTR>(vtable), &module)) {
+  HMODULE module{};
+  constexpr DWORD kModuleLookupFlags =
+      GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
+      GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT;
+  const BOOL module_found = GetModuleHandleExW(
+      kModuleLookupFlags, static_cast<LPCWSTR>(vtable), &module
+  );
+  if (!module_found) {
     return false;
   }
   wchar_t path[32768];
@@ -125,16 +144,22 @@ bool VerifyTipModule(ITfFunctionProvider* provider, const wchar_t* expected) {
 }
 
 std::optional<bool> ImeIsOpen(ITfThreadMgr* thread) {
-  ComPtr<ITfCompartmentMgr> compartments;
-  ComPtr<ITfCompartment> compartment;
-  if (FAILED(thread->QueryInterface(IID_PPV_ARGS(&compartments))) ||
-      FAILED(compartments->GetCompartment(GUID_COMPARTMENT_KEYBOARD_OPENCLOSE,
-                                          &compartment))) {
+  ComPtr<ITfCompartmentMgr> compartment_manager;
+  const HRESULT compartment_manager_result =
+      thread->QueryInterface(IID_PPV_ARGS(&compartment_manager));
+  if (FAILED(compartment_manager_result)) {
     return std::nullopt;
   }
-  VARIANT value;
+  ComPtr<ITfCompartment> ime_open_close_compartment;
+  const HRESULT compartment_result = compartment_manager->GetCompartment(
+    GUID_COMPARTMENT_KEYBOARD_OPENCLOSE, &ime_open_close_compartment
+  );
+  if (FAILED(compartment_result)) {
+    return std::nullopt;
+  }
+  VARIANT value {};
   VariantInit(&value);
-  const HRESULT result = compartment->GetValue(&value);
+  const HRESULT result = ime_open_close_compartment->GetValue(&value);
   std::optional<bool> open;
   if (result == S_FALSE && value.vt == VT_EMPTY) {
     open = false;
@@ -149,14 +174,13 @@ std::optional<bool> ImeIsOpen(ITfThreadMgr* thread) {
 std::optional<bool> WaitForImeOpen(ITfThreadMgr* thread) {
   // Left click can request an asynchronous TSF edit session.
   const ULONGLONG deadline = GetTickCount64() + 1000;
+  MSG message{};
   do {
-    MSG message{};
     while (PeekMessageW(&message, nullptr, 0, 0, PM_REMOVE)) {
       TranslateMessage(&message);
       DispatchMessageW(&message);
     }
-    const auto open = ImeIsOpen(thread);
-    if (!open || *open) {
+    if (const auto open = ImeIsOpen(thread); !open || *open) {
       return open;
     }
     Sleep(10);
@@ -164,32 +188,44 @@ std::optional<bool> WaitForImeOpen(ITfThreadMgr* thread) {
   return false;
 }
 
-std::optional<bool> PressShortcut(ITfKeystrokeMgr* keystrokes,
-                                  ITfContext* context) {
+std::optional<bool> PressShortcut(
+    ITfKeystrokeMgr* keystrokes,
+    const InputUnderTest& input
+) {
   const TF_PRESERVEDKEY chord{VK_OEM_3, TF_MOD_ALT};
   GUID command{};
-  if (keystrokes->GetPreservedKey(context, &chord, &command) != S_OK ||
-      !IsEqualGUID(command, kSwitchInputMode)) {
-    fprintf(stderr,
-            "Alt+backtick is not bound to Mozkey in the text context\n");
+  const HRESULT lookup_result =
+      keystrokes->GetPreservedKey(input.context, &chord, &command);
+  if (lookup_result != S_OK || !IsEqualGUID(command, kSwitchInputMode)) {
+    fprintf(
+        stderr, "Alt+backtick is not bound to Mozkey in the text context\n"
+    );
+    return std::nullopt;
+  }
+  if (!input.ResetPrivateContext()) {
     return std::nullopt;
   }
   BOOL handled = FALSE;
   const HRESULT simulated =
-      keystrokes->SimulatePreservedKey(context, command, &handled);
+    keystrokes->SimulatePreservedKey(input.context, command, &handled);
   if (simulated != S_OK) {
-    fprintf(stderr, "Could not simulate the preserved key (0x%08lX)\n",
-            static_cast<unsigned long>(simulated));
+    fprintf(
+      stderr,
+      "Could not simulate the preserved key (0x%08lX)\n",
+      static_cast<unsigned long>(simulated)
+    );
     return std::nullopt;
   }
   return handled != FALSE;
 }
 
-std::optional<bool> PressTranslatedKey(ITfFunctionProvider* provider,
-                                       ITfContext* context) {
+std::optional<bool> PressTranslatedKey(
+    ITfFunctionProvider* provider,
+    const InputUnderTest& input
+) {
   ComPtr<ITfKeyEventSink> sink;
-  if (!CheckResult(provider->QueryInterface(IID_PPV_ARGS(&sink)),
-                   "Resolve Mozkey key sink")) {
+  const HRESULT sink_result = provider->QueryInterface(IID_PPV_ARGS(&sink));
+  if (!CheckResult(sink_result, "Resolve Mozkey key sink")) {
     return std::nullopt;
   }
   // Exercise the TIP handler used when Windows translates the shortcut to
@@ -197,75 +233,112 @@ std::optional<bool> PressTranslatedKey(ITfFunctionProvider* provider,
   const LPARAM scan_code = MapVirtualKeyW(VK_OEM_3, MAPVK_VK_TO_VSC);
   const LPARAM key_details = (scan_code << 16) | 1;
   BOOL handled = FALSE;
-  if (!CheckResult(
-          sink->OnTestKeyDown(context, VK_DBE_DBCSCHAR, key_details, &handled),
-          "OnTestKeyDown")) {
+  if (!input.ResetPrivateContext()) {
+    return std::nullopt;
+  }
+  const HRESULT test_key_down_result = sink->OnTestKeyDown(
+      input.context, VK_DBE_DBCSCHAR, key_details, &handled);
+  if (!CheckResult(test_key_down_result, "OnTestKeyDown")) {
     return std::nullopt;
   }
   if (!handled) {
     return false;
   }
   handled = FALSE;
-  if (!CheckResult(
-          sink->OnKeyDown(context, VK_DBE_DBCSCHAR, key_details, &handled),
-          "OnKeyDown")) {
+  const HRESULT key_down_result = sink->OnKeyDown(
+      input.context, VK_DBE_DBCSCHAR, key_details, &handled
+  );
+  if (!CheckResult(key_down_result, "OnKeyDown")) {
     return std::nullopt;
   }
   return handled != FALSE;
 }
 
-std::optional<bool> ClickInputMode() {
+std::optional<bool> ClickInputMode(const InputUnderTest& input) {
   ComPtr<ITfLangBarItemMgr> items;
   ComPtr<ITfLangBarItem> item;
   ComPtr<ITfLangBarItemButton> button;
   TF_LANGBARITEMINFO info{};
-  if (FAILED(CoCreateInstance(CLSID_TF_LangBarItemMgr, nullptr,
-                              CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&items))) ||
-      !items ||
-      items->GetItem(GUID_LBI_INPUTMODE, &item) != S_OK || !item ||
-      !CheckResult(item->GetInfo(&info), "Get input mode item info") ||
-      !IsEqualGUID(info.clsidService, TsfProfile::GetTextServiceGuid()) ||
-      !CheckResult(item.As(&button), "Resolve Mozkey input mode button")) {
-    fprintf(stderr, "Could not find the Mozkey input mode button\n");
+  const HRESULT manager_result = CoCreateInstance(
+    CLSID_TF_LangBarItemMgr, nullptr,
+    CLSCTX_INPROC_SERVER,IID_PPV_ARGS(&items)
+  );
+  if (!CheckResult(manager_result, "Create language bar item manager") ||
+      !items) {
+    return std::nullopt;
+  }
+  const HRESULT item_result = items->GetItem(GUID_LBI_INPUTMODE, &item);
+  if (item_result != S_OK || !item) {
+    fputs("Could not find the input mode item\n", stderr);
+    return std::nullopt;
+  }
+  if (!CheckResult(item->GetInfo(&info), "Get input mode item info")) {
+    return std::nullopt;
+  }
+  if (!IsEqualGUID(info.clsidService, TsfProfile::GetTextServiceGuid())) {
+    fputs("Input mode item does not belong to Mozkey\n", stderr);
+    return std::nullopt;
+  }
+  if (!CheckResult(item.As(&button), "Resolve Mozkey input mode button")) {
     return std::nullopt;
   }
   const POINT point{};
   const RECT rect{};
-  return CheckResult(button->OnClick(TF_LBI_CLK_LEFT, point, &rect),
-                     "Mozkey input mode left click");
+  if (!input.ResetPrivateContext()) {
+    return std::nullopt;
+  }
+  const HRESULT click_result = button->OnClick(TF_LBI_CLK_LEFT, point, &rect);
+  return CheckResult(click_result, "Mozkey input mode left click");
 }
 
 int RunTest(bool restore, Action action, const wchar_t* expected) {
-  TestSession session;
+  TestSession session{};
   TfClientId client_id = TF_CLIENTID_NULL;
-  if (!CheckResult(
-          CoCreateInstance(CLSID_TF_ThreadMgr, nullptr, CLSCTX_INPROC_SERVER,
-                           IID_PPV_ARGS(&session.thread)),
-          "Create TSF thread manager") ||
-      !CheckResult(session.thread->ActivateEx(
-                       &client_id, TF_TMAE_NOACTIVATETIP |
-                                       TF_TMAE_NOACTIVATEKEYBOARDLAYOUT),
-                   "Activate TSF without the TIP")) {
+  const HRESULT thread_manager_result = CoCreateInstance(
+    CLSID_TF_ThreadMgr, nullptr,
+    CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&session.thread)
+  );
+  if (!CheckResult(thread_manager_result, "Create TSF thread manager")) {
+    return kSetupFailure;
+  }
+  constexpr DWORD kActivationFlags =
+    TF_TMAE_NOACTIVATETIP | TF_TMAE_NOACTIVATEKEYBOARDLAYOUT;
+  const HRESULT activation_result =
+    session.thread->ActivateEx(&client_id, kActivationFlags);
+  if (!CheckResult(activation_result, "Activate TSF without the TIP")) {
     return kSetupFailure;
   }
   session.activated = true;
   ComPtr<ITfDocumentMgr> empty;
   ComPtr<ITfContext> context;
   TfEditCookie edit_cookie = TF_INVALID_EDIT_COOKIE;
-  if (!CheckResult(session.thread->CreateDocumentMgr(&session.text),
-                   "Create text document") ||
-      !CheckResult(session.text->CreateContext(client_id, 0, nullptr, &context,
-                                               &edit_cookie),
-                   "Create pre-existing input context") ||
-      !CheckResult(session.text->Push(context.Get()), "Push input context")) {
+  const HRESULT document_result =
+    session.thread->CreateDocumentMgr(&session.text);
+  if (!CheckResult(document_result, "Create text document")) {
+    return kSetupFailure;
+  }
+  const HRESULT context_result = session.text->CreateContext(
+    client_id, 0, nullptr, &context, &edit_cookie
+  );
+  if (!CheckResult(context_result, "Create pre-existing input context")) {
+    return kSetupFailure;
+  }
+  if (!CheckResult(session.text->Push(context.Get()), "Push input context")) {
     return kSetupFailure;
   }
   session.text_pushed = true;
-  if ((restore && !CheckResult(session.thread->CreateDocumentMgr(&empty),
-                               "Create empty document")) ||
-      !CheckResult(
-          session.thread->SetFocus(restore ? empty.Get() : session.text.Get()),
-          "Set TSF focus before activating Mozkey")) {
+  if (restore) {
+    const HRESULT empty_document_result =
+      session.thread->CreateDocumentMgr(&empty);
+    if (!CheckResult(empty_document_result, "Create empty document")) {
+      return kSetupFailure;
+    }
+  }
+  ITfDocumentMgr* initial_focus = restore ? empty.Get() : session.text.Get();
+  const HRESULT initial_focus_result = session.thread->SetFocus(initial_focus);
+  if (
+      !CheckResult(initial_focus_result, "Set focus before activating Mozkey")
+  ) {
     return kSetupFailure;
   }
   if (!SelectJapaneseLayoutForTestThread()) {
@@ -275,10 +348,11 @@ int RunTest(bool restore, Action action, const wchar_t* expected) {
 
   ComPtr<ITfInputProcessorProfileMgr> profiles;
   ComPtr<ITfFunctionProvider> provider;
-  if (!CheckResult(
-          CoCreateInstance(CLSID_TF_InputProcessorProfiles, nullptr,
-                           CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&profiles)),
-          "Create profile manager")) {
+  const HRESULT profile_manager_result = CoCreateInstance(
+      CLSID_TF_InputProcessorProfiles, nullptr,
+      CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&profiles)
+  );
+  if (!CheckResult(profile_manager_result, "Create profile manager")) {
     return kSetupFailure;
   }
   const HRESULT activated = profiles->ActivateProfile(
@@ -292,53 +366,106 @@ int RunTest(bool restore, Action action, const wchar_t* expected) {
   }
   // Resolve the provider to load the TIP while the test's logical focus is
   // still on this document. The test has no foreground window.
-  if (!CheckResult(session.thread->GetFunctionProvider(
-                       TsfProfile::GetTextServiceGuid(), &provider),
-                   "Load Mozkey TIP") ||
-      !provider || !VerifyTipModule(provider.Get(), expected)) {
+  const HRESULT provider_result = session.thread->GetFunctionProvider(
+      TsfProfile::GetTextServiceGuid(), &provider
+  );
+  if (!CheckResult(provider_result, "Load Mozkey TIP")) {
+    return kSetupFailure;
+  }
+  if (!provider || !VerifyTipModule(provider.Get(), expected)) {
     fprintf(stderr, "Could not activate the requested Mozkey DLL\n");
     return kSetupFailure;
   }
 
+  if (restore) {
+    const HRESULT restore_focus_result =
+        session.thread->SetFocus(session.text.Get());
+    if (!CheckResult(restore_focus_result, "Restore focus to text document")) {
+      return kSetupFailure;
+    }
+  }
+
   ComPtr<ITfDocumentMgr> focused;
+  if (session.thread->GetFocus(&focused) != S_OK || !focused) {
+    fputs("Could not get the focused TSF document\n", stderr);
+    return kSetupFailure;
+  }
   ComPtr<ITfContext> top;
+  if (focused->GetTop(&top) != S_OK || !top) {
+    fputs("Could not get the top TSF context\n", stderr);
+    return kSetupFailure;
+  }
   ComPtr<IUnknown> context_identity;
   ComPtr<IUnknown> top_identity;
+  if (FAILED(context.As(&context_identity)) ||
+      FAILED(top.As(&top_identity)) ||
+      top_identity.Get() != context_identity.Get()
+  ) {
+    fputs("Expected the original text context\n", stderr);
+    return kSetupFailure;
+  }
   ComPtr<ITfKeystrokeMgr> keystrokes;
+  if (!CheckResult(
+        session.thread.As(&keystrokes),
+        "Resolve keystroke manager")
+  ) {
+    return kSetupFailure;
+  }
   GUID foreground{};
-  if ((restore && !CheckResult(session.thread->SetFocus(session.text.Get()),
-                               "Restore focus to existing text document")) ||
-      session.thread->GetFocus(&focused) != S_OK || !focused ||
-      focused->GetTop(&top) != S_OK || !top ||
-      FAILED(context.As(&context_identity)) || FAILED(top.As(&top_identity)) ||
-      top_identity.Get() != context_identity.Get() ||
-      !CheckResult(session.thread.As(&keystrokes),
-                   "Resolve TSF keystroke manager") ||
-      keystrokes->GetForeground(&foreground) != S_OK ||
-      !IsEqualGUID(foreground, TsfProfile::GetTextServiceGuid()) ||
-      ImeIsOpen(session.thread.Get()) != std::optional(false)) {
-    fprintf(stderr,
-            "Expected original text context, active Mozkey, and closed IME\n");
+  const HRESULT foreground_result = keystrokes->GetForeground(&foreground);
+  if (foreground_result != S_OK ||
+      !IsEqualGUID(foreground, TsfProfile::GetTextServiceGuid())
+  ) {
+    fputs("Expected Mozkey to be the foreground text service\n", stderr);
+    return kSetupFailure;
+  }
+  const auto initially_open = ImeIsOpen(session.thread.Get());
+  if (initially_open != std::optional{false}) {
+    fputs("Expected the IME to be closed before input\n", stderr);
     return kSetupFailure;
   }
 
-  std::optional<bool> handled;
+  ComPtr<ITfThreadMgrEventSink> mozkey_events;
+  if (restore) {
+    // Mozkey keys its private state by ITfContext pointer. 
+    // The left click retrieves the base context,
+    // while focus handling uses the top context.
+    ComPtr<ITfContext> base_context;
+    const HRESULT base_result = focused->GetBase(&base_context);
+    if (base_result != S_OK ||
+        base_context.Get() != context.Get() ||
+        top.Get() != context.Get()
+    ) {
+      fputs("Expected the same context pointer for focus and input\n", stderr);
+      return kSetupFailure;
+    }
+    if (!CheckResult(
+          provider.As(&mozkey_events),
+          "Resolve Mozkey document sink")
+    ) {
+      return kSetupFailure;
+    }
+  }
+
+  const InputUnderTest input{context.Get(), mozkey_events.Get()};
+  std::optional<bool> handled{};
   switch (action) {
     case Action::kShortcut:
-      handled = PressShortcut(keystrokes.Get(), context.Get());
+      handled = PressShortcut(keystrokes.Get(), input);
       break;
     case Action::kLeftClick:
-      handled = ClickInputMode();
+      handled = ClickInputMode(input);
       break;
     case Action::kTranslatedKey:
-      handled = PressTranslatedKey(provider.Get(), context.Get());
+      handled = PressTranslatedKey(provider.Get(), input);
       break;
   }
   if (!handled) {
     return kSetupFailure;
   }
-  const auto opened = *handled ? WaitForImeOpen(session.thread.Get())
-                               : std::optional {false};
+  const auto opened = *handled
+      ? WaitForImeOpen(session.thread.Get())
+      : std::optional{false};
   if (!opened) {
     fputs("Could not read whether the IME opened\n", stderr);
     return kSetupFailure;
