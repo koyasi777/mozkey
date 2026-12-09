@@ -55,7 +55,8 @@ constexpr GUID kSwitchInputMode = {
     0xf16b7d92,
     0x84b0,
     0x4ac6,
-    {0xa3, 0x5b, 0x06, 0xea, 0x77, 0x18, 0x0a, 0x18}};
+    {0xa3, 0x5b, 0x06, 0xea, 0x77, 0x18, 0x0a, 0x18}
+};
 
 enum class Action { kShortcut, kLeftClick, kTranslatedKey };
 constexpr int kSetupFailure = 2;
@@ -65,8 +66,10 @@ bool CheckResult(HRESULT result, const char* operation) {
   if (SUCCEEDED(result)) {
     return true;
   }
-  fprintf(stderr, "%s failed (0x%08lX)\n", operation,
-          static_cast<unsigned long>(result));
+  fprintf(stderr,
+    "%s failed (0x%08lX)\n", 
+    operation, static_cast<unsigned long>(result)
+  );
   return false;
 }
 
@@ -105,8 +108,9 @@ bool SelectJapaneseLayoutForTestThread() {
   if (layouts.empty()) {
     return false;
   }
-  const int count =
-      GetKeyboardLayoutList(static_cast<int>(layouts.size()), layouts.data());
+  const int count = GetKeyboardLayoutList(
+    static_cast<int>(layouts.size()), layouts.data()
+  );
   for (int i = 0; i < count; ++i) {
     const HKL layout = layouts[i];
     const LANGID layout_language = LOWORD(reinterpret_cast<ULONG_PTR>(layout));
@@ -123,30 +127,31 @@ bool VerifyTipModule(ITfFunctionProvider* provider, const wchar_t* expected) {
   // presence in the process would not prove TSF used the requested binary.
   const void* vtable {};
   std::memcpy(&vtable, static_cast<const void*>(provider), sizeof(vtable));
-  HMODULE module{};
+  HMODULE module {};
   constexpr DWORD kModuleLookupFlags =
-      GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
-      GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT;
+    GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
+    GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT;
   const BOOL module_found = GetModuleHandleExW(
-      kModuleLookupFlags, static_cast<LPCWSTR>(vtable), &module
+    kModuleLookupFlags, static_cast<LPCWSTR>(vtable), &module
   );
   if (!module_found) {
     return false;
   }
-  wchar_t path[32768];
+  wchar_t path[32768] {};
   const DWORD length = GetModuleFileNameW(module, path, ARRAYSIZE(path));
   if (length == 0 || length >= ARRAYSIZE(path)) {
     return false;
   }
   printf("TIP module: %ls\n", path);
-  std::error_code error;
+  std::error_code error {};
   return std::filesystem::equivalent(path, expected, error) && !error;
 }
 
 std::optional<bool> ImeIsOpen(ITfThreadMgr* thread) {
   ComPtr<ITfCompartmentMgr> compartment_manager;
-  const HRESULT compartment_manager_result =
-      thread->QueryInterface(IID_PPV_ARGS(&compartment_manager));
+  const HRESULT compartment_manager_result = thread->QueryInterface(
+    IID_PPV_ARGS(&compartment_manager)
+  );
   if (FAILED(compartment_manager_result)) {
     return std::nullopt;
   }
@@ -174,7 +179,7 @@ std::optional<bool> ImeIsOpen(ITfThreadMgr* thread) {
 std::optional<bool> WaitForImeOpen(ITfThreadMgr* thread) {
   // Left click can request an asynchronous TSF edit session.
   const ULONGLONG deadline = GetTickCount64() + 1000;
-  MSG message{};
+  MSG message {};
   do {
     while (PeekMessageW(&message, nullptr, 0, 0, PM_REMOVE)) {
       TranslateMessage(&message);
@@ -193,9 +198,10 @@ std::optional<bool> PressShortcut(
     const InputUnderTest& input
 ) {
   const TF_PRESERVEDKEY chord{VK_OEM_3, TF_MOD_ALT};
-  GUID command{};
-  const HRESULT lookup_result =
-      keystrokes->GetPreservedKey(input.context, &chord, &command);
+  GUID command {};
+  const HRESULT lookup_result = keystrokes->GetPreservedKey(
+    input.context, &chord, &command
+  );
   if (lookup_result != S_OK || !IsEqualGUID(command, kSwitchInputMode)) {
     fprintf(
         stderr, "Alt+backtick is not bound to Mozkey in the text context\n"
@@ -206,11 +212,11 @@ std::optional<bool> PressShortcut(
     return std::nullopt;
   }
   BOOL handled = FALSE;
-  const HRESULT simulated =
-    keystrokes->SimulatePreservedKey(input.context, command, &handled);
+  const HRESULT simulated = keystrokes->SimulatePreservedKey(
+    input.context, command, &handled
+  );
   if (simulated != S_OK) {
-    fprintf(
-      stderr,
+    fprintf(stderr,
       "Could not simulate the preserved key (0x%08lX)\n",
       static_cast<unsigned long>(simulated)
     );
@@ -237,7 +243,8 @@ std::optional<bool> PressTranslatedKey(
     return std::nullopt;
   }
   const HRESULT test_key_down_result = sink->OnTestKeyDown(
-      input.context, VK_DBE_DBCSCHAR, key_details, &handled);
+    input.context, VK_DBE_DBCSCHAR, key_details, &handled
+  );
   if (!CheckResult(test_key_down_result, "OnTestKeyDown")) {
     return std::nullopt;
   }
@@ -246,7 +253,7 @@ std::optional<bool> PressTranslatedKey(
   }
   handled = FALSE;
   const HRESULT key_down_result = sink->OnKeyDown(
-      input.context, VK_DBE_DBCSCHAR, key_details, &handled
+    input.context, VK_DBE_DBCSCHAR, key_details, &handled
   );
   if (!CheckResult(key_down_result, "OnKeyDown")) {
     return std::nullopt;
@@ -282,11 +289,11 @@ std::optional<bool> ClickInputMode(const InputUnderTest& input) {
   if (!CheckResult(item.As(&button), "Resolve Mozkey input mode button")) {
     return std::nullopt;
   }
-  const POINT point{};
-  const RECT rect{};
   if (!input.ResetPrivateContext()) {
     return std::nullopt;
   }
+  const POINT point {};
+  const RECT rect {};
   const HRESULT click_result = button->OnClick(TF_LBI_CLK_LEFT, point, &rect);
   return CheckResult(click_result, "Mozkey input mode left click");
 }
@@ -295,8 +302,10 @@ int RunTest(bool restore, Action action, const wchar_t* expected) {
   TestSession session{};
   TfClientId client_id = TF_CLIENTID_NULL;
   const HRESULT thread_manager_result = CoCreateInstance(
-    CLSID_TF_ThreadMgr, nullptr,
-    CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&session.thread)
+    CLSID_TF_ThreadMgr,
+    nullptr,
+    CLSCTX_INPROC_SERVER,
+    IID_PPV_ARGS(&session.thread)
   );
   if (!CheckResult(thread_manager_result, "Create TSF thread manager")) {
     return kSetupFailure;
@@ -337,7 +346,7 @@ int RunTest(bool restore, Action action, const wchar_t* expected) {
   ITfDocumentMgr* initial_focus = restore ? empty.Get() : session.text.Get();
   const HRESULT initial_focus_result = session.thread->SetFocus(initial_focus);
   if (
-      !CheckResult(initial_focus_result, "Set focus before activating Mozkey")
+    !CheckResult(initial_focus_result, "Set focus before activating Mozkey")
   ) {
     return kSetupFailure;
   }
@@ -349,8 +358,10 @@ int RunTest(bool restore, Action action, const wchar_t* expected) {
   ComPtr<ITfInputProcessorProfileMgr> profiles;
   ComPtr<ITfFunctionProvider> provider;
   const HRESULT profile_manager_result = CoCreateInstance(
-      CLSID_TF_InputProcessorProfiles, nullptr,
-      CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&profiles)
+    CLSID_TF_InputProcessorProfiles,
+    nullptr,
+    CLSCTX_INPROC_SERVER,
+    IID_PPV_ARGS(&profiles)
   );
   if (!CheckResult(profile_manager_result, "Create profile manager")) {
     return kSetupFailure;
@@ -358,10 +369,13 @@ int RunTest(bool restore, Action action, const wchar_t* expected) {
   const HRESULT activated = profiles->ActivateProfile(
       TF_PROFILETYPE_INPUTPROCESSOR, TsfProfile::GetLangId(),
       TsfProfile::GetTextServiceGuid(), TsfProfile::GetProfileGuid(), nullptr,
-      TF_IPPMF_FORPROCESS);
+      TF_IPPMF_FORPROCESS
+  );
   if (activated != S_OK) {
-    fprintf(stderr, "Could not activate the Mozkey profile (0x%08lX)\n",
-            static_cast<unsigned long>(activated));
+    fprintf(stderr,
+      "Could not activate the Mozkey profile (0x%08lX)\n",
+      static_cast<unsigned long>(activated)
+    );
     return kSetupFailure;
   }
   // Resolve the provider to load the TIP while the test's logical focus is
@@ -407,11 +421,11 @@ int RunTest(bool restore, Action action, const wchar_t* expected) {
   ComPtr<ITfKeystrokeMgr> keystrokes;
   if (!CheckResult(
         session.thread.As(&keystrokes),
-        "Resolve keystroke manager")
-  ) {
+        "Resolve keystroke manager"
+  )) {
     return kSetupFailure;
   }
-  GUID foreground{};
+  GUID foreground {};
   const HRESULT foreground_result = keystrokes->GetForeground(&foreground);
   if (foreground_result != S_OK ||
       !IsEqualGUID(foreground, TsfProfile::GetTextServiceGuid())
@@ -441,14 +455,14 @@ int RunTest(bool restore, Action action, const wchar_t* expected) {
     }
     if (!CheckResult(
           provider.As(&mozkey_events),
-          "Resolve Mozkey document sink")
-    ) {
+          "Resolve Mozkey document sink"
+    )) {
       return kSetupFailure;
     }
   }
 
   const InputUnderTest input{context.Get(), mozkey_events.Get()};
-  std::optional<bool> handled{};
+  std::optional<bool> handled {};
   switch (action) {
     case Action::kShortcut:
       handled = PressShortcut(keystrokes.Get(), input);
@@ -471,8 +485,10 @@ int RunTest(bool restore, Action action, const wchar_t* expected) {
     return kSetupFailure;
   }
   if (!*opened) {
-    fprintf(stderr, "Did not open the IME (input handler accepted: %s)\n",
-            *handled ? "yes" : "no");
+    fprintf(stderr,
+      "Did not open the IME (input handler accepted: %s)\n",
+      *handled ? "yes" : "no"
+    );
     return kRegression;
   }
   puts("IME opened");
