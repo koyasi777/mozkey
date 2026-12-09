@@ -1588,6 +1588,8 @@ mozc_cc_test(
         ":external_dictionary_rewriter",
         "//base:file_util",
         "//base/file:temp_dir",
+        "//composer",
+        "//composer:table",
         "//converter:attribute",
         "//converter:segments",
         "//dictionary:external_dictionary_manager",

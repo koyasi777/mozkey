@@ -526,8 +526,8 @@ Mozkey 自体が API に接続したり、入力した読みを外部サービ�
 - 初期状態では無効です。最大32ファイルを登録できます。完全一致候補はファイル一覧の上から順に追加し、前方一致候補は完全一致候補の後に登録された読みの UTF-8 バイト順で追加します。同じ読みと候補の組み合わせは重複排除され、同じ候補文字列を繰り返し追加しません。
 - ファイルはバックグラウンドで監視され、通常は約3秒以内に変更が検出されます。再構築した辞書は完成後に公開し、変換側は再構築中も公開済みの辞書を利用できます。変換時の辞書検索でファイルを読み込むことはなく、Mozkey は登録元の TSV を書き換えません。
 - 読み込みに失敗した場合（ファイルが一時的に消失した場合を含む）は、そのファイルの最後に正常に読み込んだ内容を保持します。登録解除または機能の無効化によって外部辞書の寄与を停止できます。
-- 通常の変換対象全体の読み（最大16文節）を照合します。入力途中の文節だけを対象とする検索や、中間一致・曖昧一致、語彙の形態素解析への追加、予測・サジェスト用の辞書ではありません。
-- 前方一致は3文字（Unicode コードポイント）以上で、前方一致を許可したファイルの登録語が対象です。1回の検索につき最大10候補、最大256件の候補参照を調べるため、10件未満になる場合もあります。完全一致候補の上限はこれとは別に64件です。
+- 通常の変換対象全体の読み（最大16文節）を照合します。ローマ字入力では、同じ変換対象に対応する解決前のASCII入力文字列も追加で照合します。例えば、TSVの読みを `abc` にすると、ひらがなモードで `abc` と入力して通常変換できます。大文字・小文字は区別します。読みの完全一致、解決前入力の完全一致、読みの前方一致、解決前入力の前方一致の順に候補を追加し、重複を除きます。入力途中の文節だけを対象とする検索や、中間一致・曖昧一致、語彙の形態素解析への追加、予測・サジェスト用の辞書ではありません。
+- 前方一致は3文字（Unicode コードポイント）以上で、前方一致を許可したファイルの登録語が対象です。両方の検索キーを合わせて最大10候補、最大256件の候補参照を調べるため、10件未満になる場合もあります。完全一致候補の上限は両方を合わせて別に64件です。
 - 設定画面の「状態」はファイルの存在・読み取り可否を示すもので、TSV の解析成功を保証するものではありません。
 - 通常の第1候補を維持します。新たに追加した外部辞書候補は学習・表記展開・候補の加工を抑制します。既存の通常候補と重複する場合は通常候補を保持します。
 - シークレットモード、パスワード入力欄、OS が通知するプライベート入力状態では外部辞書候補を追加しません。
@@ -1852,8 +1852,8 @@ Old information may remain after a fetch or read failure, so the external progra
 - Disabled by default. Register up to 32 files. Exact candidates are added in file-list order, followed by prefix candidates in UTF-8 byte order of registered readings. Duplicate reading/candidate pairs are removed, and identical candidate strings are not inserted repeatedly.
 - Files are monitored in the background, normally detecting changes within about three seconds. Rebuilt dictionaries are published only when complete; conversion can continue using the published dictionary during rebuilding. Dictionary lookup performs no file I/O, and Mozkey does not modify the registered TSV files.
 - On a read failure, including temporary file disappearance, the last successfully loaded contents of that file are retained. Unregister the file or disable the feature to remove its contribution.
-- Matches against the entire normal conversion reading (up to 16 segments), not individual segments within the composition. This is not a substring-match, fuzzy-match, morphological, prediction, or suggestion dictionary.
-- Prefix matching requires at least three Unicode code points and applies only to registered readings in opted-in files. Each lookup returns up to ten prefix candidates and examines at most 256 candidate references, so fewer than ten may be returned. The separate exact-match limit is 64 candidates.
+- Matches against the entire normal conversion reading (up to 16 segments). In Roman input mode it also matches the unresolved ASCII input for that same full composition, so a TSV key of `abc` can be used by typing `abc` in hiragana mode and invoking normal conversion. Matching is case-sensitive. Reading exact matches precede raw exact matches, followed by reading prefix matches and raw prefix matches, with duplicates removed. This is not a substring-match, fuzzy-match, morphological, prediction, or suggestion dictionary.
+- Prefix matching requires at least three Unicode code points and applies only to registered readings in opted-in files. Both lookup keys share a limit of ten prefix candidates and 256 inspected candidate references, so fewer than ten may be returned. The separate combined exact-match limit is 64 candidates.
 - The status column indicates whether a file exists and is readable, not whether its TSV contents were parsed successfully.
 - Preserves the normal top candidate. Newly inserted external candidates are excluded from learning, variant expansion, and modification. Identical existing normal candidates are retained rather than duplicated.
 - External candidates are not added in incognito mode, password fields, or private-input contexts reported by the OS.
