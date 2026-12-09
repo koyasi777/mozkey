@@ -665,6 +665,7 @@ class Session {
   // Some code treats empty Status and default Status differently so
   // we don't want to create a new Status instance if not required.
   void MaybeSetUndoStatus(commands::Command* command) const;
+  void SetTransliterationPresentationScope(commands::Command* command) const;
 
   // Return true if full width space is preferred in the given new input
   // state than half width space. When |input| does not have new input mode,
@@ -682,6 +683,11 @@ class Session {
       const composer::Composer& composer,
       const commands::Context& context,
       absl::string_view reason);
+
+  bool IsLiveCompositionConversion() const;
+  bool PrepareLiveCompositionTransliteration();
+  bool FinishTransliteration(mozc::commands::Command* command, bool converted,
+                             bool from_live_composition);
 
   bool ConvertToTransliteration(
       mozc::commands::Command* command,

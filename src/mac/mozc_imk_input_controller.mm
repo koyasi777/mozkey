@@ -88,6 +88,9 @@ using SetOfString = std::set<std::string, std::less<>>;
 - (void)dispatchSessionCommand:(const SessionCommand *)command client:(id)sender;
 - (void)resetWritingDirection;
 - (void)updateWritingDirectionFromAttributes:(NSDictionary *)attributes;
+- (void)updateComposedString:(const Preedit *)preedit
+              liveConversion:(bool)live_conversion
+       zenzCorrectionApplied:(bool)zenz_correction_applied;
 @end
 
 namespace {
@@ -760,7 +763,8 @@ NSString *TrimIncompleteZenzSurrogateEdges(NSString *text) {
   }
 
   [self updateComposedString:&(output->preedit())
-                liveConversion:output->live_conversion()];
+                liveConversion:output->live_conversion()
+         zenzCorrectionApplied:output->zenz_live_correction_applied()];
   [self updateCandidates:output];
 
   if (output->has_mode()) {
@@ -874,6 +878,14 @@ NSString *TrimIncompleteZenzSurrogateEdges(NSString *text) {
 
 - (void)updateComposedString:(const Preedit *)preedit
               liveConversion:(bool)live_conversion {
+  [self updateComposedString:preedit
+                liveConversion:live_conversion
+         zenzCorrectionApplied:false];
+}
+
+- (void)updateComposedString:(const Preedit *)preedit
+              liveConversion:(bool)live_conversion
+       zenzCorrectionApplied:(bool)zenz_correction_applied {
   // If the last and the current composed string length is 0,
   // we don't update the composition.
   if (([composedString_ length] == 0) &&
@@ -895,26 +907,68 @@ NSString *TrimIncompleteZenzSurrogateEdges(NSString *text) {
         [self markForStyle:kTSMHiliteConvertedText
                    atRange:NSMakeRange(NSNotFound, 0)];
 
+    const bool whole_live =
+        live_conversion && preedit->transliteration_scope() ==
+                               Preedit::TRANSLITERATION_SCOPE_WHOLE;
+    const bool focused_conversion =
+        !live_conversion && preedit->transliteration_scope() ==
+                                Preedit::TRANSLITERATION_SCOPE_FOCUSED;
+    // Apply thin native clause styling to ordinary whole-scope live previews,
+    // including one clause. Preserve the existing single-span presentation
+    // of an applied Zenz correction (including the legacy multi-span case
+    // with a pending roman tail). The client owns the actual underline drawing.
+    const bool style_live_clauses =
+        whole_live && (!zenz_correction_applied || preedit->segment_size() > 1);
+    bool styled_retained_clause = false;
     for (size_t i = 0; i < preedit->segment_size(); ++i) {
       const Preedit::Segment &seg = preedit->segment(static_cast<int32_t>(i));
+      NSString *seg_string = [NSString stringWithUTF8String:seg.value().c_str()];
       NSDictionary *attributes = nil;
-      if (!live_conversion) {
+      const bool retained_clause =
+          live_conversion && !zenz_correction_applied &&
+          seg.is_stable_mozc_clause();
+      if ((style_live_clauses || retained_clause || focused_conversion) &&
+          !seg.is_pending_roman() &&
+          (seg.annotation() == Preedit::Segment::HIGHLIGHT ||
+           seg.annotation() == Preedit::Segment::UNDERLINE)) {
+        // A thick underline can be interpreted as a selected clause by a
+        // text input client. Reserve it for explicitly focused conversion.
+        const bool selected = focused_conversion &&
+                              seg.annotation() == Preedit::Segment::HIGHLIGHT;
+        const NSRange range =
+            NSMakeRange([composedString_ length], [seg_string length]);
+        NSMutableDictionary *clause =
+            [[self markForStyle:(selected ? kTSMHiliteSelectedConvertedText
+                                          : kTSMHiliteConvertedText)
+                        atRange:range] mutableCopy];
+        if (clause == nil) {
+          clause = [NSMutableDictionary dictionary];
+        }
+        // Keep IMK's native attributes, including its marked-clause value.
+        clause[NSUnderlineStyleAttributeName] =
+            @(selected ? NSUnderlineStyleThick : NSUnderlineStyleSingle);
+        attributes = clause;
+        styled_retained_clause |= retained_clause;
+      } else if (!live_conversion) {
         attributes = (seg.annotation() == Preedit::Segment::HIGHLIGHT)
                          ? highlightAttributes
                          : underlineAttributes;
       }
-      NSString *seg_string = [NSString stringWithUTF8String:seg.value().c_str()];
       NSAttributedString *seg_attributed_string =
           [[NSAttributedString alloc] initWithString:seg_string attributes:attributes];
       [composedString_ appendAttributedString:seg_attributed_string];
     }
 
     if (live_conversion && [composedString_ length] > 0) {
-      // Live conversion is a conversion preview, not a focused-clause
-      // selection.  Leaving the selection unspecified lets AppKit keep its
-      // native insertion caret instead of showing Mozc's focused-clause
-      // boundary as the caret.
-      useUnspecifiedSelectionRange_ = true;
+      if (whole_live || styled_retained_clause) {
+        // Whole-scope and retained-clause live previews are unfocused.
+        // Send a collapsed UTF-16 selection at its end, not an unspecified
+        // selection that a text input client may interpret differently.
+        cursorPosition_ = static_cast<int>([composedString_ length]);
+      } else {
+        // Preserve the existing selection behavior outside whole scope.
+        useUnspecifiedSelectionRange_ = true;
+      }
     } else {
       cursorPosition_ = static_cast<int>(
           CodePointOffsetToUtf16Offset([composedString_ string], preedit->cursor()));
