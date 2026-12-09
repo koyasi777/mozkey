@@ -80,6 +80,10 @@ STDMETHODIMP TipEnumDisplayAttributes::Next(
     } else if (index_ == 3) {
       attribute_array[items] =
           MakeComPtr<TipDisplayAttributePendingRoman>().detach();
+    } else if (index_ < 8) {
+      const LONG clause = index_ - 4;
+      attribute_array[items] = MakeComPtr<TipDisplayAttributeClause>(
+          clause >= 2, (clause % 2) != 0).detach();
     } else {
       break;
     }
@@ -100,7 +104,7 @@ STDMETHODIMP TipEnumDisplayAttributes::Reset() {
 // Implements the IEnumTfDisplayAttributeInfo::Skip() function.
 // This function skips |count| items in this enumeration list.
 STDMETHODIMP TipEnumDisplayAttributes::Skip(ULONG count) {
-  constexpr LONG kAttributeCount = 4;
+  constexpr LONG kAttributeCount = 8;
   const ULONG remaining =
       static_cast<ULONG>(kAttributeCount - index_);
 

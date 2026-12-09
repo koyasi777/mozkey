@@ -41,6 +41,7 @@
 #include <bit>
 #include <cstddef>
 #include <cstdint>
+#include <initializer_list>
 #include <map>
 #include <memory>
 #include <string>
@@ -746,6 +747,16 @@ class TipTextServiceImpl
     } else if (::IsEqualGUID(guid, TipDisplayAttributePendingRoman::guid())) {
       *attribute = MakeComPtr<TipDisplayAttributePendingRoman>().detach();
     } else {
+      for (bool whole : {false, true}) {
+        for (bool alternate : {false, true}) {
+          if (::IsEqualGUID(guid,
+                            TipDisplayAttributeClause::guid(whole, alternate))) {
+            *attribute = MakeComPtr<TipDisplayAttributeClause>(whole, alternate)
+                             .detach();
+            return S_OK;
+          }
+        }
+      }
       *attribute = nullptr;
       return E_INVALIDARG;
     }
@@ -1030,6 +1041,9 @@ class TipTextServiceImpl
   }
   TfGuidAtom zenz_live_correction_attribute() const override {
     return zenz_live_correction_attribute_;
+  }
+  TfGuidAtom clause_attribute(bool whole, bool alternate) const override {
+    return clause_attributes_[whole][alternate];
   }
   TfGuidAtom pending_roman_attribute() const override {
     return pending_roman_attribute_;
@@ -1446,8 +1460,16 @@ class TipTextServiceImpl
     RETURN_IF_FAILED_HRESULT(category_->RegisterGUID(
         TipDisplayAttributeZenzLiveCorrection::guid(),
         &zenz_live_correction_attribute_));
-    return category_->RegisterGUID(TipDisplayAttributePendingRoman::guid(),
-                                   &pending_roman_attribute_);
+    RETURN_IF_FAILED_HRESULT(category_->RegisterGUID(
+        TipDisplayAttributePendingRoman::guid(), &pending_roman_attribute_));
+    for (bool whole : {false, true}) {
+      for (bool alternate : {false, true}) {
+        RETURN_IF_FAILED_HRESULT(category_->RegisterGUID(
+            TipDisplayAttributeClause::guid(whole, alternate),
+            &clause_attributes_[whole][alternate]));
+      }
+    }
+    return S_OK;
   }
 
   HRESULT InitTaskWindow() {
@@ -1685,6 +1707,9 @@ class TipTextServiceImpl
   TfGuidAtom converted_attribute_;
   TfGuidAtom zenz_live_correction_attribute_;
   TfGuidAtom pending_roman_attribute_;
+  TfGuidAtom clause_attributes_[2][2] = {
+      {TF_INVALID_GUIDATOM, TF_INVALID_GUIDATOM},
+      {TF_INVALID_GUIDATOM, TF_INVALID_GUIDATOM}};
 
   // Used for LangBar integration.
   TipLangBar langbar_;
