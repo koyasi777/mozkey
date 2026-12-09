@@ -1405,6 +1405,12 @@ message Preedit {
     // do not support a dedicated appearance can safely ignore this field and
     // continue to render the segment according to |annotation|.
     optional bool is_pending_roman = 7 [default = false];
+
+    // Presentation provenance for a retained ordinary Mozc live clause.
+    // A pending preview can contain both previously converted clauses and
+    // newly composed text. This flag does not imply focus, commit or a
+    // transliteration scope, and is not set on a synthetic Zenz correction.
+    optional bool is_stable_mozc_clause = 8 [default = false];
   }
 
   // The position of the first segment whose annotation is 'HIGHLIGHT'. Not set
@@ -1419,6 +1425,17 @@ message Preedit {
   // types another key or SessionCommand::STOP_KEY_TOGGLING is
   // received.
   optional bool is_toggleable = 4 [default = false];
+
+  // Presentation-only scope of script conversion for materialized conversion.
+  // Unspecified means no materialized-conversion scope. A pending preview
+  // may still style retained clauses using Segment.is_stable_mozc_clause.
+  enum TransliterationScope {
+    TRANSLITERATION_SCOPE_UNSPECIFIED = 0;
+    TRANSLITERATION_SCOPE_WHOLE = 1;
+    TRANSLITERATION_SCOPE_FOCUSED = 2;
+  }
+  optional TransliterationScope transliteration_scope = 5
+      [default = TRANSLITERATION_SCOPE_UNSPECIFIED];
 }
 
 message Status {

@@ -126,6 +126,7 @@ Windows の `universal` MSI は、製品全体が x64 / ARM64 の両方でネイ
 主な追加機能
 ---------------------------
 
+- ライブ変換中は文節を明示的に選択するまで文字種変換（標準キー設定の F6〜F10 など）を未確定文字列全体に適用。通常変換の文節単位の操作を維持し、Windows / macOS では変換済み文節の下線表示を改善
 - Windows / macOS の通常変換候補を右クリックして「先頭に固定」または「固定を解除」。固定した候補を即座に第1候補へ移動し、「固」マークを表示。読みごとの固定内容をローカルに保存し、再起動後も維持
 - Windows / macOS 版に打鍵音を追加。IME ON 時のみ再生し、30 種類の標準音源、最大 8 種類のユーザー音源、音量調整、ホバー試聴に対応。設定変更は「適用」または「OK」で反映
 - 曖昧なローマ字規則でも途中表示できるオプションを追加
@@ -569,6 +570,8 @@ Windows / macOS 版では、**Mozkey の設定画面 →「辞書」タブ → �
 
 ライブ変換を有効にすると、スペースキーを押さなくても、入力中の未確定文字列が自動で変換されます。
 
+Windows / macOS では、通常の Mozc ライブ変換結果の各文節を細い実線で表示し、入力を続けて次の変換結果を待つ間も、保持された Mozc の変換済み文節は細い実線を維持します。新たに入力された未変換部分と未確定ローマ字は従来の表示を維持します。通常変換では選択文節を強調し、Zenz 補正結果の表示も従来どおりです。文節境界や下線の描画は入力先のアプリに依存し、macOS の AppKit 系アプリなどでは文節間の隙間が表示されない場合があります。
+
 入力途中の不要な中間変換表示を抑えるため、この fork では文字入力後に短い設定可能なデバウンス時間を挟んでからライブ変換を実行します。`に`、`を`、`が` のような助詞として使われやすい入力を誤って漢字化しないように、デフォルトでは 1 文字だけの未確定文字列ではライブ変換を行いません。ライブ変換を開始する最小文字数は設定画面から変更できます。
 
 また、`え~`、`えー`、`ん？` のように、かな1文字の後ろに装飾的な記号だけが続く場合もライブ変換を抑制します。これにより、入力途中の `え~` が `絵～` のように短すぎる漢字候補へ変換される挙動を避けます。
@@ -933,6 +936,14 @@ Conversion + Ctrl Shift Space -> ForceZenzLiveCorrectionWithoutFeedback
 ### ライブ変換・Zenz補正中のキー設定
 
 キー設定には「ライブ変換中」（`LiveConversion`）と「Zenz補正中」（`ZenzConversion`）があります。前者は Mozc のライブ変換中、後者は Zenz の補正結果が表示されている間に適用されます。
+
+#### ライブ変換中の文字種変換と文節選択
+
+ライブ変換で表示されている文字列に対して、明示的な文節選択を行う前に文字種変換（標準キー設定の F6〜F10 など）を実行すると、元の入力全体が対象になります。Esc で読みへ戻してから操作する必要はありません。ライブ変換から移行した Zenz 補正結果の表示中も同様です。通常変換へ移行した後は従来どおり選択文節が対象になります。
+
+横書きで標準の文節移動に対応するキー設定では、ライブ変換中の最初の Left は第1文節を、Right は第2文節（複数文節の場合）を選択して通常変換へ移行します。その後の文節移動は従来の動作を維持します。実際のキーはキー設定によって異なります。
+
+非常に長い入力などで全体の文字種変換が成立しない場合は、先頭文節だけを変換した状態にはせず、元の読みへ戻します。
 
 #### ライブ変換中のサジェストの選択・確定
 
@@ -1483,6 +1494,7 @@ Main branches
 Main features added in this fork
 --------------------------------
 
+- Applies script and width conversion (such as F6–F10 in the standard keymap) to the entire live preedit until explicit clause selection, preserves ordinary clause-level conversion, and improves live-converted clause presentation on Windows / macOS
 - Adds candidate pinning on Windows / macOS: right-click an ordinary conversion candidate to pin or unpin it, promote it immediately to the first position, show a `固` marker, and persist the preference per reading across restarts
 - Adds typing sounds on Windows / macOS for supported keystrokes while the IME is on, with 30 built-in presets, up to 8 custom sounds, volume control, and hover previews; settings take effect on Apply or OK
 - Adds an option to display ambiguous romaji rules before the input is fully disambiguated
@@ -1883,6 +1895,8 @@ The inspector GUI is available on Windows / macOS; an equivalent Linux interface
 ### Live conversion
 
 With live conversion enabled, Mozc automatically converts the current composition without committing it immediately.
+
+On Windows / macOS, ordinary Mozc live-converted clauses use thin solid underlines. Retained Mozc clauses keep their thin underlines while subsequent input awaits the next conversion result. New unconverted input and unresolved Roman input retain their existing presentation. Ordinary conversion highlights the selected clause, and Zenz correction keeps its existing presentation. Actual underline and clause-boundary rendering depends on the host application; for example, AppKit-based macOS applications may not show gaps between clauses.
 
 To reduce distracting intermediate conversions, this fork applies live conversion after a short configurable debounce delay instead of converting every character immediately. By default, single-character compositions are not live-converted, because they are often particles such as `に`, `を`, or `が`. The minimum number of characters required to start live conversion can be changed from the config dialog.
 
@@ -2517,6 +2531,14 @@ Note: Selected-text reconversion (`ReconvertSelectionOrInsertSpace`) is Windows-
 ### Key bindings during live conversion and Zenz correction
 
 The keymap editor includes **Live converting** (`LiveConversion`) and **Zenz correction** (`ZenzConversion`). The first applies while Mozc live conversion is active; the second applies while a Zenz correction is displayed.
+
+#### Script and width conversion and clause selection during live conversion
+
+Before explicitly selecting a clause in a live-converted preedit, a transliteration command (such as F6–F10 in the standard keymap) applies to the entire original input. There is no need to press Esc to restore the reading first. This also applies when a Zenz correction originating from live conversion is displayed. After entering ordinary conversion, transliteration targets the selected clause as before.
+
+With standard clause-navigation bindings in horizontal writing, the first Left selects the first clause and the first Right selects the second clause (when multiple clauses exist), entering ordinary conversion. Subsequent clause navigation retains its existing behavior. Actual keys depend on the active keymap.
+
+If whole-preedit transliteration cannot be completed, for example because the input is very long, Mozkey restores the original reading rather than transliterating only the first clause.
 
 #### Selecting and committing visible suggestions during live conversion
 

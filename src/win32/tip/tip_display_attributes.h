@@ -88,6 +88,19 @@ class TipDisplayAttributeConverted : public TipDisplayAttribute {
   static const GUID& guid();
 };
 
+// Non-selected converted clauses. Alternate GUIDs keep adjacent ranges
+// distinguishable even when their visible attributes are identical.
+class TipDisplayAttributeClause : public TipDisplayAttribute {
+ public:
+  TipDisplayAttributeClause(bool whole, bool alternate);
+  STDMETHODIMP GetAttributeInfo(
+      TF_DISPLAYATTRIBUTE* absl_nullable attribute) override;
+  static const GUID& guid(bool whole, bool alternate);
+
+ private:
+  bool whole_;
+};
+
 // Represents an applied Zenz live-correction preedit on Windows TSF.
 class TipDisplayAttributeZenzLiveCorrection : public TipDisplayAttribute {
  public:

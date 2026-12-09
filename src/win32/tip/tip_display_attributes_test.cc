@@ -33,6 +33,7 @@
 #include <msctf.h>
 #include <wil/resource.h>
 
+#include <initializer_list>
 #include <string_view>
 
 #include "config/config_handler.h"
@@ -87,6 +88,38 @@ MATCHER_P(IsSameColor, color, "") {
 
 class TipDisplayAttributesConfigTest
     : public testing::TestWithTempUserProfile {};
+
+TEST_F(TipDisplayAttributesConfigTest, ConvertedClauseIdentityAndThinUnderline) {
+  for (bool whole : {false, true}) {
+    TipDisplayAttributeClause first(whole, false);
+    TipDisplayAttributeClause second(whole, true);
+    GUID first_guid, second_guid;
+    ASSERT_EQ(first.GetGUID(&first_guid), S_OK);
+    ASSERT_EQ(second.GetGUID(&second_guid), S_OK);
+    EXPECT_FALSE(::IsEqualGUID(first_guid, second_guid));
+    TF_DISPLAYATTRIBUTE a, b;
+    ASSERT_EQ(first.GetAttributeInfo(&a), S_OK);
+    ASSERT_EQ(second.GetAttributeInfo(&b), S_OK);
+    EXPECT_EQ(a.bAttr, TF_ATTR_CONVERTED);
+    EXPECT_EQ(b.bAttr, TF_ATTR_CONVERTED);
+    EXPECT_EQ(a.lsStyle, TF_LS_SOLID);
+    EXPECT_EQ(b.lsStyle, TF_LS_SOLID);
+    EXPECT_FALSE(a.fBoldLine);
+    EXPECT_FALSE(b.fBoldLine);
+    EXPECT_THAT(b.crText, IsSameColor(a.crText));
+    EXPECT_THAT(b.crBk, IsSameColor(a.crBk));
+    EXPECT_THAT(b.crLine, IsSameColor(a.crLine));
+  }
+}
+
+TEST_F(TipDisplayAttributesConfigTest, FocusedConversionRemainsBold) {
+  TipDisplayAttributeConverted attribute;
+  TF_DISPLAYATTRIBUTE info = {};
+  ASSERT_EQ(attribute.GetAttributeInfo(&info), S_OK);
+  EXPECT_EQ(info.lsStyle, TF_LS_SOLID);
+  EXPECT_TRUE(info.fBoldLine);
+  EXPECT_EQ(info.bAttr, TF_ATTR_TARGET_CONVERTED);
+}
 
 TEST(TipDisplayAttributesTest, BasicTest) {
   TestableTipDisplayAttribute attribute(kTestGuid, kTestAttribute,

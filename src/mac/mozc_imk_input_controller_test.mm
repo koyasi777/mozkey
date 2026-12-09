@@ -36,6 +36,7 @@
 
 #include <objc/objc-class.h>
 
+#include <initializer_list>
 #include <memory>
 #include <string>
 #include <utility>
@@ -196,6 +197,25 @@
 }
 @end
 
+// Record the actual native dictionaries instead of assuming that IMK assigns
+// the same marked-clause attribute on every OS version or every call.
+@interface StyleRecordingInputController : MozcImkInputController
+@property(nonatomic, strong) NSMutableArray<NSDictionary *> *recordedStyles;
+@end
+
+@implementation StyleRecordingInputController
+- (NSDictionary *)markForStyle:(NSInteger)style atRange:(NSRange)range {
+  NSDictionary *attributes = [super markForStyle:style atRange:range];
+  if (self.recordedStyles != nil) {
+    [self.recordedStyles addObject:@{
+      @"style" : @(style), @"range" : [NSValue valueWithRange:range],
+      @"attributes" : attributes == nil ? @{} : [attributes copy]
+    }];
+  }
+  return attributes;
+}
+@end
+
 namespace mozc {
 namespace {
 
@@ -278,7 +298,7 @@ class MozcImkInputControllerTest : public testing::Test {
 
   void SetUpController() {
     // Initialize MozcImkInputController for testing by setting initWithServer to nil.
-    controller_ = [[MozcImkInputController alloc] initWithServer:nil
+    controller_ = [[StyleRecordingInputController alloc] initWithServer:nil
                                                         delegate:nil
                                                           client:mock_client_];
     mock_server_.expectedController = controller_;
@@ -494,6 +514,244 @@ TEST_F(MozcImkInputControllerTest,
   EXPECT_EQ([[actual attributesAtIndex:0 effectiveRange:nullptr] count], 0);
   EXPECT_EQ([[actual attributesAtIndex:4 effectiveRange:nullptr] count], 0);
   EXPECT_EQ([mock_client_ getCounter:"attributesForCharacterIndex:lineHeightRectangle:"], 0);
+}
+
+TEST_F(MozcImkInputControllerTest, TransliterationScopePreservesNativeStyles) {
+  commands::Output output;
+  output.set_consumed(true);
+  commands::Preedit* preedit = output.mutable_preedit();
+  // Eight clauses exercise ordinals that used to collide with TSM selected
+  // raw/converted text and block-fill styles. Include a surrogate pair.
+  preedit->set_cursor(6);
+  for (int i = 0; i < 8; ++i) {
+    auto* segment = preedit->add_segment();
+    segment->set_annotation(i == 4 ? commands::Preedit::Segment::HIGHLIGHT
+                                   : commands::Preedit::Segment::UNDERLINE);
+    segment->set_value(i == 0 ? "😀あ" : "い");
+    segment->set_value_length(i == 0 ? 2 : 1);
+  }
+  StyleRecordingInputController *recorder =
+      (StyleRecordingInputController *)controller_;
+  for (bool whole : {true, false}) {
+    recorder.recordedStyles = [NSMutableArray array];
+    output.set_live_conversion(whole);
+    preedit->set_transliteration_scope(
+        whole ? commands::Preedit::TRANSLITERATION_SCOPE_WHOLE
+              : commands::Preedit::TRANSLITERATION_SCOPE_FOCUSED);
+    [controller_ processOutput:&output client:mock_client_];
+    NSAttributedString* actual = [controller_ composedString:nil];
+    ASSERT_EQ([actual length], 10);
+    NSArray<NSDictionary *> *calls = recorder.recordedStyles;
+    // Both modes request native attributes for each UTF-16 clause range.
+    // Whole preview never requests selected converted text, even if the
+    // engine marks a segment HIGHLIGHT. Equal dictionaries may coalesce.
+    ASSERT_EQ([calls count], 10);
+    for (NSUInteger i = 0; i < 8; ++i) {
+      const NSUInteger offset = i == 0 ? 0 : i + 2;
+      const NSUInteger length = i == 0 ? 3 : 1;
+      const bool selected = !whole && i == 4;
+      NSDictionary *call = calls[i + 2];
+      EXPECT_EQ([call[@"style"] integerValue],
+                selected ? kTSMHiliteSelectedConvertedText : kTSMHiliteConvertedText);
+      EXPECT_TRUE(NSEqualRanges([call[@"range"] rangeValue],
+                                NSMakeRange(offset, length)));
+      NSMutableDictionary *expected = [call[@"attributes"] mutableCopy];
+      expected[NSUnderlineStyleAttributeName] =
+          @(selected ? NSUnderlineStyleThick : NSUnderlineStyleSingle);
+      // All native attributes except the requested underline style must
+      // survive unchanged. Adjacent equal dictionaries may legally coalesce.
+      for (NSUInteger j = offset; j < offset + length; ++j) {
+        EXPECT_TRUE([expected isEqualToDictionary:
+            [actual attributesAtIndex:j effectiveRange:nullptr]]);
+      }
+    }
+    EXPECT_TRUE(NSEqualRanges(mock_client_.lastMarkedSelectionRange,
+                              NSMakeRange(whole ? 10 : 7, 0)));
+  }
+  recorder.recordedStyles = nil;
+}
+
+TEST_F(MozcImkInputControllerTest, WholeLivePreviewUsesCollapsedUtf16Selection) {
+  commands::Preedit preedit;
+  preedit.set_transliteration_scope(
+      commands::Preedit::TRANSLITERATION_SCOPE_WHOLE);
+  preedit.set_cursor(1);
+  auto* segment = preedit.add_segment();
+  segment->set_annotation(commands::Preedit::Segment::HIGHLIGHT);
+  segment->set_value("😀あ");
+  segment->set_value_length(2);
+  segment = preedit.add_segment();
+  segment->set_annotation(commands::Preedit::Segment::UNDERLINE);
+  segment->set_value("n");
+  segment->set_value_length(1);
+  segment->set_is_pending_roman(true);
+  StyleRecordingInputController *recorder =
+      (StyleRecordingInputController *)controller_;
+  recorder.recordedStyles = [NSMutableArray array];
+  [controller_ updateComposedString:&preedit liveConversion:true];
+  EXPECT_TRUE(NSEqualRanges(mock_client_.lastMarkedSelectionRange,
+                            NSMakeRange(4, 0)));
+  NSAttributedString* actual = [controller_ composedString:nil];
+  ASSERT_EQ([actual length], 4);
+  ASSERT_EQ([recorder.recordedStyles count], 3);
+  NSDictionary *call = recorder.recordedStyles[2];
+  EXPECT_EQ([call[@"style"] integerValue], kTSMHiliteConvertedText);
+  EXPECT_TRUE(NSEqualRanges([call[@"range"] rangeValue], NSMakeRange(0, 3)));
+  NSMutableDictionary *expected = [call[@"attributes"] mutableCopy];
+  expected[NSUnderlineStyleAttributeName] = @(NSUnderlineStyleSingle);
+  for (NSUInteger j = 0; j < 3; ++j) {
+    EXPECT_TRUE([expected isEqualToDictionary:
+        [actual attributesAtIndex:j effectiveRange:nullptr]]);
+  }
+  EXPECT_EQ([[actual attributesAtIndex:3 effectiveRange:nullptr] count], 0);
+  // Single and multiple ordinary live clauses have the same thin styling.
+  preedit.mutable_segment()->RemoveLast();
+  recorder.recordedStyles = [NSMutableArray array];
+  [controller_ updateComposedString:&preedit liveConversion:true];
+  ASSERT_EQ([recorder.recordedStyles count], 3);
+  actual = [controller_ composedString:nil];
+  ASSERT_EQ([actual length], 3);
+  call = recorder.recordedStyles[2];
+  EXPECT_EQ([call[@"style"] integerValue], kTSMHiliteConvertedText);
+  EXPECT_TRUE(NSEqualRanges([call[@"range"] rangeValue], NSMakeRange(0, 3)));
+  expected = [call[@"attributes"] mutableCopy];
+  expected[NSUnderlineStyleAttributeName] = @(NSUnderlineStyleSingle);
+  for (NSUInteger j = 0; j < [actual length]; ++j) {
+    EXPECT_TRUE([expected isEqualToDictionary:
+        [actual attributesAtIndex:j effectiveRange:nullptr]]);
+  }
+  EXPECT_TRUE(NSEqualRanges(mock_client_.lastMarkedSelectionRange,
+                            NSMakeRange(3, 0)));
+  // Restore pending input to exercise the same text outside whole scope.
+  segment = preedit.add_segment();
+  segment->set_annotation(commands::Preedit::Segment::UNDERLINE);
+  segment->set_value("n");
+  segment->set_value_length(1);
+  segment->set_is_pending_roman(true);
+  // The same text outside whole scope retains the legacy
+  // unspecified-selection behavior.
+  preedit.clear_transliteration_scope();
+  [controller_ updateComposedString:&preedit liveConversion:true];
+  EXPECT_TRUE(NSEqualRanges(mock_client_.lastMarkedSelectionRange,
+                            NSMakeRange(NSNotFound, 0)));
+  // Ordinary conversion continues to use the engine's UTF-16 cursor.
+  preedit.set_transliteration_scope(
+      commands::Preedit::TRANSLITERATION_SCOPE_FOCUSED);
+  [controller_ updateComposedString:&preedit liveConversion:false];
+  EXPECT_TRUE(NSEqualRanges(mock_client_.lastMarkedSelectionRange,
+                            NSMakeRange(2, 0)));
+  recorder.recordedStyles = nil;
+}
+
+TEST_F(MozcImkInputControllerTest, PendingLivePreviewRetainsMozcClauseStyles) {
+  commands::Output output;
+  output.set_consumed(true);
+  output.set_live_conversion(true);
+  output.set_live_conversion_pending(true);
+  commands::Preedit* preedit = output.mutable_preedit();
+  preedit->set_cursor(5);
+  auto* segment = preedit->add_segment();
+  segment->set_annotation(commands::Preedit::Segment::HIGHLIGHT);
+  segment->set_value("😀あ");
+  segment->set_value_length(2);
+  segment->set_is_stable_mozc_clause(true);
+  segment = preedit->add_segment();
+  segment->set_annotation(commands::Preedit::Segment::UNDERLINE);
+  segment->set_value("い");
+  segment->set_value_length(1);
+  segment->set_is_stable_mozc_clause(true);
+  segment = preedit->add_segment();
+  segment->set_annotation(commands::Preedit::Segment::UNDERLINE);
+  segment->set_value("う");
+  segment->set_value_length(1);
+  segment = preedit->add_segment();
+  segment->set_annotation(commands::Preedit::Segment::UNDERLINE);
+  segment->set_value("k");
+  segment->set_value_length(1);
+  segment->set_is_pending_roman(true);
+
+  StyleRecordingInputController* recorder =
+      (StyleRecordingInputController*)controller_;
+  // Pending Mozc and deferred Zenz may share the same retained presentation.
+  for (bool deferred : {false, true}) {
+    output.set_live_conversion_pending(!deferred);
+    output.set_zenz_live_correction_pending(deferred);
+    recorder.recordedStyles = [NSMutableArray array];
+    [controller_ processOutput:&output client:mock_client_];
+    NSAttributedString* actual = [controller_ composedString:nil];
+    ASSERT_EQ([actual length], 6);
+    ASSERT_EQ([recorder.recordedStyles count], 4);
+    for (NSUInteger i = 0; i < 2; ++i) {
+      const NSRange range = i == 0 ? NSMakeRange(0, 3) : NSMakeRange(3, 1);
+      NSDictionary* call = recorder.recordedStyles[i + 2];
+      EXPECT_EQ([call[@"style"] integerValue], kTSMHiliteConvertedText);
+      EXPECT_TRUE(NSEqualRanges([call[@"range"] rangeValue], range));
+      NSMutableDictionary* expected = [call[@"attributes"] mutableCopy];
+      expected[NSUnderlineStyleAttributeName] = @(NSUnderlineStyleSingle);
+      for (NSUInteger j = range.location; j < NSMaxRange(range); ++j) {
+        EXPECT_TRUE([expected isEqualToDictionary:
+            [actual attributesAtIndex:j effectiveRange:nullptr]]);
+      }
+    }
+    for (NSUInteger j = 4; j < 6; ++j) {
+      EXPECT_EQ([[actual attributesAtIndex:j effectiveRange:nullptr] count], 0);
+    }
+    EXPECT_TRUE(NSEqualRanges(mock_client_.lastMarkedSelectionRange,
+                              NSMakeRange(6, 0)));
+  }
+  // A raw-only preview must still use the existing unspecified selection.
+  for (auto& current : *preedit->mutable_segment()) {
+    current.clear_is_stable_mozc_clause();
+  }
+  recorder.recordedStyles = [NSMutableArray array];
+  [controller_ processOutput:&output client:mock_client_];
+  ASSERT_EQ([recorder.recordedStyles count], 2);
+  EXPECT_TRUE(NSEqualRanges(mock_client_.lastMarkedSelectionRange,
+                            NSMakeRange(NSNotFound, 0)));
+  recorder.recordedStyles = nil;
+}
+
+TEST_F(MozcImkInputControllerTest, SingleLiveClausePreservesZenzPresentation) {
+  commands::Output output;
+  output.set_consumed(true);
+  output.set_live_conversion(true);
+  commands::Preedit *preedit = output.mutable_preedit();
+  preedit->set_transliteration_scope(
+      commands::Preedit::TRANSLITERATION_SCOPE_WHOLE);
+  preedit->set_cursor(2);
+  auto *segment = preedit->add_segment();
+  segment->set_annotation(commands::Preedit::Segment::HIGHLIGHT);
+  segment->set_value("😀あ");
+  segment->set_value_length(2);
+  StyleRecordingInputController *recorder =
+      (StyleRecordingInputController *)controller_;
+  // Ordinary preview -> applied Zenz -> ordinary preview again. No style
+  // from a previous output should leak into the next marked text.
+  for (bool zenz_applied : {false, true, false}) {
+    output.set_zenz_live_correction_applied(zenz_applied);
+    recorder.recordedStyles = [NSMutableArray array];
+    [controller_ processOutput:&output client:mock_client_];
+    NSAttributedString *actual = [controller_ composedString:nil];
+    ASSERT_EQ([actual length], 3);
+    EXPECT_TRUE([[actual string] isEqualToString:@"😀あ"]);
+    EXPECT_TRUE(NSEqualRanges(mock_client_.lastMarkedSelectionRange,
+                              NSMakeRange(3, 0)));
+    ASSERT_EQ([recorder.recordedStyles count], zenz_applied ? 2 : 3);
+    NSDictionary *expected = @{};
+    if (!zenz_applied) {
+      NSDictionary *call = recorder.recordedStyles[2];
+      EXPECT_EQ([call[@"style"] integerValue], kTSMHiliteConvertedText);
+      EXPECT_TRUE(NSEqualRanges([call[@"range"] rangeValue], NSMakeRange(0, 3)));
+      NSMutableDictionary *clause = [call[@"attributes"] mutableCopy];
+      clause[NSUnderlineStyleAttributeName] = @(NSUnderlineStyleSingle);
+      expected = clause;
+    }
+    for (NSUInteger j = 0; j < [actual length]; ++j) {
+      EXPECT_TRUE([expected isEqualToDictionary:
+          [actual attributesAtIndex:j effectiveRange:nullptr]]);
+    }
+  }
+  recorder.recordedStyles = nil;
 }
 
 TEST_F(MozcImkInputControllerTest, ProcessOutputAppliesLiveConversionPresentation) {

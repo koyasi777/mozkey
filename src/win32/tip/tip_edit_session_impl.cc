@@ -861,6 +861,17 @@ HRESULT UpdateComposition(TipTextService* text_service, ITfContext* context,
       attribute = text_service->pending_roman_attribute();
     } else if (output.zenz_live_correction_applied()) {
       attribute = text_service->zenz_live_correction_attribute();
+    } else if ((preedit.transliteration_scope() ==
+                    Preedit::TRANSLITERATION_SCOPE_WHOLE ||
+                (output.live_conversion() &&
+                 segment.is_stable_mozc_clause())) &&
+               (annotation == Preedit::Segment::UNDERLINE ||
+                annotation == Preedit::Segment::HIGHLIGHT)) {
+      attribute = text_service->clause_attribute(true, (i % 2) != 0);
+    } else if (annotation == Preedit::Segment::UNDERLINE &&
+               preedit.transliteration_scope() ==
+                   Preedit::TRANSLITERATION_SCOPE_FOCUSED) {
+      attribute = text_service->clause_attribute(false, (i % 2) != 0);
     } else if (annotation == Preedit::Segment::UNDERLINE) {
       attribute = text_service->input_attribute();
     } else if (annotation == Preedit::Segment::HIGHLIGHT) {

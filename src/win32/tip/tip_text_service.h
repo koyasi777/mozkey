@@ -78,6 +78,9 @@ class TipTextService : public IUnknown {
   // Returns the GUID atom for the display attributes.
   virtual TfGuidAtom input_attribute() const = 0;
   virtual TfGuidAtom converted_attribute() const = 0;
+  virtual TfGuidAtom clause_attribute(bool whole, bool /*alternate*/) const {
+    return whole ? converted_attribute() : input_attribute();
+  }
   // Defaults keep existing mocks/source users compatible.
   virtual TfGuidAtom zenz_live_correction_attribute() const {
     return TF_INVALID_GUIDATOM;
