@@ -18,53 +18,7 @@ concurrency:
 
 jobs:
   classify_changes:
-    name: Check whether the PR only changes Windows files
-    runs-on: ubuntu-latest
-    outputs:
-      windows_only: ${{ steps.changed_paths.outputs.windows_only }}
-    steps:
-      - name: Checkout the PR merge commit
-        id: checkout
-        if: github.event_name == 'pull_request'
-        continue-on-error: true
-        uses: actions/checkout@v6
-        with:
-          fetch-depth: 2
-          sparse-checkout: .github
-          persist-credentials: false
-
-      - name: Classify changed paths
-        id: changed_paths
-        if: steps.checkout.outcome == 'success'
-        shell: bash
-        env:
-          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
-          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-        run: |
-          windows_only=false
-          changed_paths="$RUNNER_TEMP/mozkey-changed-paths"
-
-          # Compare the merge result against its base. Treat renames as a
-          # deletion and an addition so that both paths are checked.
-          if parents=$(git rev-parse HEAD^1 HEAD^2) &&
-             [[ "$parents" == "$PR_BASE_SHA"$'\n'"$PR_HEAD_SHA" ]] &&
-             git diff --name-only --no-renames -z HEAD^1 HEAD > "$changed_paths" &&
-             [[ -s "$changed_paths" ]]; then
-            windows_only=true
-            while IFS= read -r -d '' path; do
-              case "$path" in
-                # src/bazel/win32 also defines targets used by macOS.
-                src/win32/*|.github/workflows/windows.yaml|.github/workflows/windows-release-candidate.yml)
-                  ;;
-                *)
-                  windows_only=false
-                  break
-                  ;;
-              esac
-            done < "$changed_paths"
-          fi
-
-          echo "windows_only=$windows_only" >> "$GITHUB_OUTPUT"
+    uses: ./.github/workflows/classify_windows_only_pr.yml
 
   build_and_verify_arm64:
     name: Build formal PKG and verify on Apple Silicon
