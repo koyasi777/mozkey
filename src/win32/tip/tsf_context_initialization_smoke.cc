@@ -67,7 +67,7 @@ bool CheckResult(HRESULT result, const char* operation) {
     return true;
   }
   fprintf(stderr,
-    "%s failed (0x%08lX)\n", 
+    "%s failed (0x%08lX)\n",
     operation, static_cast<unsigned long>(result)
   );
   return false;
@@ -441,7 +441,7 @@ int RunTest(bool restore, Action action, const wchar_t* expected) {
 
   ComPtr<ITfThreadMgrEventSink> mozkey_events;
   if (restore) {
-    // Mozkey keys its private state by ITfContext pointer. 
+    // Mozkey keys its private state by ITfContext pointer.
     // The left click retrieves the base context,
     // while focus handling uses the top context.
     ComPtr<ITfContext> base_context;
