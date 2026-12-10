@@ -325,9 +325,11 @@ the package / BUILD-CONTRACT / source-commit identities, and then verifies the
 exact same package artifact on a native Intel runner.
 
 The formal package gate runs for pull requests targeting `main`, pushes to
-`main`, and manual dispatch. It intentionally has no path filter: changes
-outside the runtime directory can still affect the final app/package graph, so
-the formal release boundary is validated as a whole.
+`main`, and manual dispatch. A pull request is exempt from the build and native
+tests when every changed path belongs to the workflow's Windows-only allowlist.
+The check names are preserved for branch protection. Other pull requests,
+pushes to `main`, and manual runs validate the complete package because changes
+outside the runtime directory can affect the final app and package.
 
 The generic `.github/workflows/macos.yaml` package jobs remain intentionally
 separate. They verify normal macOS buildability without requiring the
