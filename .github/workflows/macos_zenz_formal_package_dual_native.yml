@@ -53,7 +53,8 @@ jobs:
             windows_only=true
             while IFS= read -r -d '' path; do
               case "$path" in
-                src/win32/*|src/bazel/win32/*|.github/workflows/windows.yaml|.github/workflows/windows-release-candidate.yml)
+                # src/bazel/win32 also defines targets used by macOS.
+                src/win32/*|.github/workflows/windows.yaml|.github/workflows/windows-release-candidate.yml)
                   ;;
                 *)
                   windows_only=false
