@@ -126,6 +126,7 @@ Windows の `universal` MSI は、製品全体が x64 / ARM64 の両方でネイ
 主な追加機能
 ---------------------------
 
+- ライブ変換中は文節を明示的に選択するまで文字種変換（標準キー設定の F6〜F10 など）を未確定文字列全体に適用。通常変換の文節単位の操作を維持し、Windows / macOS では変換済み文節の下線表示を改善
 - Windows / macOS の通常変換候補を右クリックして「先頭に固定」または「固定を解除」。固定した候補を即座に第1候補へ移動し、「固」マークを表示。読みごとの固定内容をローカルに保存し、再起動後も維持
 - Windows / macOS 版に打鍵音を追加。IME ON 時のみ再生し、30 種類の標準音源、最大 8 種類のユーザー音源、音量調整、ホバー試聴に対応。設定変更は「適用」または「OK」で反映
 - 曖昧なローマ字規則でも途中表示できるオプションを追加
@@ -525,8 +526,8 @@ Mozkey 自体が API に接続したり、入力した読みを外部サービ�
 - 初期状態では無効です。最大32ファイルを登録できます。完全一致候補はファイル一覧の上から順に追加し、前方一致候補は完全一致候補の後に登録された読みの UTF-8 バイト順で追加します。同じ読みと候補の組み合わせは重複排除され、同じ候補文字列を繰り返し追加しません。
 - ファイルはバックグラウンドで監視され、通常は約3秒以内に変更が検出されます。再構築した辞書は完成後に公開し、変換側は再構築中も公開済みの辞書を利用できます。変換時の辞書検索でファイルを読み込むことはなく、Mozkey は登録元の TSV を書き換えません。
 - 読み込みに失敗した場合（ファイルが一時的に消失した場合を含む）は、そのファイルの最後に正常に読み込んだ内容を保持します。登録解除または機能の無効化によって外部辞書の寄与を停止できます。
-- 通常の変換対象全体の読み（最大16文節）を照合します。入力途中の文節だけを対象とする検索や、中間一致・曖昧一致、語彙の形態素解析への追加、予測・サジェスト用の辞書ではありません。
-- 前方一致は3文字（Unicode コードポイント）以上で、前方一致を許可したファイルの登録語が対象です。1回の検索につき最大10候補、最大256件の候補参照を調べるため、10件未満になる場合もあります。完全一致候補の上限はこれとは別に64件です。
+- 通常の変換対象全体の読み（最大16文節）を照合します。ローマ字入力では、同じ変換対象に対応する解決前のASCII入力文字列も追加で照合します。例えば、TSVの読みを `abc` にすると、ひらがなモードで `abc` と入力して通常変換できます。大文字・小文字は区別します。読みの完全一致、解決前入力の完全一致、読みの前方一致、解決前入力の前方一致の順に候補を追加し、重複を除きます。入力途中の文節だけを対象とする検索や、中間一致・曖昧一致、語彙の形態素解析への追加、予測・サジェスト用の辞書ではありません。
+- 前方一致は3文字（Unicode コードポイント）以上で、前方一致を許可したファイルの登録語が対象です。両方の検索キーを合わせて最大10候補、最大256件の候補参照を調べるため、10件未満になる場合もあります。完全一致候補の上限は両方を合わせて別に64件です。
 - 設定画面の「状態」はファイルの存在・読み取り可否を示すもので、TSV の解析成功を保証するものではありません。
 - 通常の第1候補を維持します。新たに追加した外部辞書候補は学習・表記展開・候補の加工を抑制します。既存の通常候補と重複する場合は通常候補を保持します。
 - シークレットモード、パスワード入力欄、OS が通知するプライベート入力状態では外部辞書候補を追加しません。
@@ -550,7 +551,7 @@ Mozkey 自体が API に接続したり、入力した読みを外部サービ�
 
 管理画面では検索・並べ替え・複数行の削除に加え、UTF-8 の TSV（`input` / `preferred` / `mode` / `enabled` の4列）と JSON（`schema_version: 1`、`rules` 配列）のインポート・エクスポートが可能です。推奨語彙の自動更新では**未編集のシステム管理語だけ**を同期し、編集・削除した語やカスタム語は原則として保持します。自動更新は OFF にできます。管理画面での変更は、親の設定画面で **「適用」** を押して保存してください。
 
-入力側は小文字 ASCII の `a`～`z` のみ（2～64文字）、優先表記は空白なしの印字可能 ASCII（1～128文字）、登録件数は最大4,096件です。数字・ハイフン・記号を含む**打鍵列**、未登録語の推測判定、あらゆる日本語との衝突回避には対応していません。パスワード欄や対象外の入力モードでは適用されません。**新規・既存プロファイルのどちらも、有効フラグが未設定なら有効**になります。明示的に保存した ON / OFF は維持されます。
+入力側は小文字 ASCII の `a`～`z` のみ（2～64文字）、優先表記は印字可能 ASCII（1～128文字、内部の半角スペースは可、前後の空白は不可。例：`visualstudio` → `Visual Studio`）、登録件数は最大4,096件です。数字・ハイフン・記号を含む**打鍵列**、未登録語の推測判定、あらゆる日本語との衝突回避には対応していません。パスワード欄や対象外の入力モードでは適用されません。**新規・既存プロファイルのどちらも、有効フラグが未設定なら有効**になります。明示的に保存した ON / OFF は維持されます。
 
 ### 辞書コスト検索（Windows / macOS・読み取り専用）
 
@@ -568,6 +569,8 @@ Windows / macOS 版では、**Mozkey の設定画面 →「辞書」タブ → �
 ### ライブ変換
 
 ライブ変換を有効にすると、スペースキーを押さなくても、入力中の未確定文字列が自動で変換されます。
+
+Windows / macOS では、通常の Mozc ライブ変換結果の各文節を細い実線で表示し、入力を続けて次の変換結果を待つ間も、保持された Mozc の変換済み文節は細い実線を維持します。新たに入力された未変換部分と未確定ローマ字は従来の表示を維持します。通常変換では選択文節を強調し、Zenz 補正結果の表示も従来どおりです。文節境界や下線の描画は入力先のアプリに依存し、macOS の AppKit 系アプリなどでは文節間の隙間が表示されない場合があります。
 
 入力途中の不要な中間変換表示を抑えるため、この fork では文字入力後に短い設定可能なデバウンス時間を挟んでからライブ変換を実行します。`に`、`を`、`が` のような助詞として使われやすい入力を誤って漢字化しないように、デフォルトでは 1 文字だけの未確定文字列ではライブ変換を行いません。ライブ変換を開始する最小文字数は設定画面から変更できます。
 
@@ -933,6 +936,14 @@ Conversion + Ctrl Shift Space -> ForceZenzLiveCorrectionWithoutFeedback
 ### ライブ変換・Zenz補正中のキー設定
 
 キー設定には「ライブ変換中」（`LiveConversion`）と「Zenz補正中」（`ZenzConversion`）があります。前者は Mozc のライブ変換中、後者は Zenz の補正結果が表示されている間に適用されます。
+
+#### ライブ変換中の文字種変換と文節選択
+
+ライブ変換で表示されている文字列に対して、明示的な文節選択を行う前に文字種変換（標準キー設定の F6〜F10 など）を実行すると、元の入力全体が対象になります。Esc で読みへ戻してから操作する必要はありません。ライブ変換から移行した Zenz 補正結果の表示中も同様です。通常変換へ移行した後は従来どおり選択文節が対象になります。
+
+横書きで標準の文節移動に対応するキー設定では、ライブ変換中の最初の Left は第1文節を、Right は第2文節（複数文節の場合）を選択して通常変換へ移行します。その後の文節移動は従来の動作を維持します。実際のキーはキー設定によって異なります。
+
+非常に長い入力などで全体の文字種変換が成立しない場合は、先頭文節だけを変換した状態にはせず、元の読みへ戻します。
 
 #### ライブ変換中のサジェストの選択・確定
 
@@ -1483,6 +1494,7 @@ Main branches
 Main features added in this fork
 --------------------------------
 
+- Applies script and width conversion (such as F6–F10 in the standard keymap) to the entire live preedit until explicit clause selection, preserves ordinary clause-level conversion, and improves live-converted clause presentation on Windows / macOS
 - Adds candidate pinning on Windows / macOS: right-click an ordinary conversion candidate to pin or unpin it, promote it immediately to the first position, show a `固` marker, and persist the preference per reading across restarts
 - Adds typing sounds on Windows / macOS for supported keystrokes while the IME is on, with 30 built-in presets, up to 8 custom sounds, volume control, and hover previews; settings take effect on Apply or OK
 - Adds an option to display ambiguous romaji rules before the input is fully disambiguated
@@ -1840,8 +1852,8 @@ Old information may remain after a fetch or read failure, so the external progra
 - Disabled by default. Register up to 32 files. Exact candidates are added in file-list order, followed by prefix candidates in UTF-8 byte order of registered readings. Duplicate reading/candidate pairs are removed, and identical candidate strings are not inserted repeatedly.
 - Files are monitored in the background, normally detecting changes within about three seconds. Rebuilt dictionaries are published only when complete; conversion can continue using the published dictionary during rebuilding. Dictionary lookup performs no file I/O, and Mozkey does not modify the registered TSV files.
 - On a read failure, including temporary file disappearance, the last successfully loaded contents of that file are retained. Unregister the file or disable the feature to remove its contribution.
-- Matches against the entire normal conversion reading (up to 16 segments), not individual segments within the composition. This is not a substring-match, fuzzy-match, morphological, prediction, or suggestion dictionary.
-- Prefix matching requires at least three Unicode code points and applies only to registered readings in opted-in files. Each lookup returns up to ten prefix candidates and examines at most 256 candidate references, so fewer than ten may be returned. The separate exact-match limit is 64 candidates.
+- Matches against the entire normal conversion reading (up to 16 segments). In Roman input mode it also matches the unresolved ASCII input for that same full composition, so a TSV key of `abc` can be used by typing `abc` in hiragana mode and invoking normal conversion. Matching is case-sensitive. Reading exact matches precede raw exact matches, followed by reading prefix matches and raw prefix matches, with duplicates removed. This is not a substring-match, fuzzy-match, morphological, prediction, or suggestion dictionary.
+- Prefix matching requires at least three Unicode code points and applies only to registered readings in opted-in files. Both lookup keys share a limit of ten prefix candidates and 256 inspected candidate references, so fewer than ten may be returned. The separate combined exact-match limit is 64 candidates.
 - The status column indicates whether a file exists and is readable, not whether its TSV contents were parsed successfully.
 - Preserves the normal top candidate. Newly inserted external candidates are excluded from learning, variant expansion, and modification. Identical existing normal candidates are retained rather than duplicated.
 - External candidates are not added in incognito mode, password fields, or private-input contexts reported by the OS.
@@ -1865,7 +1877,7 @@ When `chatgpt` is configured as candidate-only, its trigger can leave a trailing
 
 The management dialog supports filtering, sorting, multirow deletion, UTF-8 TSV (`input`, `preferred`, `mode`, `enabled`), and JSON import/export (`schema_version: 1` with a `rules` array). Automatic catalog updates reconcile **untouched system-managed entries** while preserving edited, deleted, and custom entries; updates can be disabled. To persist changes, click **Apply** in the parent configuration dialog.
 
-Triggers are lowercase ASCII `a`–`z` only (2–64 characters); preferred spellings are printable ASCII without spaces (1–128 characters), with at most 4,096 rules. Trigger strings containing digits, hyphens, or punctuation are not supported. No automatic language inference or universal romaji-conflict prevention is claimed. Password fields and excluded input modes are not affected. For both new and existing profiles, the feature is **enabled by default when the feature flag is unset**. Explicitly saved ON/OFF choices are preserved.
+Triggers are lowercase ASCII `a`–`z` only (2–64 characters); preferred spellings are printable ASCII (1–128 characters, with internal ASCII spaces allowed but no leading or trailing spaces, e.g. `visualstudio` → `Visual Studio`), with at most 4,096 rules. Trigger strings containing digits, hyphens, or punctuation are not supported. No automatic language inference or universal romaji-conflict prevention is claimed. Password fields and excluded input modes are not affected. For both new and existing profiles, the feature is **enabled by default when the feature flag is unset**. Explicitly saved ON/OFF choices are preserved.
 
 ### Dictionary cost inspector (Windows / macOS, read-only)
 
@@ -1883,6 +1895,8 @@ The inspector GUI is available on Windows / macOS; an equivalent Linux interface
 ### Live conversion
 
 With live conversion enabled, Mozc automatically converts the current composition without committing it immediately.
+
+On Windows / macOS, ordinary Mozc live-converted clauses use thin solid underlines. Retained Mozc clauses keep their thin underlines while subsequent input awaits the next conversion result. New unconverted input and unresolved Roman input retain their existing presentation. Ordinary conversion highlights the selected clause, and Zenz correction keeps its existing presentation. Actual underline and clause-boundary rendering depends on the host application; for example, AppKit-based macOS applications may not show gaps between clauses.
 
 To reduce distracting intermediate conversions, this fork applies live conversion after a short configurable debounce delay instead of converting every character immediately. By default, single-character compositions are not live-converted, because they are often particles such as `に`, `を`, or `が`. The minimum number of characters required to start live conversion can be changed from the config dialog.
 
@@ -2517,6 +2531,14 @@ Note: Selected-text reconversion (`ReconvertSelectionOrInsertSpace`) is Windows-
 ### Key bindings during live conversion and Zenz correction
 
 The keymap editor includes **Live converting** (`LiveConversion`) and **Zenz correction** (`ZenzConversion`). The first applies while Mozc live conversion is active; the second applies while a Zenz correction is displayed.
+
+#### Script and width conversion and clause selection during live conversion
+
+Before explicitly selecting a clause in a live-converted preedit, a transliteration command (such as F6–F10 in the standard keymap) applies to the entire original input. There is no need to press Esc to restore the reading first. This also applies when a Zenz correction originating from live conversion is displayed. After entering ordinary conversion, transliteration targets the selected clause as before.
+
+With standard clause-navigation bindings in horizontal writing, the first Left selects the first clause and the first Right selects the second clause (when multiple clauses exist), entering ordinary conversion. Subsequent clause navigation retains its existing behavior. Actual keys depend on the active keymap.
+
+If whole-preedit transliteration cannot be completed, for example because the input is very long, Mozkey restores the original reading rather than transliterating only the first clause.
 
 #### Selecting and committing visible suggestions during live conversion
 

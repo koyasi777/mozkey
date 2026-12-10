@@ -131,41 +131,56 @@ std::vector<std::string> ExternalDictionaryManager::LookupExact(
 }
 
 std::vector<std::string> ExternalDictionaryManager::Snapshot::LookupPrefix(
-    absl::string_view key) const {
-  if (prefix_entries.empty() || !IsValidField(key, kMaxKeyBytes)) return {};
-  size_t code_points = 0;
-  for (unsigned char c : key) {
-    if ((c & 0xc0) != 0x80) ++code_points;
-  }
-  if (code_points < kMinPrefixCodePoints) return {};
-
+    absl::string_view key, absl::string_view secondary_key) const {
+  if (prefix_entries.empty()) return {};
   std::vector<std::string> result;
   const auto exact = entries.find(std::string(key));
-  auto it = std::lower_bound(
-      prefix_entries.begin(), prefix_entries.end(), key,
-      [](const PrefixEntry& entry, absl::string_view prefix) {
-        return absl::string_view(entry.key) < prefix;
-      });
+  const auto secondary_exact = entries.find(std::string(secondary_key));
   size_t visits = 0;
-  for (; it != prefix_entries.end() &&
-         absl::string_view(it->key).starts_with(key); ++it) {
-    if (absl::string_view(it->key) == key) continue;
-    const auto& values = entries.at(it->key);
-    for (size_t index : it->value_indices) {
-      if (visits == kMaxPrefixValueVisits) return result;
-      ++visits;
-      const std::string& value = values[index];
-      if (exact != entries.end() &&
-          std::find(exact->second.begin(), exact->second.end(), value) !=
-              exact->second.end()) {
-        continue;
-      }
-      if (std::find(result.begin(), result.end(), value) != result.end()) {
-        continue;
-      }
-      result.push_back(value);
-      if (result.size() == kMaxPrefixResults) return result;
+  const auto contains_exact = [&](const std::string& value) {
+    return (exact != entries.end() &&
+            std::find(exact->second.begin(), exact->second.end(), value) !=
+                exact->second.end()) ||
+           (secondary_exact != entries.end() &&
+            std::find(secondary_exact->second.begin(),
+                      secondary_exact->second.end(), value) !=
+                secondary_exact->second.end());
+  };
+  const auto append_prefix = [&](absl::string_view query) {
+    if (visits == kMaxPrefixValueVisits || result.size() == kMaxPrefixResults ||
+        !IsValidField(query, kMaxKeyBytes)) {
+      return;
     }
+    size_t code_points = 0;
+    for (unsigned char c : query) {
+      if ((c & 0xc0) != 0x80) ++code_points;
+    }
+    if (code_points < kMinPrefixCodePoints) return;
+    auto it = std::lower_bound(
+        prefix_entries.begin(), prefix_entries.end(), query,
+        [](const PrefixEntry& entry, absl::string_view prefix) {
+          return absl::string_view(entry.key) < prefix;
+        });
+    for (; it != prefix_entries.end() &&
+           absl::string_view(it->key).starts_with(query); ++it) {
+      if (absl::string_view(it->key) == query) continue;
+      const auto& values = entries.at(it->key);
+      for (size_t index : it->value_indices) {
+        if (visits == kMaxPrefixValueVisits) return;
+        ++visits;
+        const std::string& value = values[index];
+        if (contains_exact(value) ||
+            std::find(result.begin(), result.end(), value) != result.end()) {
+          continue;
+        }
+        result.push_back(value);
+        if (result.size() == kMaxPrefixResults) return;
+      }
+    }
+  };
+  append_prefix(key);
+  if (!secondary_key.empty() && secondary_key != key) {
+    append_prefix(secondary_key);
   }
   return result;
 }

@@ -65,6 +65,52 @@ TEST(EnglishInputExceptionsTest, ValidateAndRejectDuplicates) {
   EXPECT_EQ(EnglishInputExceptions::Find(cfg, "github"), nullptr);
 }
 
+TEST(EnglishInputExceptionsTest, PreferredAllowsOnlyInternalAsciiSpaces) {
+  using Rules = EnglishInputExceptions;
+  EXPECT_TRUE(Rules::IsValidPreferred("Visual Studio"));
+  EXPECT_TRUE(Rules::IsValidPreferred("A  B"));
+  EXPECT_TRUE(Rules::IsValidPreferred("C++"));
+  EXPECT_TRUE(Rules::IsValidPreferred("A"));
+  EXPECT_TRUE(Rules::IsValidPreferred(std::string(126, 'A') + " B"));
+  EXPECT_FALSE(Rules::IsValidPreferred(std::string(127, 'A') + " B"));
+  EXPECT_FALSE(Rules::IsValidPreferred(""));
+  EXPECT_FALSE(Rules::IsValidPreferred(" "));
+  EXPECT_FALSE(Rules::IsValidPreferred("   "));
+  EXPECT_FALSE(Rules::IsValidPreferred(" A"));
+  EXPECT_FALSE(Rules::IsValidPreferred("A "));
+  EXPECT_FALSE(Rules::IsValidPreferred("A\xE3\x80\x80" "B"));
+  for (int byte = 0; byte <= 0xff; ++byte) {
+    const std::string value = std::string("A") + static_cast<char>(byte) + "B";
+    EXPECT_EQ(Rules::IsValidPreferred(value), byte >= 0x20 && byte <= 0x7e)
+        << byte;
+  }
+  EXPECT_FALSE(Rules::IsValidInput("visual studio"));
+}
+
+TEST(EnglishInputExceptionsTest, MultiwordSurfacesPersistAndMatchExactly) {
+  using Rules = EnglishInputExceptions;
+  for (const auto mode : {Entry::AUTO_ASCII, Entry::CANDIDATE_ONLY}) {
+    config::Config cfg;
+    cfg.set_enable_english_input_exceptions(true);
+    auto* rule = cfg.add_english_input_exceptions();
+    rule->set_input("visualstudio");
+    rule->set_preferred("Visual Studio");
+    rule->set_behavior(mode);
+    config::Config restored;
+    ASSERT_TRUE(restored.ParseFromString(cfg.SerializeAsString()));
+    const Rules::Index index(restored);
+    const auto* found = Rules::Find(restored, "visualstudio");
+    ASSERT_NE(found, nullptr);
+    EXPECT_EQ(found->preferred(), "Visual Studio");
+    EXPECT_EQ(found->behavior(), mode);
+    EXPECT_EQ(index.Find("visualstudio"), found);
+    EXPECT_EQ(Rules::Find(restored, "visual studio"), nullptr);
+    EXPECT_EQ(index.Find("visual studio"), nullptr);
+    EXPECT_EQ(Rules::Find(restored, "visualstudiono"), nullptr);
+    EXPECT_EQ(index.Find("visualstudiono"), nullptr);
+  }
+}
+
 TEST(EnglishInputExceptionsTest, IndexedLookupPreservesFailClosedSemantics) {
   config::Config cfg;
   cfg.set_enable_english_input_exceptions(true);
@@ -77,7 +123,7 @@ TEST(EnglishInputExceptionsTest, IndexedLookupPreservesFailClosedSemantics) {
   disabled->set_enabled(false);
   auto* invalid = cfg.add_english_input_exceptions();
   invalid->set_input("gitlab");
-  invalid->set_preferred("not allowed spaces");
+  invalid->set_preferred("not\tallowed");
   auto* duplicate = cfg.add_english_input_exceptions();
   duplicate->set_input("github");
   duplicate->set_preferred("Other");

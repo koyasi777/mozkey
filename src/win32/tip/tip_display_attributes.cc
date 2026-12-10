@@ -270,6 +270,22 @@ TF_DISPLAYATTRIBUTE CreateZenzLiveCorrectionAttributeFromConfig() {
 
 #ifdef GOOGLE_JAPANESE_INPUT_BUILD
 
+// Clause presentation identities: [whole][alternate].
+constexpr GUID kDisplayAttributeClauses[2][2] = {
+    {
+        {0x7606d148, 0xb445, 0x5538,
+         {0xa2, 0x1d, 0x20, 0xf7, 0x3f, 0x42, 0xf8, 0xd6}},
+        {0xd6a50643, 0xae07, 0x57a2,
+         {0xb1, 0x75, 0xd2, 0x55, 0xa2, 0xe2, 0x66, 0xff}},
+    },
+    {
+        {0x2e1b28c3, 0x16db, 0x5689,
+         {0x99, 0xfb, 0xca, 0x7b, 0x58, 0xe5, 0x0f, 0x59}},
+        {0x66547a77, 0x7d9c, 0x5832,
+         {0x99, 0x69, 0x16, 0x8e, 0x8b, 0x3e, 0x6a, 0x74}},
+    },
+};
+
 // {DDF5CDBA-C3FF-4BAF-B817-CC9210FAD27E}
 constexpr GUID kDisplayAttributeInput = {
     0xddf5cdba,
@@ -299,6 +315,22 @@ constexpr GUID kDisplayAttributePendingRoman = {
     {0xa0, 0x53, 0x67, 0xc9, 0x71, 0xb4, 0xd6, 0xcc}};
 
 #else  // GOOGLE_JAPANESE_INPUT_BUILD
+
+// Clause presentation identities: [whole][alternate].
+constexpr GUID kDisplayAttributeClauses[2][2] = {
+    {
+        {0xc343f23c, 0xd564, 0x5d67,
+         {0xab, 0x48, 0x88, 0x6c, 0xd9, 0x6c, 0x0d, 0xc7}},
+        {0x396fb7d8, 0xc96c, 0x5950,
+         {0x8f, 0xbb, 0xc4, 0x5d, 0xda, 0xd6, 0x3c, 0x39}},
+    },
+    {
+        {0xb18e808d, 0xd05c, 0x58b0,
+         {0xa2, 0x42, 0x9a, 0x1b, 0xac, 0xea, 0x13, 0xea}},
+        {0xe3746377, 0x3bae, 0x51cc,
+         {0x89, 0x91, 0x29, 0x97, 0xdb, 0x6f, 0x92, 0x66}},
+    },
+};
 
 // {84CA1E7E-3020-4D1C-8968-DDA372D1E067}
 constexpr GUID kDisplayAttributeInput = {
@@ -442,6 +474,26 @@ STDMETHODIMP TipDisplayAttributeConverted::GetAttributeInfo(
 
 const GUID& TipDisplayAttributeConverted::guid() {
   return kDisplayAttributeConverted;
+}
+
+TipDisplayAttributeClause::TipDisplayAttributeClause(bool whole, bool alternate)
+    : TipDisplayAttribute(guid(whole, alternate), kInputAttribute,
+                          L"TextService Display Attribute Converted Clause"),
+      whole_(whole) {}
+
+STDMETHODIMP TipDisplayAttributeClause::GetAttributeInfo(
+    TF_DISPLAYATTRIBUTE* absl_nullable attribute) {
+  TF_DISPLAYATTRIBUTE attr = whole_ ? CreateConvertedAttributeFromConfig()
+                                    : CreateInputAttributeFromConfig();
+  attr.lsStyle = TF_LS_SOLID;
+  // Live preview is not a selected clause. Keep both clause styles thin.
+  attr.fBoldLine = FALSE;
+  attr.bAttr = TF_ATTR_CONVERTED;
+  return SaveToOutParam(attr, attribute);
+}
+
+const GUID& TipDisplayAttributeClause::guid(bool whole, bool alternate) {
+  return kDisplayAttributeClauses[whole][alternate];
 }
 
 TipDisplayAttributeZenzLiveCorrection::TipDisplayAttributeZenzLiveCorrection()

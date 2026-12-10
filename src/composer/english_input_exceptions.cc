@@ -15,11 +15,12 @@ bool EnglishInputExceptions::IsValidInput(absl::string_view input) {
 
 bool EnglishInputExceptions::IsValidPreferred(absl::string_view preferred) {
   if (preferred.empty() || preferred.size() > 128) return false;
-  // No control characters, tabs, newlines, or whitespace (TSV / JSON import).
-  // Allow mixed-case ASCII technical notation such as C++, .NET, and GPT-6
-  // as a *surface* but not yet as a typed trigger.
+  // The preferred surface may contain internal ASCII spaces (e.g. Visual
+  // Studio), but must not start or end with one. Keep control characters,
+  // including TSV delimiters and line breaks, and non-ASCII bytes invalid.
+  if (preferred.front() == ' ' || preferred.back() == ' ') return false;
   for (unsigned char ch : preferred) {
-    if (ch < 0x21 || ch > 0x7e) return false;
+    if (ch < 0x20 || ch > 0x7e) return false;
   }
   return true;
 }
