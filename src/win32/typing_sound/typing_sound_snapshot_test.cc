@@ -37,9 +37,20 @@ namespace mozc::win32::typing_sound {
 namespace {
 TEST(TypingSoundSnapshotTest, DefaultsAndDisabledRoundTrip) {
   Snapshot s;
-  EXPECT_TRUE(Audible(s));
+  EXPECT_FALSE(Audible(s));
   EXPECT_EQ(s.settings.preset, 7);
   EXPECT_EQ(s.settings.volume, 25);
+  const auto default_decoded = DecodeSnapshot(EncodeSnapshot(s));
+  ASSERT_TRUE(default_decoded.valid);
+  EXPECT_FALSE(default_decoded.settings.enabled);
+  EXPECT_FALSE(Audible(default_decoded));
+  EXPECT_EQ(default_decoded.settings.preset, 7);
+  EXPECT_EQ(default_decoded.settings.volume, 25);
+  s.settings.enabled = true;
+  const auto enabled_decoded = DecodeSnapshot(EncodeSnapshot(s));
+  ASSERT_TRUE(enabled_decoded.valid);
+  EXPECT_TRUE(enabled_decoded.settings.enabled);
+  EXPECT_TRUE(Audible(enabled_decoded));
   s.settings.enabled = false;
   s.settings.volume = 0;
   const auto bytes = EncodeSnapshot(s);

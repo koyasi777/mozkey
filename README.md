@@ -1167,7 +1167,7 @@ Windows 版の IME 切り替えインジケータは、設定画面から「シ�
 
 設定画面の「打鍵音（IME ON時のみ）」から、キー入力に合わせて再生する音を設定できます。メカニカルキーボード風の音など、30 種類の標準プリセットに加え、最大 8 種類のユーザー音源を登録できます。
 
-- 「打鍵音を有効にする」で ON / OFF を切り替えます。未設定の初期値は ON、プリセットは `Silent`（控えめな打鍵音）、音量は 25% です。`Silent` は無音ではありません。無音にするには OFF または音量 0% を選択してください。
+- 「打鍵音を有効にする」で ON / OFF を切り替えます。未設定の初期値は OFF、プリセットは `Silent`（控えめな打鍵音）、音量は 25% です。`Silent` は無音ではありません。無音にするには OFF または音量 0% を選択してください。
 - プリセットの一覧で項目にマウスを合わせるか、「試聴」を押すと、編集中の設定で音を確認できます。
 - 音源は「音源を登録…」から追加し、「登録を削除」で削除できます。対応形式は非圧縮 16-bit PCM WAV、モノラル / ステレオ、44.1 / 48 kHz、5～250 ms、最大 128 KiB です。
 - プリセット、音量（0～100%）、有効 / 無効、音源の登録・削除は「適用」または「OK」で保存・反映されます。「キャンセル」は未適用の変更を破棄します。
@@ -2865,7 +2865,7 @@ the indicator itself is enabled.
 
 Use the **Typing sound (IME on only)** section of the config dialog to configure audio feedback for supported keystrokes. Choose from 30 built-in presets, including mechanical-keyboard-style sounds, or import up to 8 custom sounds.
 
-- Use **Enable typing sound** to turn playback on or off. When no preference has been saved, typing sound defaults to on, the `Silent` preset (a quiet but audible sound), and 25% volume. Disable typing sound or set the volume to 0% for silence.
+- Use **Enable typing sound** to turn playback on or off. When no preference has been saved, typing sound defaults to off, the `Silent` preset (a quiet but audible sound), and 25% volume. Disable typing sound or set the volume to 0% for silence.
 - Hover over a preset in the list or select **Preview** to hear the sound using the settings currently being edited.
 - Use **Import sound…** and **Remove sound** to manage custom sounds. Supported files are uncompressed 16-bit PCM WAV, mono/stereo, 44.1/48 kHz, 5–250 ms, up to 128 KiB.
 - Preset, volume (0–100%), enable/disable, and custom sound changes are saved and applied only when **Apply** or **OK** is selected. **Cancel** discards unapplied changes.

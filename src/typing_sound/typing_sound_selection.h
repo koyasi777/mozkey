@@ -40,7 +40,7 @@ inline constexpr int kDefaultVolume = 25;
 inline constexpr int kLegacyVolume = 30;
 static_assert(kDefaultPreset >= 1 && kDefaultPreset <= kBuiltinCount);
 struct Settings {
-  bool enabled = true;
+  bool enabled = false;
   int preset = kDefaultPreset;  // Last selected sound, even while disabled.
   int volume = kDefaultVolume;
   uint32_t custom_mask = 0;
@@ -89,7 +89,7 @@ constexpr bool ApplySettingChange(Settings& settings, SettingChange change,
       settings.volume = value;
       return true;
     case SettingChange::kReset:
-      settings.enabled = true;
+      settings.enabled = Settings{}.enabled;
       settings.preset = kDefaultPreset;
       settings.volume = kDefaultVolume;
       return true;  // Preserve the registered sounds.

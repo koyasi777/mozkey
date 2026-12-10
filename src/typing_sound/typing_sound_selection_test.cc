@@ -46,10 +46,12 @@ static_assert(ResolveSelection(38,1,0,128).enabled);
 static_assert(ResolveSelection(38,1,0,128).volume==0);
 static_assert(ResolveSelection(-1,999,101,0).preset==kDefaultPreset);
 static_assert(ResolveSelection(-1,999,101,0).volume==kDefaultVolume);
-static_assert(ResolveInitialSelection(false, 0).enabled);
+static_assert(!Settings{}.enabled);
+static_assert(!ResolveInitialSelection(false, 0).enabled);
 static_assert(ResolveInitialSelection(false, 0).preset == 7);
 static_assert(ResolveInitialSelection(false, 0).volume == 25);
 static_assert(!ResolveInitialSelection(true, 0).enabled);
+static_assert(ResolveInitialSelection(true, 24).enabled);
 static_assert(ResolveInitialSelection(true, 24).preset == 24);
 static_assert(ResolveInitialSelection(true, 24).volume == 30);
 static_assert(!ResolveInitialSelection(true, -1).enabled);
@@ -79,7 +81,7 @@ TEST(TypingSoundSelectionTest, PreserveFieldsAndRestoreSelection) {
 TEST(TypingSoundSelectionTest, ResetRetainsRegisteredSounds) {
   auto s = ResolveSelection(38, 1, 99, 128);
   ASSERT_TRUE(ApplySettingChange(s, SettingChange::kReset, 0));
-  EXPECT_TRUE(s.enabled);
+  EXPECT_FALSE(s.enabled);
   EXPECT_EQ(s.preset, kDefaultPreset);
   EXPECT_EQ(s.volume, kDefaultVolume);
   EXPECT_EQ(s.custom_mask, 128u);
@@ -97,7 +99,10 @@ TEST(TypingSoundSelectionTest, RejectsInvalidMutations) {
 }
 }  // namespace
 TEST(TypingSoundEditStateTest, DraftAndAppliedAreIndependent) {
-  const EditState applied;
+  EditState applied;
+  EXPECT_FALSE(applied.settings.enabled);
+  EXPECT_FALSE(EditSetting(applied, SettingChange::kVolume, 70));
+  ASSERT_TRUE(EditSetting(applied, SettingChange::kEnabled, 1));
   EditState draft = applied;
   EXPECT_TRUE(ValidEditState(draft));
   EXPECT_TRUE(EditSetting(draft, SettingChange::kVolume, 70));
@@ -112,7 +117,9 @@ TEST(TypingSoundEditStateTest, DraftAndAppliedAreIndependent) {
   EXPECT_FALSE(draft == applied);
   EXPECT_TRUE(applied.sounds[0].empty());
   EXPECT_TRUE(EditSetting(draft, SettingChange::kReset));
+  EXPECT_FALSE(draft.settings.enabled);
   EXPECT_FALSE(draft.sounds[0].empty());
+  ASSERT_TRUE(EditSetting(draft, SettingChange::kEnabled, 1));
   EXPECT_TRUE(EditRemove(draft, 0));
   EXPECT_TRUE(draft == applied);
 }
