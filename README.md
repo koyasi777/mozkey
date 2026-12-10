@@ -1172,7 +1172,7 @@ Windows 版の IME 切り替えインジケータは、設定画面から「シ�
 - 音源は「音源を登録…」から追加し、「登録を削除」で削除できます。対応形式は非圧縮 16-bit PCM WAV、モノラル / ステレオ、44.1 / 48 kHz、5～250 ms、最大 128 KiB です。
 - プリセット、音量（0～100%）、有効 / 無効、音源の登録・削除は「適用」または「OK」で保存・反映されます。「キャンセル」は未適用の変更を破棄します。
 
-打鍵音は IME ON 時の対象となるキー入力でのみ再生され、IME OFF の直接入力や他の IME の使用中は再生されません。Windows では TSF の入力スコープ、macOS では Secure Event Input などの OS の情報に基づき、機密入力時の再生を抑制します。アプリケーションが適切な情報を提供しない場合など、すべての機密入力を識別できるわけではありません。Windows では入力スコープが取得できない入力欄などでも再生されない場合があります。
+打鍵音は IME ON 時の対象となるキー入力でのみ再生され、IME OFF の直接入力や他の IME の使用中は再生されません。Windows では TSF の入力スコープ、macOS では Secure Event Input などの OS の情報に基づき、機密入力時の再生を抑制します。アプリケーションが適切な情報を提供しない場合など、すべての機密入力を識別できるわけではありません。Windows では入力スコープや周辺文脈が取得できない場合でも、他の再生条件を満たせば打鍵音を再生します。そのため、識別できない機密入力欄でも音が鳴る可能性があります。打鍵回数や入力タイミングの音による漏洩が気になる場合は、打鍵音を OFF にしてください。
 
 音源処理と再生は入力処理から分離し、Windows では XAudio2、macOS では AVFoundation を利用します。グローバルキーボードフックや追加の常駐プロセスは使用しません。打鍵音は Windows x64 と Apple Silicon Mac で実機確認済みです。Windows ARM64、Intel Mac での実機検証は未実施で、Linux 版の打鍵音は未対応です。
 
@@ -2870,7 +2870,7 @@ Use the **Typing sound (IME on only)** section of the config dialog to configure
 - Use **Import sound…** and **Remove sound** to manage custom sounds. Supported files are uncompressed 16-bit PCM WAV, mono/stereo, 44.1/48 kHz, 5–250 ms, up to 128 KiB.
 - Preset, volume (0–100%), enable/disable, and custom sound changes are saved and applied only when **Apply** or **OK** is selected. **Cancel** discards unapplied changes.
 
-Typing sound plays only for supported keystrokes while the IME is on; it does not play during direct input with the IME off or while another IME is selected. Playback is suppressed for sensitive input based on OS signals, including TSF input scopes on Windows and Secure Event Input on macOS. These signals cannot identify every sensitive input field. On Windows, playback may also be suppressed in fields whose input scope cannot be determined.
+Typing sound plays only for supported keystrokes while the IME is on; it does not play during direct input with the IME off or while another IME is selected. Playback is suppressed for sensitive input based on OS signals, including TSF input scopes on Windows and Secure Event Input on macOS. These signals cannot identify every sensitive input field. On Windows, missing input scopes or surrounding text do not by themselves suppress typing sound if the other playback conditions are met. Sound may therefore play in unrecognized sensitive fields. Disable typing sound if audible disclosure of keystroke count or timing is a concern.
 
 Sound processing and playback are separated from input processing, using XAudio2 on Windows and AVFoundation on macOS. No global keyboard hook or additional resident process is used. Runtime behavior has been verified on Windows x64 and Apple Silicon Macs. Windows ARM64 and Intel Mac runtime validation has not been performed; typing sound is not implemented on Linux.
 
