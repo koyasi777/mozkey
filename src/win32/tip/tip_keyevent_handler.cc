@@ -389,7 +389,8 @@ HRESULT OnTestKey(TipTextService* text_service, ITfContext* context,
 void FillMozcContextForOnKey(
     TipTextService* text_service, ITfContext* context,
     const TipSurroundingTextInfo* generic_info,
-    const TipZenzContextRequest& zenz_context_request, Context* mozc_context) {
+    const TipZenzContextRequest& zenz_context_request, Context* mozc_context,
+    bool& typing_sound_scope_blocked) {
   FillMozcContextCommon(text_service, context, mozc_context);
 
   // The legacy generic surrounding-text read is performed by OnKey before the
@@ -458,6 +459,11 @@ void FillMozcContextForOnKey(
           native_lengths.following, &extended_info);
   const bool has_trusted_extended_info =
       has_extended_info && !extended_info.used_legacy_imm32_fallback;
+  // Reuse any veto from an already requested, trusted extended TSF read.
+  // This is audio-only; leave all conversion and context fields unchanged.
+  if (has_trusted_extended_info && extended_info.typing_sound_scope_blocked) {
+    typing_sound_scope_blocked = true;
+  }
 
   if (zenz_context_request.preceding_length > 0) {
     const bool use_extended_preceding =
@@ -667,16 +673,17 @@ HRESULT OnKey(TipTextService* text_service, ITfContext* context,
         Win32KeyboardInterface::CreateDefault());
 
     Context mozc_context;
+    bool typing_sound_scope_blocked =
+        has_generic_info && generic_info.typing_sound_scope_blocked;
     FillMozcContextForOnKey(
         text_service, context, has_generic_info ? &generic_info : nullptr,
-        zenz_context_request, &mozc_context);
+        zenz_context_request, &mozc_context, typing_sound_scope_blocked);
 
-    // Mark only real TSF key-down events with positive scope evidence. Reuse
-    // the existing edit session; do not acquire text or perform another IPC.
+    // Reuse scope vetoes from the existing reads, but do not require a
+    // surrounding-text read to succeed. Unknown scopes may play audio;
+    // explicit sensitive scopes must not. No additional IPC is needed.
     // The converted KeyEvent is filtered again at the server boundary.
-    if (open && is_key_down && has_generic_info &&
-        generic_info.typing_sound_scope_allowed &&
-        !generic_info.used_legacy_imm32_fallback &&
+    if (open && is_key_down && !typing_sound_scope_blocked &&
         !keyboard_status.IsPressed(VK_CONTROL) &&
         !keyboard_status.IsPressed(VK_MENU) &&
         !keyboard_status.IsPressed(VK_LWIN) &&
