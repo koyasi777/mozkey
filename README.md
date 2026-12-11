@@ -195,6 +195,7 @@ Windows の `universal` MSI は、製品全体が x64 / ARM64 の両方でネイ
 - Windows 版で未確定文字の文字色・背景色・下線色を設定画面からカスタマイズ可能。「入力中の文字」「変換中の文節」「Zenz 補正中の文字」を個別に設定でき、「Zenz 補正中の文字」の下線は新規・未設定プロファイルで既定 ON、既定色は `#C4DC6C`
 - Windows 版のローマ字入力で、変換規則の途中にある末尾の未確定ローマ字だけを薄く表示する opt-in 機能を追加。既定は OFF で、薄さは 0～100%（既定 85%）の範囲で調整可能。100% は背景色と同じになり不可視
 - Windows 版の IME 切り替えインジケータは、設定画面から「システムテーマに合わせる / ダーク / ライト / カスタム」を選択可能。カスタムでは入力モード別の配色とサイズ・角丸・枠線・影を調整でき、画面端付近では表示位置を自動調整
+- Windows 版の入力モードインジケーターを入力箇所のフォーカス取得・復帰時や、入力作業の中断後にマウスで入力位置を指定したときにも表示。連続した入力操作中の再表示を抑え、マウス操作による表示はボタン解放後に行う（対応する入力通知が得られる場合）。設定画面から ON / OFF を選択可能
 - Windows TSF の `IS_PRIVATE` が指定された入力では、保存済みの Mozc 学習履歴と Zenz feedback を引き続き利用しながら、新しい永続学習を書き込まない。Mozkey のシークレットモードとは別に扱い、private input 中はタスクバーの入力モード表示と IME 切り替えインジケータに盾を表示。タスクバーの通常入力モード・private・無効表示は Windows のライト / ダークテーマへ追従
 - system dictionary 強化用の追加辞書生成パイプラインを追加
 - 日常語彙・実務語彙・外来語・英語綴り候補を小さな manual override 辞書として段階的に補強し、通常語彙は自然な第一候補、英語綴りは補助候補として扱う評価運用を追加
@@ -1159,9 +1160,20 @@ Windows 版のルビ表示では、左右の余白、上下の余白、入力文
 
 候補を明示的に選択・移動している間はインジケータを隠します。ただし、候補をまだ選択していない受動的なライブ変換サジェストの表示だけでは隠しません。未確定文字、ルビ、候補ウィンドウとの重なりを避け、指定した固定位置に安全に配置できない場合は、別方向へ無理に移動せず非表示にします。
 
+### 入力モードインジケーター（Windows）
+
 Windows 版の IME 切り替えインジケータは、設定画面から「システムテーマに合わせる / ダーク / ライト / カスタム」を選択できます。「システムテーマに合わせる」では Windows のライト / ダークテーマに追従し、「ダーク」「ライト」を明示した場合は Windows のテーマ変更に追従せず、その配色を維持します。「カスタム」では英数字・ひらがな・カタカナの背景色・枠線色・文字色・影色に加え、幅・高さ・角丸・文字サイズ・枠線幅・影のぼかし・濃さ・位置を調整できます。
 
 入力位置がモニターの作業領域端付近にある場合は、インジケータが画面外にはみ出さないよう表示位置を自動調整します。外観設定の「リセット」はテーマとカスタム値を既定値へ戻しますが、インジケータの表示 ON/OFF 設定は変更しません。
+
+設定画面の「入力外観」→「入力モードインジケーター」から、表示のタイミングを変更できます。
+
+- **カーソル周辺に入力モードを表示する：** 入力モードを切り替えたときに、カーソル付近に現在の入力モードを表示します。OFF にすると、カーソル周辺の入力モード表示自体が無効になります。
+- **入力箇所がアクティブになったときにも表示する：** 上の項目が ON の場合に、入力欄に移動したときや戻ったとき、入力作業をしばらく中断してからマウスで入力位置を指定したときにも表示します。既定で ON になっており、この項目だけを OFF にすると従来の入力モード切り替え時の表示に戻ります。
+
+連続したキー入力や矢印キーによるカーソル移動、スクロールだけの操作では、入力作業の再開を知らせる表示は行いません。マウス操作による表示はボタンを離した後に行います。
+
+アプリケーションから必要な入力通知や有効な表示位置が得られない場合は、インジケーターが表示されないことがあります。
 
 ### 打鍵音（Windows / macOS）
 
@@ -1562,6 +1574,7 @@ Main features added in this fork
 - Allows customizing Windows preedit text color, background color, and underline color from the config dialog for input text, converting segments, and "Text being corrected by Zenz" separately; the underline for Zenz-corrected text defaults to enabled with `#C4DC6C` for new or otherwise unset profiles
 - Adds an opt-in Windows feature for Roman input that dims only the unresolved trailing romaji still forming an incomplete conversion-rule prefix; it defaults to OFF and the dimness can be adjusted from 0% to 100% (default 85%); 100% matches the background and becomes invisible
 - Allows choosing System theme, Dark, Light, or Custom for the Windows IME mode indicator, including per-mode colors and geometry/shadow customization, with automatic screen-edge repositioning
+- On Windows, also shows the input mode indicator when a text field gains or regains focus or when a mouse operation selects an input position after a pause in editing, when the necessary input notifications are available. Suppresses repeated displays during continuous editing and defers mouse-triggered displays until release; can be enabled or disabled in the config dialog
 - On Windows TSF input marked with `IS_PRIVATE`, keeps existing Mozc learning history and Zenz feedback available for reading while suppressing new persistent learning. This is separate from Mozkey Secret / Incognito mode; private input is marked with a shield in the taskbar input-mode icon and IME mode indicator, while normal/private/disabled taskbar mode glyphs follow the Windows light/dark system theme
 - Adds an enhanced system dictionary generation pipeline
 - Adds a small tracked manual override dictionary for daily vocabulary, practical vocabulary, loanwords, and secondary English spelling candidates, with regression checks that keep Japanese candidates first
@@ -2850,6 +2863,8 @@ been exercised with real IME input. **The new indicator has not yet received
 native macOS build or runtime verification**; the shared placement logic and
 source-level integration do not constitute a macOS release validation.
 
+### Input mode indicator (Windows)
+
 On Windows, the IME mode indicator can use System theme, Dark, Light, or
 Custom. System theme follows the Windows light/dark appearance; explicit Dark
 or Light keeps that appearance even when the Windows theme changes. Custom
@@ -2860,6 +2875,25 @@ When the input position is near an edge of the monitor work area, the indicator
 is automatically repositioned to stay on-screen. Reset restores the indicator
 theme and custom appearance values to their defaults without changing whether
 the indicator itself is enabled.
+
+In **Input Appearance → Input mode indicator**, you can choose when the
+indicator appears:
+
+- **Show input mode indicator near the cursor:** Shows the current input mode
+  near the cursor when you switch input modes. Turn this off to disable the
+  indicator near the cursor entirely.
+- **Also show when a text field gains focus:** When the first option is on,
+  also shows the current mode when you enter or return to a text field, or
+  select an input position with the mouse after a pause in editing. This
+  option defaults to ON. Turning off only this option restores the ordinary
+  mode-change display behavior.
+
+Continuous typing, arrow-key caret movement, and scrolling alone do not
+trigger the additional display for resuming input. Mouse-triggered displays
+are deferred until button release.
+
+The indicator may not appear when an application does not provide the
+required input notifications or usable display geometry.
 
 ### Typing sound (Windows / macOS)
 

@@ -104,6 +104,7 @@ void TipPrivateContext::EnsureInitialized() {
     behavior->use_romaji_key_to_toggle_input_style =
         snapshot.use_keyboard_to_change_preedit_method;
     behavior->use_mode_indicator = snapshot.use_mode_indicator;
+    behavior->use_mode_indicator_on_focus = snapshot.use_mode_indicator_on_focus;
     behavior->direct_mode_keys = snapshot.direct_mode_keys;
     behavior->direct_mode_ime_off_keys = snapshot.direct_mode_ime_off_keys;
     behavior->active_mode_ime_on_keys = snapshot.active_mode_ime_on_keys;

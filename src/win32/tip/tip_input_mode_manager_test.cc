@@ -62,6 +62,178 @@ constexpr DWORD kNativeHiragana =
     IME_CMODE_NATIVE | IME_CMODE_FULLSHAPE | IME_CMODE_ROMAN;
 constexpr DWORD kNativeHalfAlpha = IME_CMODE_ROMAN;
 
+TEST(TipInputModeManagerTest, FocusIndicatorIsOneShotAfterModeSync) {
+  TipInputModeManager manager(GetThreadLocalMode());
+  manager.OnInitialize(false, kNativeHiragana);
+  manager.BeginFocusIndicatorRequest(1000);
+  EXPECT_FALSE(manager.ShowPendingFocusIndicator(1001));
+  manager.MarkFocusIndicatorReady();
+  EXPECT_TRUE(manager.ShowPendingFocusIndicator(1010));
+  EXPECT_TRUE(manager.IsIndicatorVisible());
+  EXPECT_TRUE(manager.IsFocusIndicatorVisible());
+  EXPECT_FALSE(manager.GetEffectiveOpenClose());
+  EXPECT_FALSE(manager.ShowPendingFocusIndicator(1011));
+  manager.ResetFocusIndicator();
+  EXPECT_FALSE(manager.IsIndicatorVisible());
+  manager.OnInitialize(true, kNativeHiragana);
+  manager.BeginFocusIndicatorRequest(1100);
+  manager.MarkFocusIndicatorReady();
+  EXPECT_TRUE(manager.ShowPendingFocusIndicator(1101));
+  EXPECT_TRUE(manager.GetEffectiveOpenClose());
+}
+
+TEST(TipInputModeManagerTest, FocusIndicatorExpiresAndCanBeCancelled) {
+  TipInputModeManager manager(GetThreadLocalMode());
+  manager.BeginFocusIndicatorRequest(1000);
+  manager.MarkFocusIndicatorReady();
+  EXPECT_FALSE(manager.ShowPendingFocusIndicator(1500));
+  EXPECT_FALSE(manager.IsIndicatorVisible());
+  manager.BeginFocusIndicatorRequest(2000);
+  manager.CancelFocusIndicatorRequest();
+  manager.MarkFocusIndicatorReady();
+  EXPECT_FALSE(manager.ShowPendingFocusIndicator(2001));
+  manager.BeginFocusIndicatorRequest(3000);
+  manager.MarkFocusIndicatorReady();
+  manager.ResetFocusIndicator();
+  EXPECT_FALSE(manager.ShowPendingFocusIndicator(3001));
+}
+
+TEST(TipInputModeManagerTest, FocusIndicatorDoesNotReappearAfterRefreshWindow) {
+  TipInputModeManager manager(GetThreadLocalMode());
+  manager.BeginFocusIndicatorRequest(1000);
+  manager.MarkFocusIndicatorReady();
+  EXPECT_TRUE(manager.ShowPendingFocusIndicator(1001));
+  manager.ExpireFocusIndicator(1500);
+  EXPECT_TRUE(manager.IsIndicatorVisible());
+  manager.ExpireFocusIndicator(1501);
+  EXPECT_FALSE(manager.IsIndicatorVisible());
+  EXPECT_FALSE(manager.ShowPendingFocusIndicator(1502));
+}
+
+TEST(TipInputModeManagerTest, ResetFocusIndicatorPreservesExplicitModeChange) {
+  TipInputModeManager manager(GetThreadLocalMode());
+  manager.BeginFocusIndicatorRequest(1000);
+  manager.MarkFocusIndicatorReady();
+  EXPECT_TRUE(manager.ShowPendingFocusIndicator(1001));
+  manager.ShowModeIndicator();
+  EXPECT_FALSE(manager.IsFocusIndicatorVisible());
+  manager.ResetFocusIndicator();
+  EXPECT_TRUE(manager.IsIndicatorVisible());
+}
+
+TEST(TipInputModeManagerTest, FocusMouseHoldDefersUntilRelease) {
+  TipInputModeManager manager(GetThreadLocalMode());
+  manager.BeginFocusIndicatorRequest(1000, true);
+  manager.MarkFocusIndicatorReady();
+  EXPECT_TRUE(manager.HasPendingFocusIndicatorRequest(3000));
+  EXPECT_TRUE(manager.IsFocusIndicatorWaitingForMouseRelease());
+  EXPECT_FALSE(manager.HasReadyFocusIndicatorRequest(3000));
+  EXPECT_FALSE(manager.ShowPendingFocusIndicator(3000));
+  EXPECT_FALSE(manager.IsIndicatorVisible());
+  EXPECT_TRUE(manager.ReleaseFocusIndicatorMouse(3000));
+  EXPECT_FALSE(manager.IsFocusIndicatorWaitingForMouseRelease());
+  EXPECT_TRUE(manager.ShowPendingFocusIndicator(3499));
+  EXPECT_FALSE(manager.ShowPendingFocusIndicator(3499));
+  EXPECT_FALSE(manager.ReleaseFocusIndicatorMouse(3500));
+}
+
+TEST(TipInputModeManagerTest, FocusMouseReleaseBeforeModeSync) {
+  TipInputModeManager manager(GetThreadLocalMode());
+  manager.BeginFocusIndicatorRequest(1000, true);
+  EXPECT_TRUE(manager.ReleaseFocusIndicatorMouse(1800));
+  EXPECT_FALSE(manager.ShowPendingFocusIndicator(1800));
+  manager.MarkFocusIndicatorReady();
+  EXPECT_TRUE(manager.ShowPendingFocusIndicator(1801));
+}
+
+TEST(TipInputModeManagerTest, FocusMouseHoldTimeoutAndCancellation) {
+  TipInputModeManager manager(GetThreadLocalMode());
+  manager.BeginFocusIndicatorRequest(1000, true);
+  manager.MarkFocusIndicatorReady();
+  EXPECT_FALSE(manager.HasPendingFocusIndicatorRequest(31000));
+  EXPECT_FALSE(manager.ReleaseFocusIndicatorMouse(31000));
+  EXPECT_FALSE(manager.ShowPendingFocusIndicator(31001));
+  manager.BeginFocusIndicatorRequest(32000, true);
+  manager.CancelFocusIndicatorRequest();
+  EXPECT_FALSE(manager.ReleaseFocusIndicatorMouse(32001));
+  manager.BeginFocusIndicatorRequest(33000, true);
+  manager.ResetFocusIndicator();
+  EXPECT_FALSE(manager.ReleaseFocusIndicatorMouse(33001));
+  manager.BeginFocusIndicatorRequest(34000, true);
+  manager.MarkFocusIndicatorReady();
+  EXPECT_TRUE(manager.ReleaseFocusIndicatorMouse(35000));
+  EXPECT_FALSE(manager.ShowPendingFocusIndicator(35500));
+}
+
+TEST(TipInputModeManagerTest, FocusMouseHoldDefersAutomaticModeChange) {
+  TipInputModeManager manager(GetThreadLocalMode());
+  manager.OnInitialize(true, kNativeHiragana);
+  manager.BeginFocusIndicatorRequest(1000, true);
+  std::vector<InputScope> scopes = {IS_URL};
+  EXPECT_EQ(manager.OnSetFocus(true, kNativeHiragana, scopes),
+            TipInputModeManager::kUpdateUI);
+  EXPECT_FALSE(manager.GetEffectiveOpenClose());
+  EXPECT_FALSE(manager.IsIndicatorVisible());
+  scopes.clear();
+  EXPECT_EQ(manager.OnChangeInputScope(scopes), TipInputModeManager::kUpdateUI);
+  EXPECT_TRUE(manager.GetEffectiveOpenClose());
+  EXPECT_FALSE(manager.IsIndicatorVisible());
+  manager.MarkFocusIndicatorReady();
+  EXPECT_TRUE(manager.ReleaseFocusIndicatorMouse(2000));
+  EXPECT_TRUE(manager.ShowPendingFocusIndicator(2001));
+  EXPECT_TRUE(manager.IsIndicatorVisible());
+}
+
+TEST(TipInputModeManagerTest, FocusMouseHoldDoesNotBlockExplicitModeIndicator) {
+  TipInputModeManager manager(GetThreadLocalMode());
+  manager.BeginFocusIndicatorRequest(1000, true);
+  manager.MarkFocusIndicatorReady();
+  // The real key path cancels the pending focus request before showing the
+  // existing explicit mode-change indicator.
+  manager.CancelFocusIndicatorRequest();
+  EXPECT_EQ(manager.ShowModeIndicator(), TipInputModeManager::kUpdateUI);
+  EXPECT_TRUE(manager.IsIndicatorVisible());
+  EXPECT_FALSE(manager.IsFocusIndicatorVisible());
+  EXPECT_FALSE(manager.ReleaseFocusIndicatorMouse(2000));
+}
+
+TEST(TipInputModeManagerTest, InputResumeUsesInclusiveIdleThreshold) {
+  TipInputModeManager manager(GetThreadLocalMode());
+  manager.RecordInputIndicatorActivity(1000);
+  EXPECT_FALSE(manager.TryBeginInputResumeIndicator(1001));
+  EXPECT_FALSE(manager.TryBeginInputResumeIndicator(2999));
+  EXPECT_TRUE(manager.TryBeginInputResumeIndicator(3000));
+  EXPECT_FALSE(manager.TryBeginInputResumeIndicator(3001));
+  EXPECT_FALSE(manager.ShowPendingFocusIndicator(3010));
+  EXPECT_TRUE(manager.ReleaseFocusIndicatorMouse(3100));
+  EXPECT_TRUE(manager.ShowPendingFocusIndicator(3101));
+  EXPECT_FALSE(manager.TryBeginInputResumeIndicator(5100));
+  EXPECT_TRUE(manager.TryBeginInputResumeIndicator(5101));
+}
+
+TEST(TipInputModeManagerTest, InputResumeWithoutActivityAndKeyReset) {
+  TipInputModeManager manager(GetThreadLocalMode());
+  EXPECT_TRUE(manager.TryBeginInputResumeIndicator(1));
+  manager.CancelFocusIndicatorRequest();
+  manager.RecordInputIndicatorActivity(2000);
+  EXPECT_FALSE(manager.TryBeginInputResumeIndicator(3999));
+  manager.RecordInputIndicatorActivity(3900);
+  EXPECT_FALSE(manager.TryBeginInputResumeIndicator(4000));
+  EXPECT_TRUE(manager.TryBeginInputResumeIndicator(5900));
+  manager.CancelFocusIndicatorRequest();
+  EXPECT_FALSE(manager.ReleaseFocusIndicatorMouse(5901));
+}
+
+TEST(TipInputModeManagerTest, FocusGainBypassesInputResumeThreshold) {
+  TipInputModeManager manager(GetThreadLocalMode());
+  manager.RecordInputIndicatorActivity(1000);
+  EXPECT_FALSE(manager.TryBeginInputResumeIndicator(1001));
+  manager.BeginFocusIndicatorRequest(1002, true);
+  manager.MarkFocusIndicatorReady();
+  EXPECT_TRUE(manager.ReleaseFocusIndicatorMouse(1003));
+  EXPECT_TRUE(manager.ShowPendingFocusIndicator(1004));
+}
+
 TEST(TipInputModeManagerImplTest, GetOverriddenState) {
   // Check if input scopes for turning off IME temporarily.
   {

@@ -51,6 +51,7 @@ struct StaticConfigSnapshot {
   bool use_kana_input;
   bool use_keyboard_to_change_preedit_method;
   bool use_mode_indicator;
+  bool use_mode_indicator_on_focus;
   size_t num_direct_mode_keys;
   KeyInformation direct_mode_keys[kMaxDirectModeKeys];
 
@@ -79,6 +80,7 @@ StaticConfigSnapshot GetConfigSnapshotImpl() {
   snapshot.use_keyboard_to_change_preedit_method =
       config->use_keyboard_to_change_preedit_method();
   snapshot.use_mode_indicator = config->use_mode_indicator();
+  snapshot.use_mode_indicator_on_focus = config->use_mode_indicator_on_focus();
 
   const auto direct_mode_keys =
       KeyInfoUtil::ExtractSortedDirectModeKeys(*config);
@@ -105,7 +107,8 @@ StaticConfigSnapshot GetConfigSnapshotImpl() {
 ConfigSnapshot::Info::Info()
     : use_kana_input(false),
       use_keyboard_to_change_preedit_method(false),
-      use_mode_indicator(false) {}
+      use_mode_indicator(false),
+      use_mode_indicator_on_focus(false) {}
 
 // static
 bool ConfigSnapshot::Get(Info* info) {
@@ -115,6 +118,8 @@ bool ConfigSnapshot::Get(Info* info) {
   info->use_keyboard_to_change_preedit_method =
       cached_snapshot.use_keyboard_to_change_preedit_method;
   info->use_mode_indicator = cached_snapshot.use_mode_indicator;
+  info->use_mode_indicator_on_focus =
+      cached_snapshot.use_mode_indicator_on_focus;
   info->direct_mode_keys.resize(cached_snapshot.num_direct_mode_keys);
   for (size_t i = 0; i < cached_snapshot.num_direct_mode_keys; ++i) {
     info->direct_mode_keys[i] = cached_snapshot.direct_mode_keys[i];

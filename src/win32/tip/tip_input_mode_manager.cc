@@ -30,6 +30,7 @@
 #include "win32/tip/tip_input_mode_manager.h"
 
 #include <inputscope.h>
+#include <windows.h>
 
 #include <algorithm>
 #include <utility>
@@ -117,6 +118,8 @@ TipInputModeManagerImpl::StatePair TipInputModeManagerImpl::GetOverriddenState(
 
 // For Mode Indicator.
 TipInputModeManager::Action TipInputModeManager::OnDissociateContext() {
+  CancelFocusIndicatorRequest();
+  focus_indicator_visible_ = false;
   const IndicatorVisibilityTracker::Action action =
       indicator_visibility_tracker_.OnDissociateContext();
   switch (action) {
@@ -129,6 +132,10 @@ TipInputModeManager::Action TipInputModeManager::OnDissociateContext() {
 
 TipInputModeManager::Action TipInputModeManager::OnTestKey(
     const VirtualKey& key, bool is_down, bool eaten) {
+  if (is_down) {
+    CancelFocusIndicatorRequest();
+    focus_indicator_visible_ = false;
+  }
   const IndicatorVisibilityTracker::Action action =
       indicator_visibility_tracker_.OnTestKey(key, is_down, eaten);
   switch (action) {
@@ -142,6 +149,10 @@ TipInputModeManager::Action TipInputModeManager::OnTestKey(
 TipInputModeManager::Action TipInputModeManager::OnKey(const VirtualKey& key,
                                                        bool is_down,
                                                        bool eaten) {
+  if (is_down) {
+    CancelFocusIndicatorRequest();
+    focus_indicator_visible_ = false;
+  }
   const IndicatorVisibilityTracker::Action action =
       indicator_visibility_tracker_.OnKey(key, is_down, eaten);
   switch (action) {
@@ -164,8 +175,114 @@ TipInputModeManager::Action TipInputModeManager::OnMoveFocusedWindow() {
 }
 
 TipInputModeManager::Action TipInputModeManager::ShowModeIndicator() {
+  RecordInputIndicatorActivity(::GetTickCount64());
+  focus_indicator_visible_ = false;
   indicator_visibility_tracker_.OnChangeInputMode();
   return kUpdateUI;
+}
+
+void TipInputModeManager::BeginFocusIndicatorRequest(uint64_t now_ms,
+                                                     bool mouse_button_down) {
+  ResetFocusIndicator();
+  focus_indicator_pending_ = true;
+  focus_indicator_waiting_for_mouse_release_ = mouse_button_down;
+  focus_indicator_started_ms_ = now_ms;
+}
+
+void TipInputModeManager::RecordInputIndicatorActivity(uint64_t now_ms) {
+  last_input_indicator_activity_ms_ = now_ms;
+  has_input_indicator_activity_ = true;
+}
+
+bool TipInputModeManager::TryBeginInputResumeIndicator(uint64_t now_ms) {
+  constexpr uint64_t kInputResumeThresholdMs = 2000;
+  if (HasPendingFocusIndicatorRequest(now_ms) ||
+      IsFocusIndicatorWaitingForMouseRelease() ||
+      (has_input_indicator_activity_ &&
+       (now_ms < last_input_indicator_activity_ms_ ||
+        now_ms - last_input_indicator_activity_ms_ < kInputResumeThresholdMs))) {
+    return false;
+  }
+  BeginFocusIndicatorRequest(now_ms, /*mouse_button_down=*/true);
+  MarkFocusIndicatorReady();
+  return true;
+}
+
+bool TipInputModeManager::HasPendingFocusIndicatorRequest(uint64_t now_ms) const {
+  // A drag may last much longer than the normal layout grace period. Bound
+  // even this wait in case a host never delivers its focus-loss notification.
+  constexpr uint64_t kMouseHoldLimitMs = 30000;
+  constexpr uint64_t kLayoutGraceMs = 500;
+  return focus_indicator_pending_ &&
+         now_ms - focus_indicator_started_ms_ <
+             (focus_indicator_waiting_for_mouse_release_ ? kMouseHoldLimitMs
+                                                         : kLayoutGraceMs);
+}
+
+bool TipInputModeManager::IsFocusIndicatorWaitingForMouseRelease() const {
+  return focus_indicator_pending_ && focus_indicator_waiting_for_mouse_release_;
+}
+
+bool TipInputModeManager::ReleaseFocusIndicatorMouse(uint64_t now_ms) {
+  if (!IsFocusIndicatorWaitingForMouseRelease()) {
+    return false;
+  }
+  if (!HasPendingFocusIndicatorRequest(now_ms)) {
+    CancelFocusIndicatorRequest();
+    return false;
+  }
+  focus_indicator_waiting_for_mouse_release_ = false;
+  // Start the layout grace period at release, not at mouse down.
+  focus_indicator_started_ms_ = now_ms;
+  return true;
+}
+
+void TipInputModeManager::MarkFocusIndicatorReady() {
+  focus_indicator_ready_ = focus_indicator_pending_;
+}
+
+bool TipInputModeManager::HasReadyFocusIndicatorRequest(uint64_t now_ms) const {
+  return HasPendingFocusIndicatorRequest(now_ms) && focus_indicator_ready_ &&
+         !focus_indicator_waiting_for_mouse_release_;
+}
+
+bool TipInputModeManager::ShowPendingFocusIndicator(uint64_t now_ms) {
+  if (!HasReadyFocusIndicatorRequest(now_ms)) {
+    return false;
+  }
+  CancelFocusIndicatorRequest();
+  indicator_visibility_tracker_.OnChangeInputMode();
+  focus_indicator_visible_ = true;
+  focus_indicator_shown_ms_ = now_ms;
+  RecordInputIndicatorActivity(now_ms);
+  return true;
+}
+
+void TipInputModeManager::CancelFocusIndicatorRequest() {
+  focus_indicator_pending_ = false;
+  focus_indicator_ready_ = false;
+  focus_indicator_waiting_for_mouse_release_ = false;
+}
+
+void TipInputModeManager::ResetFocusIndicator() {
+  CancelFocusIndicatorRequest();
+  if (focus_indicator_visible_) {
+    indicator_visibility_tracker_.OnDissociateContext();
+    focus_indicator_visible_ = false;
+  }
+}
+
+bool TipInputModeManager::IsFocusIndicatorVisible() const {
+  return focus_indicator_visible_ && IsIndicatorVisible();
+}
+
+void TipInputModeManager::ExpireFocusIndicator(uint64_t now_ms) {
+  // Never resurrect an already fading focus indicator on a late UI update.
+  constexpr uint64_t kFocusIndicatorRefreshWindowMs = 500;
+  if (focus_indicator_visible_ &&
+      now_ms - focus_indicator_shown_ms_ >= kFocusIndicatorRefreshWindowMs) {
+    ResetFocusIndicator();
+  }
 }
 
 TipInputModeManager::NotifyActionSet TipInputModeManager::OnReceiveCommand(
@@ -186,7 +303,7 @@ TipInputModeManager::NotifyActionSet TipInputModeManager::OnReceiveCommand(
     action_set |= kNotifySystemConversionMode;
   }
   if (action_set != kNotifyNothing) {
-    indicator_visibility_tracker_.OnChangeInputMode();
+    ShowModeIndicator();
   }
   return action_set;
 }
@@ -229,7 +346,9 @@ TipInputModeManager::Action TipInputModeManager::OnSetFocus(
   mozc_state_ = GetOverriddenState(tsf_state_, input_scopes);
   if ((mozc_state_.open_close != prev_effective.open_close) ||
       (mozc_state_.conversion_mode != prev_effective.conversion_mode)) {
-    indicator_visibility_tracker_.OnChangeInputMode();
+    if (!IsFocusIndicatorWaitingForMouseRelease()) {
+      ShowModeIndicator();
+    }
     return kUpdateUI;
   }
   if (prev_private_input != IsPrivateInput()) {
@@ -248,7 +367,7 @@ TipInputModeManager::Action TipInputModeManager::OnChangeOpenClose(
   tsf_state_.open_close = new_open_close_mode;
   if (prev_open != new_open_close_mode) {
     mozc_state_.open_close = new_open_close_mode;
-    indicator_visibility_tracker_.OnChangeInputMode();
+    ShowModeIndicator();
     return kUpdateUI;
   }
   return kDoNothing;
@@ -270,7 +389,7 @@ TipInputModeManager::Action TipInputModeManager::OnChangeConversionMode(
   }
 
   if (prev_effective.conversion_mode != mozc_state_.conversion_mode) {
-    indicator_visibility_tracker_.OnChangeInputMode();
+    ShowModeIndicator();
     return kUpdateUI;
   }
   return kDoNothing;
@@ -293,7 +412,9 @@ TipInputModeManager::Action TipInputModeManager::OnChangeInputScope(
   mozc_state_ = GetOverriddenState(tsf_state_, input_scopes);
   if ((mozc_state_.open_close != prev_effective.open_close) ||
       (mozc_state_.conversion_mode != prev_effective.conversion_mode)) {
-    indicator_visibility_tracker_.OnChangeInputMode();
+    if (!IsFocusIndicatorWaitingForMouseRelease()) {
+      ShowModeIndicator();
+    }
     return kUpdateUI;
   }
   if (prev_private_input != IsPrivateInput()) {
