@@ -943,6 +943,7 @@ void ConfigDialog::Reload() {
   initial_use_keyboard_to_change_preedit_method_ =
       config.use_keyboard_to_change_preedit_method();
   initial_use_mode_indicator_ = config.use_mode_indicator();
+  initial_use_mode_indicator_on_focus_ = config.use_mode_indicator_on_focus();
   initial_windows_ime_icon_style_ =
       static_cast<int>(config.windows_ime_icon_style());
 
@@ -1078,7 +1079,9 @@ bool ConfigDialog::Update() {
        config.use_keyboard_to_change_preedit_method());
 
   const bool use_mode_indicator_changed =
-      (initial_use_mode_indicator_ != config.use_mode_indicator());
+      (initial_use_mode_indicator_ != config.use_mode_indicator()) ||
+      (initial_use_mode_indicator_on_focus_ !=
+       config.use_mode_indicator_on_focus());
 
 #ifdef _WIN32
   const bool windows_ime_icon_style_changed =
@@ -1142,6 +1145,7 @@ bool ConfigDialog::Update() {
                              tr("Input mode indicator setting is enabled from"
                                 " new applications."));
     initial_use_mode_indicator_ = config.use_mode_indicator();
+    initial_use_mode_indicator_on_focus_ = config.use_mode_indicator_on_focus();
   }
 
 #ifdef _WIN32
@@ -5166,6 +5170,16 @@ void ConfigDialog::InitializeRendererAppearanceControls() {
   useModeIndicator->setParent(mode_indicator_body);
   useModeIndicator->show();
   mode_indicator_layout->addWidget(useModeIndicator, 0, 0, 1, 2);
+  use_mode_indicator_on_focus_ = new QCheckBox(
+      StatusUiText("Also show when a text field gains focus",
+                   "入力箇所がアクティブになったときにも表示する"),
+      mode_indicator_body);
+  use_mode_indicator_on_focus_->setObjectName(
+      QStringLiteral("useModeIndicatorOnFocus"));
+  mode_indicator_layout->addWidget(use_mode_indicator_on_focus_, 1, 0, 1, 2);
+  QObject::connect(useModeIndicator, &QCheckBox::toggled,
+                   use_mode_indicator_on_focus_, &QCheckBox::setEnabled);
+  QWidget::setTabOrder(useModeIndicator, use_mode_indicator_on_focus_);
 
   QLabel* mode_indicator_theme_label =
       new QLabel(tr("Theme"), mode_indicator_body);
@@ -5175,8 +5189,8 @@ void ConfigDialog::InitializeRendererAppearanceControls() {
   modeIndicatorThemeComboBox->setMinimumHeight(24);
   modeIndicatorThemeComboBox->setSizePolicy(QSizePolicy::Fixed,
                                              QSizePolicy::Fixed);
-  mode_indicator_layout->addWidget(mode_indicator_theme_label, 1, 0);
-  mode_indicator_layout->addWidget(modeIndicatorThemeComboBox, 1, 1, 1, 1,
+  mode_indicator_layout->addWidget(mode_indicator_theme_label, 2, 0);
+  mode_indicator_layout->addWidget(modeIndicatorThemeComboBox, 2, 1, 1, 1,
                                    Qt::AlignRight);
   mode_indicator_layout->setColumnStretch(1, 1);
 
@@ -5192,7 +5206,7 @@ void ConfigDialog::InitializeRendererAppearanceControls() {
   auto* mode_preview = new ModeIndicatorPreviewWidget(this, mode_preview_section);
   mode_preview->setObjectName(QStringLiteral("modeIndicatorLivePreview"));
   mode_preview_layout->addWidget(mode_preview);
-  mode_indicator_layout->addWidget(mode_preview_section, 2, 0, 1, 2);
+  mode_indicator_layout->addWidget(mode_preview_section, 3, 0, 1, 2);
 
   // A combo box popup can defer a scheduled update() until the next input
   // event. Paint synchronously on selection so theme changes are immediate.
@@ -5415,7 +5429,7 @@ void ConfigDialog::InitializeRendererAppearanceControls() {
                      mode_preview, [mode_preview](int) { mode_preview->repaint(); });
   }
 
-  mode_indicator_layout->addWidget(mode_indicator_custom_box, 3, 0, 1, 2);
+  mode_indicator_layout->addWidget(mode_indicator_custom_box, 4, 0, 1, 2);
   mode_indicator_root_layout->addWidget(mode_indicator_body);
 
   QObject::connect(
@@ -6495,6 +6509,7 @@ void ConfigDialog::ConvertFromProto(const config::Config &config) {
 
   SET_CHECKBOX(useModeIndicator, use_mode_indicator);
 #ifdef _WIN32
+  SET_CHECKBOX(use_mode_indicator_on_focus_, use_mode_indicator_on_focus);
   SetComboCurrentData(
       modeIndicatorThemeComboBox,
       static_cast<int>(config.windows_mode_indicator_theme()));
@@ -6813,6 +6828,7 @@ void ConfigDialog::ConvertToProto(config::Config *config) const {
 
   GET_CHECKBOX(useModeIndicator, use_mode_indicator);
 #ifdef _WIN32
+  GET_CHECKBOX(use_mode_indicator_on_focus_, use_mode_indicator_on_focus);
   config->set_windows_mode_indicator_theme(
       static_cast<config::Config::WindowsModeIndicatorTheme>(
           GetComboCurrentData(
@@ -9464,6 +9480,7 @@ void ConfigDialog::RestorePreviousDefaultImeSetting() {
 void ConfigDialog::UpdateDependentControls() {
 #ifdef _WIN32
   modeIndicatorThemeComboBox->setEnabled(useModeIndicator->isChecked());
+  use_mode_indicator_on_focus_->setEnabled(useModeIndicator->isChecked());
 #endif  // _WIN32
   UpdateRendererAppearanceControls();
   SelectInputModeSetting(inputModeComboBox->currentIndex());

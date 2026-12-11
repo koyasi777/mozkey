@@ -53,6 +53,7 @@
 #include "win32/tip/tip_inprocess_renderer.h"
 #include "win32/tip/tip_private_context.h"
 #include "win32/tip/tip_range_util.h"
+#include "win32/tip/tip_status.h"
 #include "win32/tip/tip_text_service.h"
 #include "win32/tip/tip_thread_context.h"
 #include "win32/tip/tip_ui_element_manager.h"
@@ -413,7 +414,9 @@ WritingDirection InferCompositionWritingDirectionFromGeometry(
 // TODO(yukawa): Replace FillCharPosition with new one designed for TSF.
 bool FillCharPosition(TipPrivateContext* private_context, ITfContext* context,
                       TfEditCookie read_cookie, bool has_composition,
-                      RendererCommand* command, bool* no_layout) {
+                      RendererCommand* command, bool* no_layout,
+                      bool* usable_focus_geometry) {
+  *usable_focus_geometry = false;
   if (private_context == nullptr || command == nullptr) {
     return false;
   }
@@ -590,6 +593,17 @@ bool FillCharPosition(TipPrivateContext* private_context, ITfContext* context,
   area->set_right(document_rect.right);
   area->set_bottom(document_rect.bottom);
 
+  // A clipped range may still have a visible rectangle (e.g. an address
+  // bar with horizontally scrolled text). Require positive area in that
+  // case; keep the existing line-height and window checks for all ranges.
+  const bool has_visible_area = text_rect.right > text_rect.left &&
+                                text_rect.bottom > text_rect.top;
+  *usable_focus_geometry = (!clipped || has_visible_area) &&
+      (vertical_writing ? text_rect.right > text_rect.left
+                        : text_rect.bottom > text_rect.top) &&
+      text_rect.right >= text_rect.left && text_rect.bottom >= text_rect.top &&
+      target_window != nullptr && ::IsWindow(target_window);
+
   if ((output.live_conversion() || output.pre_live_conversion_reading()) &&
       output.has_preedit()) {
     FillRubyPreeditRectangleFromGuiCaret(target_window, text_rect,
@@ -597,6 +611,33 @@ bool FillCharPosition(TipPrivateContext* private_context, ITfContext* context,
   }
 
   return true;
+}
+
+bool IsCurrentInputContext(TipTextService* text_service, ITfContext* context) {
+  ITfThreadMgr* manager = text_service->GetThreadManager();
+  BOOL focused = FALSE;
+  if (manager == nullptr || FAILED(manager->IsThreadFocus(&focused)) ||
+      !focused) {
+    return false;
+  }
+  wil::com_ptr_nothrow<ITfDocumentMgr> document;
+  wil::com_ptr_nothrow<ITfContext> current;
+  wil::com_ptr_nothrow<ITfContext> base;
+  return SUCCEEDED(manager->GetFocus(&document)) && document &&
+         SUCCEEDED(document->GetTop(&current)) && current.get() == context &&
+         SUCCEEDED(document->GetBase(&base)) && base.get() == context;
+}
+
+bool IgnoreStaleFocusIndicatorUpdate(TipTextService* text_service,
+                                      ITfContext* context) {
+  TipThreadContext* thread = text_service->GetThreadContext();
+  if (thread == nullptr) {
+    return true;
+  }
+  const auto* manager = thread->GetInputModeManager();
+  return (manager->HasPendingFocusIndicatorRequest(::GetTickCount64()) ||
+          manager->IsFocusIndicatorVisible()) &&
+         !IsCurrentInputContext(text_service, context);
 }
 
 void UpdateCommand(TipTextService* text_service, ITfContext* context,
@@ -623,14 +664,33 @@ void UpdateCommand(TipTextService* text_service, ITfContext* context,
   DCHECK(ui_element_manager);
   FillVisibility(ui_element_manager.get(), private_context, command);
   FillWindowHandle(context, app_info);
+  bool usable_focus_geometry = false;
   FillCharPosition(private_context, context, read_cookie,
-                   command->output().has_preedit(), command, no_layout);
+                   command->output().has_preedit(), command, no_layout,
+                   &usable_focus_geometry);
 
   if (private_context != nullptr) {
-    const TipInputModeManager* input_mode_manager =
+    TipInputModeManager* input_mode_manager =
         text_service->GetThreadContext()->GetInputModeManager();
-    if (private_context->input_behavior().use_mode_indicator &&
-        input_mode_manager->IsIndicatorVisible()) {
+    input_mode_manager->ExpireFocusIndicator(::GetTickCount64());
+    const auto& behavior = private_context->input_behavior();
+    if (behavior.use_mode_indicator && behavior.use_mode_indicator_on_focus &&
+        input_mode_manager->HasReadyFocusIndicatorRequest(::GetTickCount64()) &&
+        IsCurrentInputContext(text_service, context)) {
+      TF_STATUS status = {};
+      if (TipStatus::IsDisabledContext(context) ||
+          TipStatus::IsEmptyContext(context) ||
+          (SUCCEEDED(context->GetStatus(&status)) &&
+           (status.dwDynamicFlags & TF_SD_READONLY) != 0) ||
+          command->output().has_preedit()) {
+        input_mode_manager->CancelFocusIndicatorRequest();
+      } else if (usable_focus_geometry) {
+        input_mode_manager->ShowPendingFocusIndicator(::GetTickCount64());
+      }
+    }
+    if (behavior.use_mode_indicator && input_mode_manager->IsIndicatorVisible() &&
+        (!input_mode_manager->IsFocusIndicatorVisible() ||
+         (usable_focus_geometry && IsCurrentInputContext(text_service, context)))) {
       command->set_visible(true);
       IndicatorInfo* info = app_info->mutable_indicator_info();
       info->mutable_status()->set_activated(
@@ -659,6 +719,9 @@ class UpdateUiEditSessionImpl final : public TipComImplements<ITfEditSession> {
   // This function is called back by the TSF thread manager when an edit
   // request is granted.
   STDMETHODIMP DoEditSession(TfEditCookie edit_cookie) override {
+    if (IgnoreStaleFocusIndicatorUpdate(text_service_.get(), context_.get())) {
+      return S_OK;
+    }
     RendererCommand command;
     bool no_layout = false;
     UpdateCommand(text_service_.get(), context_.get(), edit_cookie, &command,
@@ -732,6 +795,9 @@ void TipUiHandlerConventional::OnFocusChange(
 bool TipUiHandlerConventional::Update(TipTextService* text_service,
                                       ITfContext* context,
                                       TfEditCookie read_cookie) {
+  if (IgnoreStaleFocusIndicatorUpdate(text_service, context)) {
+    return true;
+  }
   RendererCommand command;
   bool no_layout = false;
   UpdateCommand(text_service, context, read_cookie, &command, &no_layout);

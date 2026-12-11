@@ -58,6 +58,7 @@ struct InputBehavior {
   bool disabled = false;
   bool prefer_kana_input = false;
   bool use_mode_indicator = false;
+  bool use_mode_indicator_on_focus = false;
   bool use_romaji_key_to_toggle_input_style = false;
   std::vector<KeyInformation> direct_mode_keys;
 

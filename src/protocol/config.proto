@@ -607,6 +607,9 @@ message Config {
   //
   // Use mode indicator feature.
   optional bool use_mode_indicator = 120 [default = true];
+  // Windows: also show the existing indicator on a new input focus.
+  // The master use_mode_indicator switch takes precedence.
+  optional bool use_mode_indicator_on_focus = 1069 [default = true];
 
   // Windows input-mode indicator color theme. SYSTEM follows the current
   // Windows app appearance; explicit DARK/LIGHT remain fixed until changed by

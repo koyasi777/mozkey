@@ -111,6 +111,26 @@ class TipInputModeManager : public TipInputModeManagerImpl {
   bool IsIndicatorVisible() const;
   Action ShowModeIndicator();
 
+  // The focus notification can precede input-mode synchronization and layout.
+  // Focus and pointer-associated selection may arm a one-shot request.
+  void BeginFocusIndicatorRequest(uint64_t now_ms,
+                                  bool mouse_button_down = false);
+  // A pointer-associated selection change is an input-resume hint, not
+  // evidence that the application has a distinct logical text field.
+  // A real focus gain always uses BeginFocusIndicatorRequest instead.
+  bool TryBeginInputResumeIndicator(uint64_t now_ms);
+  void RecordInputIndicatorActivity(uint64_t now_ms);
+  bool HasPendingFocusIndicatorRequest(uint64_t now_ms) const;
+  bool IsFocusIndicatorWaitingForMouseRelease() const;
+  bool ReleaseFocusIndicatorMouse(uint64_t now_ms);
+  void MarkFocusIndicatorReady();
+  bool HasReadyFocusIndicatorRequest(uint64_t now_ms) const;
+  bool ShowPendingFocusIndicator(uint64_t now_ms);
+  void CancelFocusIndicatorRequest();
+  void ResetFocusIndicator();
+  bool IsFocusIndicatorVisible() const;
+  void ExpireFocusIndicator(uint64_t now_ms);
+
   void OnInitialize(bool system_open_close_mode, DWORD system_conversion_mode);
   NotifyActionSet OnReceiveCommand(bool mozc_open_close_mode,
                                    DWORD mozc_logical_mode,
@@ -140,6 +160,14 @@ class TipInputModeManager : public TipInputModeManagerImpl {
   StatePair mozc_state_;
   StatePair tsf_state_;
   IndicatorVisibilityTracker indicator_visibility_tracker_;
+  bool focus_indicator_pending_ = false;
+  bool focus_indicator_ready_ = false;
+  bool focus_indicator_waiting_for_mouse_release_ = false;
+  bool focus_indicator_visible_ = false;
+  uint64_t focus_indicator_started_ms_ = 0;
+  uint64_t focus_indicator_shown_ms_ = 0;
+  uint64_t last_input_indicator_activity_ms_ = 0;
+  bool has_input_indicator_activity_ = false;
   std::vector<InputScope> input_scope_;
 };
 

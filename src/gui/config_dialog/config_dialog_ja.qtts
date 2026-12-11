@@ -347,6 +347,11 @@
         <source>Show input mode indicator near the cursor</source>
         <translation>カーソル周辺に入力モードを表示する</translation>
     </message>
+    <message>
+        <location filename="config_dialog.cc" line="5169"/>
+        <source>Also show when a text field gains focus</source>
+        <translation>入力箇所がアクティブになったときにも表示する</translation>
+    </message>
 
     <message>
         <location filename="config_dialog.ui" line="817"/>
