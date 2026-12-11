@@ -18537,7 +18537,26 @@ TEST_F(SessionTest, ContinuousViewportSelectsDisplayedShortcut) {
   ASSERT_EQ(window.candidate_size(), 9);
   EXPECT_EQ(window.candidate(0).id(), 1);
   EXPECT_EQ(window.candidate(0).annotation().shortcut(), "1");
-  command.Clear();
+
+  // TSF's app-owned list is fixed-page: row 0 of page 1 has id 9.
+  // TEST_SEND_KEY must not move the selection or persist the context flag.
+  ASSERT_TRUE(SetSendKeyCommand("1", &command));
+  command.mutable_input()->set_type(commands::Input::TEST_SEND_KEY);
+  command.mutable_input()
+      ->mutable_context()
+      ->set_app_owned_candidate_page_size(9);
+  ASSERT_TRUE(session.TestSendKey(&command));
+  EXPECT_TRUE(command.output().consumed());
+  EXPECT_PREEDIT("candidate9", command);
+  ASSERT_TRUE(SetSendKeyCommand("1", &command));
+  command.mutable_input()
+      ->mutable_context()
+      ->set_app_owned_candidate_page_size(9);
+  ASSERT_TRUE(session.SendKey(&command));
+  EXPECT_TRUE(command.output().consumed());
+  EXPECT_PREEDIT("candidate9", command);
+
+  // With the per-key field absent, select the sliding viewport's row 0.
   ASSERT_TRUE(SendKey("1", &session, &command));
   EXPECT_TRUE(command.output().consumed());
   EXPECT_PREEDIT("candidate1", command);

@@ -1925,7 +1925,8 @@ void EngineConverter::CandidateMoveToPageIndex(const size_t index) {
   SegmentFocus();
 }
 
-bool EngineConverter::CandidateMoveToShortcut(const char shortcut) {
+bool EngineConverter::CandidateMoveToShortcut(const char shortcut,
+                                               size_t app_owned_page_size) {
   DCHECK(CheckState(PREDICTION | CONVERSION));
 
   if (!candidate_list_visible_) {
@@ -1948,7 +1949,11 @@ bool EngineConverter::CandidateMoveToShortcut(const char shortcut) {
     return false;
   }
 
-  if (!candidate_list_.MoveToVisibleIndex(index)) {
+  const bool moved =
+      app_owned_page_size == 0
+          ? candidate_list_.MoveToVisibleIndex(index)
+          : candidate_list_.MoveToFlattenedPageIndex(index, app_owned_page_size);
+  if (!moved) {
     MOZC_VLOG(1) << "shortcut is out of the range.";
     return false;
   }

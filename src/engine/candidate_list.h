@@ -198,12 +198,18 @@ class CandidateList final {
   bool MoveToPageIndex(size_t index);
   // Move to a row in the exact range used for the displayed shortcuts.
   bool MoveToVisibleIndex(size_t index);
+  // Select a row in the fixed page of the depth-first flattened list, as
+  // exposed by FillAllCandidateWords to application-owned candidate UIs.
+  bool MoveToFlattenedPageIndex(size_t index, size_t page_size);
 
  private:
   CandidateList* mutable_focused_subcandidate_list();
   void SetFocusedIndex(size_t index);
   void EnsureFocusVisible();
   bool MoveToRangeIndex(size_t index, std::pair<size_t, size_t> range);
+  size_t FlattenedSize() const;
+  bool GetFlattenedFocusedIndex(size_t* index) const;
+  bool MoveToFlattenedIndex(size_t* index);
 
   static bool IsFirst(size_t index) { return index == 0; }
   bool IsLast(size_t index) const { return index == size() - 1; }

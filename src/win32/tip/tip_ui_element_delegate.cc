@@ -65,8 +65,6 @@ using ::mozc::commands::Output;
 using ::mozc::commands::Status;
 using IndicatorInfo = ::mozc::commands::RendererCommand_IndicatorInfo;
 
-constexpr size_t kPageSize = 9;
-
 // This GUID is used in Windows Vista/7/8 by MS-IME to represents if the
 // candidate window is visible or not.
 // TODO(yukawa): Make sure if it is safe to use this GUID.
@@ -352,7 +350,7 @@ class TipUiElementDelegateImpl final : public TipUiElementDelegate {
       return E_FAIL;
     }
     const CandidateList& list = output.all_candidate_words();
-    const size_t max_page = (list.candidates_size() / kPageSize);
+    const size_t max_page = (list.candidates_size() / kTsfCandidatePageSize);
     *page_count = max_page + 1;
 
     if (index == nullptr) {
@@ -364,7 +362,7 @@ class TipUiElementDelegateImpl final : public TipUiElementDelegate {
       return E_NOT_SUFFICIENT_BUFFER;
     }
     for (size_t i = 0; i < *page_count; ++i) {
-      index[i] = i * kPageSize;
+      index[i] = i * kTsfCandidatePageSize;
     }
     return S_OK;
   }
@@ -391,7 +389,7 @@ class TipUiElementDelegateImpl final : public TipUiElementDelegate {
     if (!output.has_all_candidate_words()) {
       return S_OK;
     }
-    *current_page = output.all_candidate_words().focused_index() / kPageSize;
+    *current_page = output.all_candidate_words().focused_index() / kTsfCandidatePageSize;
     return S_OK;
   }
 

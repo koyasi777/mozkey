@@ -35,8 +35,8 @@
 #include <limits>
 #include <memory>
 #include <string>
-#include <utility>
 #include <tuple>
+#include <utility>
 
 #include "testing/gunit.h"
 
@@ -328,6 +328,57 @@ TEST(CandidateViewportTest, VisibleShortcutAndLogicalPageAreIndependent) {
   list.set_page_size(0);
   EXPECT_EQ(list.page_size(), 1);
   EXPECT_EQ(list.GetVisibleRange(), (std::pair<size_t, size_t>{9, 10}));
+}
+
+TEST(CandidateViewportTest, AppOwnedFixedPageUsesFlattenedCandidateOrder) {
+  CandidateList list(true);
+  list.set_focused(true);
+  list.set_page_size(5);  // The external page size is independently supplied.
+  for (int i = 0; i < 10; ++i) {
+    list.AddCandidate(i, std::to_string(i));
+  }
+  CandidateList* sub = list.AddSubCandidateList();
+  sub->set_focused(true);
+  for (int i = 1; i <= 12; ++i) {
+    sub->AddCandidate(-i, std::to_string(-i));
+  }
+  for (int i = 10; i < 13; ++i) {
+    list.AddCandidate(i, std::to_string(i));
+  }
+  // Flat positions 9..17 contain the last initial regular candidate and
+  // the first eight nested candidates. The root logical page differs.
+  ASSERT_TRUE(list.MoveToId(-8));
+  ASSERT_TRUE(list.MoveToFlattenedPageIndex(0, 9));
+  EXPECT_EQ(list.focused_id(), 9);
+  ASSERT_TRUE(list.MoveToFlattenedPageIndex(8, 9));
+  EXPECT_EQ(list.focused_id(), -8);
+  ASSERT_TRUE(list.MoveNext());
+  EXPECT_EQ(list.focused_id(), -9);
+  ASSERT_TRUE(list.MoveToFlattenedPageIndex(4, 9));
+  EXPECT_EQ(list.focused_id(), 10);
+  ASSERT_TRUE(list.MoveToFlattenedPageIndex(6, 9));
+  EXPECT_EQ(list.focused_id(), 12);
+  const auto visible = list.GetVisibleRange();
+  EXPECT_FALSE(list.MoveToFlattenedPageIndex(7, 9));
+  EXPECT_FALSE(list.MoveToFlattenedPageIndex(9, 9));
+  EXPECT_FALSE(list.MoveToFlattenedPageIndex(0, 0));
+  EXPECT_FALSE(list.MoveToFlattenedPageIndex(
+      std::numeric_limits<size_t>::max(), 9));
+  EXPECT_EQ(list.focused_id(), 12);
+  EXPECT_EQ(list.GetVisibleRange(), visible);
+}
+
+TEST(CandidateViewportTest, AppOwnedPageRequiresValidFocus) {
+  CandidateList list(true);
+  EXPECT_FALSE(list.MoveToFlattenedPageIndex(0, 9));
+  list.AddCandidate(0, "regular");
+  EXPECT_FALSE(list.MoveToFlattenedPageIndex(0, 9));
+  list.set_focused(true);
+  CandidateList* empty = list.AddSubCandidateList();
+  empty->set_focused(true);
+  list.MoveLast();
+  EXPECT_FALSE(list.MoveToFlattenedPageIndex(0, 9));
+  EXPECT_EQ(list.focused_index(), 1);
 }
 
 TEST(CandidateViewportTest, RestoreFocusedNestedViewport) {

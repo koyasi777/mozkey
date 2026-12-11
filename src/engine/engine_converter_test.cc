@@ -4744,6 +4744,63 @@ TEST_F(EngineConverterTest, ReconstructHistoryByPrecedingText) {
   }
 }
 
+TEST_F(EngineConverterTest, ContinuousViewportAfterPredictionExpansion) {
+  auto mock_converter = std::make_shared<MockConverter>();
+  EngineConverter converter(mock_converter, request_, config_);
+  const auto make_segments = [](int count, int moved_last) {
+    Segments segments;
+    Segment* segment = segments.add_segment();
+    segment->set_key(kChars_Aiueo);
+    for (int i = 0; i < count; ++i) {
+      auto* candidate = segment->add_candidate();
+      candidate->key = kChars_Aiueo;
+      candidate->content_key = candidate->key;
+      candidate->value = (moved_last >= 0 ? "expanded" : "suggested") +
+                         std::to_string(i);
+      if (i == moved_last) {
+        candidate->value = "suggested4";
+      }
+      candidate->content_value = candidate->value;
+    }
+    return segments;
+  };
+  const Segments initial = make_segments(5, -1);
+  const Segments expanded = make_segments(20, 12);
+  EXPECT_CALL(*mock_converter, FocusSegmentValue(_, _, _))
+      .WillRepeatedly(Return(true));
+  EXPECT_CALL(*mock_converter, StartPrediction(_, _))
+      .WillOnce(DoAll(SetArgPointee<1>(initial), Return(true)));
+  composer_->InsertCharacterPreedit(kChars_Aiueo);
+  ASSERT_TRUE(converter.Suggest(*composer_, Context::default_instance()));
+  EXPECT_CALL(*mock_converter, PrependCandidates(_, _, _))
+      .WillOnce(SetArgPointee<2>(initial));
+  ASSERT_TRUE(converter.Predict(*composer_));
+  for (int i = 0; i < 4; ++i) {
+    converter.CandidateNext(*composer_);
+  }
+  ASSERT_EQ(GetCandidateList(converter).focused_id(), 4);
+  ASSERT_EQ(GetCandidateList(converter).GetVisibleRange(),
+            (std::pair<size_t, size_t>{0, 5}));
+
+  // The old last candidate has moved to id 12. Keep its relative row (4)
+  // across rebuilding, then move to its successor rather than reuse id 4.
+  EXPECT_CALL(*mock_converter, StartPredictionWithPreviousSuggestion(_, _, _))
+      .WillOnce(DoAll(SetArgPointee<2>(expanded), Return(true)));
+  converter.CandidateNext(*composer_);
+  EXPECT_EQ(GetCandidateList(converter).focused_id(), 13);
+  EXPECT_EQ(GetCandidateList(converter).GetVisibleRange(),
+            (std::pair<size_t, size_t>{8, 17}));
+  commands::Output output;
+  converter.FillOutput(*composer_, &output);
+  ASSERT_TRUE(output.has_candidate_window());
+  const auto& window = output.candidate_window();
+  ASSERT_EQ(window.candidate_size(), 9);
+  EXPECT_EQ(window.focused_index(), 13);
+  EXPECT_EQ(window.candidate(0).index(), 8);
+  EXPECT_EQ(window.candidate(4).value(), "suggested4");
+  EXPECT_EQ(window.candidate(5).value(), "expanded13");
+}
+
 TEST_F(EngineConverterTest, ContinuousViewportShortcutAndClone) {
   auto mock_converter = std::make_shared<MockConverter>();
   EngineConverter converter(mock_converter, request_, config_);
@@ -4807,6 +4864,14 @@ TEST_F(EngineConverterTest, ContinuousViewportShortcutAndClone) {
   ASSERT_TRUE(original_window.SerializeToString(&original_bytes));
   ASSERT_TRUE(cloned_window.SerializeToString(&cloned_bytes));
   EXPECT_EQ(original_bytes, cloned_bytes);
+  // The app-owned TSF list still exposes fixed pages of the flat list.
+  // Candidate 9 is the first item of that page, not viewport row 0 (id 3).
+  EXPECT_TRUE(clone->CandidateMoveToShortcut('1', 9));
+  EXPECT_EQ(GetCandidateList(*clone).focused_id(), 9);
+  EXPECT_FALSE(clone->CandidateMoveToShortcut('4', 9));
+  EXPECT_EQ(GetCandidateList(*clone).focused_id(), 9);
+  // The host-specific choice is per operation and must not leak into the
+  // normal renderer's subsequent shortcut handling.
   EXPECT_TRUE(clone->CandidateMoveToShortcut('1'));
   EXPECT_EQ(GetCandidateList(*clone).focused_id(), 3);
   EXPECT_EQ(GetCandidateList(converter).focused_id(), 9);

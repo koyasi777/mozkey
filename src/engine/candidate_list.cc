@@ -34,6 +34,7 @@
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
+#include <limits>
 #include <memory>
 #include <vector>
 
@@ -360,6 +361,64 @@ bool CandidateList::MoveToRangeIndex(
     mutable_focused_subcandidate_list()->MoveFirst();
   }
   return true;
+}
+
+size_t CandidateList::FlattenedSize() const {
+  size_t count = 0;
+  for (const Candidate& item : candidates_) {
+    count += item.HasSubcandidateList()
+                 ? item.subcandidate_list().FlattenedSize()
+                 : 1;
+  }
+  return count;
+}
+
+bool CandidateList::GetFlattenedFocusedIndex(size_t* index) const {
+  if (!focused() || focused_index_ >= size()) {
+    return false;
+  }
+  for (size_t i = 0; i < focused_index_; ++i) {
+    const Candidate& item = candidate(i);
+    *index += item.HasSubcandidateList()
+                  ? item.subcandidate_list().FlattenedSize()
+                  : 1;
+  }
+  const Candidate& item = focused_candidate();
+  return !item.HasSubcandidateList() ||
+         item.subcandidate_list().GetFlattenedFocusedIndex(index);
+}
+
+bool CandidateList::MoveToFlattenedIndex(size_t* index) {
+  for (size_t i = 0; i < size(); ++i) {
+    Candidate& item = candidates_[i];
+    if (item.HasSubcandidateList()) {
+      if (!item.mutable_subcandidate_list()->MoveToFlattenedIndex(index)) {
+        continue;
+      }
+    } else if (*index != 0) {
+      --*index;
+      continue;
+    }
+    SetFocusedIndex(i);
+    return true;
+  }
+  return false;
+}
+
+bool CandidateList::MoveToFlattenedPageIndex(size_t index, size_t page_size) {
+  if (page_size == 0 || index >= page_size) {
+    return false;
+  }
+  size_t focused_index = 0;
+  if (!GetFlattenedFocusedIndex(&focused_index)) {
+    return false;
+  }
+  const size_t begin = focused_index - (focused_index % page_size);
+  if (index > std::numeric_limits<size_t>::max() - begin) {
+    return false;
+  }
+  size_t target = begin + index;
+  return MoveToFlattenedIndex(&target);
 }
 
 CandidateList* CandidateList::mutable_focused_subcandidate_list() {

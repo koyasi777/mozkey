@@ -424,6 +424,8 @@ mozc_cc_library(
         ":tip_surrounding_text",
         ":tip_text_service",
         ":tip_thread_context",
+        ":tip_ui_element_delegate",
+        ":tip_ui_element_manager",
         ":tip_zenz_context_request",
         "//base/win32:wide_char",
         "//client:client_interface",

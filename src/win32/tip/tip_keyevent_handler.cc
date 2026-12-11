@@ -57,6 +57,8 @@
 #include "win32/tip/tip_zenz_context_request.h"
 #include "win32/tip/tip_text_service.h"
 #include "win32/tip/tip_thread_context.h"
+#include "win32/tip/tip_ui_element_delegate.h"
+#include "win32/tip/tip_ui_element_manager.h"
 
 namespace mozc {
 namespace win32 {
@@ -227,6 +229,22 @@ void FillMozcContextCommon(TipTextService* text_service, ITfContext* context,
       private_context->composition_writing_direction() ==
           WritingDirection::kVertical) {
     mozc_context->set_vertical_writing(true);
+  }
+
+  // A registered candidate UI with Show(FALSE) is not drawn by Mozkey.
+  // Its consumer receives the fixed-page, flattened TSF list. A missing UI
+  // element is different from an app-owned element; do not infer ownership
+  // from the absence of a window. Read our existing local UI element state,
+  // without a new TSF edit session or a server round trip.
+  if (private_context != nullptr) {
+    ITfUIElement* candidate_ui =
+        private_context->GetUiElementManager()->GetElement(
+            TipUiElementManager::kCandidateWindow);
+    BOOL shown = TRUE;
+    if (candidate_ui != nullptr &&
+        SUCCEEDED(candidate_ui->IsShown(&shown)) && !shown) {
+      mozc_context->set_app_owned_candidate_page_size(kTsfCandidatePageSize);
+    }
   }
 
   wil::com_ptr_nothrow<ITfContextView> context_view;

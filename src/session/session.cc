@@ -4561,7 +4561,8 @@ bool Session::MaybeSelectCandidate(commands::Command* command) {
   // TODO(komatsu): Support non ASCII characters such as Unicode and
   // special keys.
   const char shortcut = static_cast<char>(normalized_keyevent.key_code());
-  return context_->mutable_converter()->CandidateMoveToShortcut(shortcut);
+  return context_->mutable_converter()->CandidateMoveToShortcut(
+      shortcut, command->input().context().app_owned_candidate_page_size());
 }
 
 void Session::CancelPendingLiveConversion() {

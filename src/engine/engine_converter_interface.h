@@ -482,7 +482,10 @@ class EngineConverterInterface {
   virtual void CandidateMoveToPageIndex(size_t index) = 0;
   // Move the focus to the candidate represented by the shortcut.  If
   // the shortcut is not bound with any candidate, false is returned.
-  virtual bool CandidateMoveToShortcut(char shortcut) = 0;
+  // A nonzero app-owned page size refers to the flattened all_candidate_words
+  // list, not to the engine-owned candidate window.
+  virtual bool CandidateMoveToShortcut(char shortcut,
+                                       size_t app_owned_page_size = 0) = 0;
 
   // Operation for the candidate list.
   virtual void SetCandidateListVisible(bool visible) = 0;
