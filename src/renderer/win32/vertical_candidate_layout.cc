@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cstddef>
+#include <cstdint>
 #include <initializer_list>
 #include <vector>
 
@@ -89,6 +90,7 @@ void VerticalCandidateLayout::Initialize(
   candidates_.clear();
   total_size_ = Size();
   footer_rect_ = Rect();
+  scrollbar_rect_ = Rect();
 
   Parameters parameters = input_parameters;
   parameters.window_border = NonNegative(parameters.window_border);
@@ -137,9 +139,13 @@ void VerticalCandidateLayout::Initialize(
   const int inner_width =
       std::max(body_with_edges, parameters.footer_size.width);
 
+  const int scrollbar_height =
+      body_with_edges > 0 && body_height > 0
+          ? NonNegative(parameters.scrollbar_height)
+          : 0;
   total_size_ =
       Size(parameters.window_border * 2 + inner_width,
-           parameters.window_border * 2 + body_height +
+           parameters.window_border * 2 + body_height + scrollbar_height +
                parameters.footer_size.height);
 
   if (metrics.empty()) {
@@ -218,10 +224,15 @@ void VerticalCandidateLayout::Initialize(
         candidate_left - parameters.candidate_gap;
   }
 
-  footer_rect_ =
-      Rect(parameters.window_border,
-           parameters.window_border + body_height,
-           inner_width, parameters.footer_size.height);
+  const int body_bottom = parameters.window_border + body_height;
+  if (scrollbar_height > 0) {
+    // Follow the candidate body, not any surplus width of the footer.
+    scrollbar_rect_ = Rect(total_size_.width - parameters.window_border -
+                               body_with_edges,
+                           body_bottom, body_with_edges, scrollbar_height);
+  }
+  footer_rect_ = Rect(parameters.window_border, body_bottom + scrollbar_height,
+                      inner_width, parameters.footer_size.height);
 }
 
 Rect VerticalCandidateLayout::GetCandidateRect(size_t index) const {
@@ -237,10 +248,33 @@ Rect VerticalCandidateLayout::GetCandidateSelectionRect(size_t index) const {
   }
 
   const Rect& candidate_rect = candidates_[index].candidate_rect;
+  const int body_bottom = footer_rect_.Top() - scrollbar_rect_.Height();
   const int selection_height =
-      std::max(0, footer_rect_.Top() - candidate_rect.Top());
+      std::max(0, body_bottom - candidate_rect.Top());
   return Rect(candidate_rect.Left(), candidate_rect.Top(),
               candidate_rect.Width(), selection_height);
+}
+
+Rect VerticalCandidateLayout::GetHorizontalScrollIndicatorRect(
+    int begin_index, int end_index, int candidates_total) const {
+  if (scrollbar_rect_.IsRectEmpty() || candidates_total <= 0 ||
+      begin_index < 0 || end_index < begin_index ||
+      end_index >= candidates_total) {
+    return Rect();
+  }
+
+  const int track_width = scrollbar_rect_.Width();
+  // Round in candidate space, then mirror the interval into physical x.
+  // int64_t keeps the multiplication safe for int-sized inputs.
+  const auto scale = [track_width, candidates_total](int count) {
+    return static_cast<int>((static_cast<int64_t>(track_width) * count +
+                             candidates_total / 2) /
+                            candidates_total);
+  };
+  const int width = std::max(1, scale(end_index - begin_index + 1));
+  const int offset = std::min(scale(begin_index), track_width - width);
+  return Rect(scrollbar_rect_.Right() - offset - width,
+              scrollbar_rect_.Top(), width, scrollbar_rect_.Height());
 }
 
 Rect VerticalCandidateLayout::GetShortcutRect(size_t index) const {

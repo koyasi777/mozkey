@@ -1,5 +1,6 @@
 #include "renderer/win32/vertical_candidate_layout.h"
 
+#include <limits>
 #include <vector>
 
 #include "base/coordinates.h"
@@ -254,6 +255,93 @@ TEST(VerticalCandidateLayoutTest, EmptyCandidateListKeepsFooterGeometryValid) {
   EXPECT_TRUE(layout.GetShortcutRect(0).IsRectEmpty());
   EXPECT_TRUE(layout.GetValueRect(0).IsRectEmpty());
   EXPECT_TRUE(layout.GetDescriptionRect(0).IsRectEmpty());
+}
+
+TEST(VerticalCandidateLayoutTest, ScrollbarSeparatesBodyAndFooter) {
+  VerticalCandidateLayout layout;
+  Parameters p = DefaultParameters();
+  p.footer_size = Size(100, 20);
+  p.scrollbar_height = 4;
+  layout.Initialize(
+      {{Size(8, 10), Size(16, 40), Size()},
+       {Size(8, 10), Size(20, 60), Size()}},
+      p);
+
+  EXPECT_EQ(layout.GetTotalSize().width, 102);
+  EXPECT_EQ(layout.GetTotalSize().height, 115);
+  ExpectRect(layout.GetCandidateRect(0), 79, 1, 20, 69);
+  ExpectRect(layout.GetCandidateRect(1), 54, 1, 24, 89);
+  ExpectRect(layout.GetCandidateSelectionRect(0), 79, 1, 20, 89);
+  ExpectRect(layout.GetCandidateSelectionRect(1), 54, 1, 24, 89);
+  ExpectRect(layout.GetHorizontalScrollBarRect(), 52, 90, 49, 4);
+  ExpectRect(layout.GetFooterRect(), 1, 94, 100, 20);
+}
+
+TEST(VerticalCandidateLayoutTest, ContinuousViewportMovesRightToLeft) {
+  VerticalCandidateLayout layout;
+  Parameters p;
+  p.window_border = 1;
+  p.scrollbar_height = 3;
+  layout.Initialize(std::vector<Metrics>(9, {Size(), Size(12, 30), Size()}), p);
+
+  ExpectRect(layout.GetHorizontalScrollBarRect(), 1, 31, 108, 3);
+  for (int begin = 0; begin <= 3; ++begin) {
+    ExpectRect(layout.GetHorizontalScrollIndicatorRect(begin, begin + 8, 12),
+               28 - begin * 9, 31, 81, 3);
+  }
+  // Uneven fractions still reach both ends without leaving the track.
+  EXPECT_EQ(layout.GetHorizontalScrollIndicatorRect(0, 8, 17).Right(), 109);
+  EXPECT_EQ(layout.GetHorizontalScrollIndicatorRect(8, 16, 17).Left(), 1);
+}
+
+TEST(VerticalCandidateLayoutTest, ScrollbarHasMinimumPixelAndValidBounds) {
+  VerticalCandidateLayout layout;
+  Parameters p;
+  p.scrollbar_height = 2;
+  layout.Initialize({{Size(), Size(3, 10), Size()}}, p);
+  const int total = std::numeric_limits<int>::max();
+  ExpectRect(layout.GetHorizontalScrollIndicatorRect(0, 0, total), 2, 10, 1, 2);
+  ExpectRect(
+      layout.GetHorizontalScrollIndicatorRect(total - 1, total - 1, total),
+      0, 10, 1, 2);
+  ExpectRect(layout.GetHorizontalScrollIndicatorRect(0, total - 1, total),
+             0, 10, 3, 2);
+  EXPECT_TRUE(layout.GetHorizontalScrollIndicatorRect(-1, 0, 10).IsRectEmpty());
+  EXPECT_TRUE(layout.GetHorizontalScrollIndicatorRect(2, 1, 10).IsRectEmpty());
+  EXPECT_TRUE(layout.GetHorizontalScrollIndicatorRect(0, 10, 10).IsRectEmpty());
+  EXPECT_TRUE(layout.GetHorizontalScrollIndicatorRect(0, 0, 0).IsRectEmpty());
+}
+
+TEST(VerticalCandidateLayoutTest,
+     ScrollbarResetsAndDoesNotChangeDisabledLayout) {
+  VerticalCandidateLayout layout;
+  Parameters p = DefaultParameters();
+  const std::vector<Metrics> metrics = {{Size(), Size(16, 40), Size()}};
+  p.scrollbar_height = 5;
+  layout.Initialize(metrics, p);
+  ExpectRect(layout.GetHorizontalScrollBarRect(), 1, 55, 24, 5);
+  EXPECT_EQ(layout.GetTotalSize().height, 61);
+  EXPECT_EQ(layout.GetCandidateSelectionRect(0).Bottom(), 55);
+  EXPECT_EQ(layout.GetFooterRect().Top(), 60);
+
+  p.scrollbar_height = 0;
+  layout.Initialize(metrics, p);
+  EXPECT_TRUE(layout.GetHorizontalScrollBarRect().IsRectEmpty());
+  EXPECT_TRUE(layout.GetHorizontalScrollIndicatorRect(0, 0, 2).IsRectEmpty());
+  EXPECT_EQ(layout.GetTotalSize().height, 56);
+  ExpectRect(layout.GetCandidateRect(0), 3, 1, 20, 54);
+  EXPECT_EQ(layout.GetCandidateSelectionRect(0).Bottom(), 55);
+  EXPECT_EQ(layout.GetFooterRect().Top(), 55);
+
+  p.scrollbar_height = 5;
+  layout.Initialize({}, p);
+  EXPECT_TRUE(layout.GetHorizontalScrollBarRect().IsRectEmpty());
+  EXPECT_EQ(layout.GetTotalSize().height, 2);
+
+  p.scrollbar_height = -1;
+  layout.Initialize(metrics, p);
+  EXPECT_TRUE(layout.GetHorizontalScrollBarRect().IsRectEmpty());
+  EXPECT_EQ(layout.GetTotalSize().height, 56);
 }
 
 }  // namespace
