@@ -294,7 +294,8 @@ class EngineConverter : public EngineConverterInterface {
   void CandidateMoveToPageIndex(size_t index) override;
   // Moves the focus to the candidate represented by the shortcut.  If
   // the shortcut is not bound with any candidate, false is returned.
-  bool CandidateMoveToShortcut(char shortcut) override;
+  bool CandidateMoveToShortcut(char shortcut,
+                               size_t app_owned_page_size = 0) override;
 
   // Operation for the candidate list.
   void SetCandidateListVisible(bool visible) override;

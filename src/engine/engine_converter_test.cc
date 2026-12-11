@@ -4744,6 +4744,147 @@ TEST_F(EngineConverterTest, ReconstructHistoryByPrecedingText) {
   }
 }
 
+TEST_F(EngineConverterTest, ContinuousViewportAfterPredictionExpansion) {
+  auto mock_converter = std::make_shared<MockConverter>();
+  EngineConverter converter(mock_converter, request_, config_);
+  const auto make_segments = [](int count, int moved_last) {
+    Segments segments;
+    Segment* segment = segments.add_segment();
+    segment->set_key(kChars_Aiueo);
+    for (int i = 0; i < count; ++i) {
+      auto* candidate = segment->add_candidate();
+      candidate->key = kChars_Aiueo;
+      candidate->content_key = candidate->key;
+      candidate->value = (moved_last >= 0 ? "expanded" : "suggested") +
+                         std::to_string(i);
+      if (i == moved_last) {
+        candidate->value = "suggested4";
+      }
+      candidate->content_value = candidate->value;
+    }
+    return segments;
+  };
+  const Segments initial = make_segments(5, -1);
+  const Segments expanded = make_segments(20, 12);
+  EXPECT_CALL(*mock_converter, FocusSegmentValue(_, _, _))
+      .WillRepeatedly(Return(true));
+  EXPECT_CALL(*mock_converter, StartPrediction(_, _))
+      .WillOnce(DoAll(SetArgPointee<1>(initial), Return(true)));
+  composer_->InsertCharacterPreedit(kChars_Aiueo);
+  ASSERT_TRUE(converter.Suggest(*composer_, Context::default_instance()));
+  EXPECT_CALL(*mock_converter, PrependCandidates(_, _, _))
+      .WillOnce(SetArgPointee<2>(initial));
+  ASSERT_TRUE(converter.Predict(*composer_));
+  for (int i = 0; i < 4; ++i) {
+    converter.CandidateNext(*composer_);
+  }
+  ASSERT_EQ(GetCandidateList(converter).focused_id(), 4);
+  ASSERT_EQ(GetCandidateList(converter).GetVisibleRange(),
+            (std::pair<size_t, size_t>{0, 5}));
+
+  // The old last candidate has moved to id 12. Keep its relative row (4)
+  // across rebuilding, then move to its successor rather than reuse id 4.
+  EXPECT_CALL(*mock_converter, StartPredictionWithPreviousSuggestion(_, _, _))
+      .WillOnce(DoAll(SetArgPointee<2>(expanded), Return(true)));
+  converter.CandidateNext(*composer_);
+  EXPECT_EQ(GetCandidateList(converter).focused_id(), 13);
+  EXPECT_EQ(GetCandidateList(converter).GetVisibleRange(),
+            (std::pair<size_t, size_t>{8, 17}));
+  commands::Output output;
+  converter.FillOutput(*composer_, &output);
+  ASSERT_TRUE(output.has_candidate_window());
+  const auto& window = output.candidate_window();
+  ASSERT_EQ(window.candidate_size(), 9);
+  EXPECT_EQ(window.focused_index(), 13);
+  EXPECT_EQ(window.candidate(0).index(), 8);
+  EXPECT_EQ(window.candidate(4).value(), "suggested4");
+  EXPECT_EQ(window.candidate(5).value(), "expanded13");
+}
+
+TEST_F(EngineConverterTest, ContinuousViewportShortcutAndClone) {
+  auto mock_converter = std::make_shared<MockConverter>();
+  EngineConverter converter(mock_converter, request_, config_);
+  Segments segments;
+  Segment* segment = segments.add_segment();
+  segment->set_key("あいうえお");
+  for (int i = 0; i < 12; ++i) {
+    auto* candidate = segment->add_candidate();
+    candidate->key = "あいうえお";
+    candidate->value = "candidate" + std::to_string(i);
+  }
+  EXPECT_CALL(*mock_converter, StartConversion(_, _))
+      .WillOnce(DoAll(SetArgPointee<1>(segments), Return(true)));
+  composer_->InsertCharacterPreedit("あいうえお");
+  ASSERT_TRUE(converter.Convert(*composer_));
+  ASSERT_EQ(GetCandidateList(converter).size(), 12);
+  for (int i = 0; i < 11; ++i) {
+    converter.CandidateNext(*composer_);
+  }
+  converter.CandidatePrev();
+  converter.CandidatePrev();
+  converter.set_selection_shortcut(config::Config::SHORTCUT_123456789);
+  commands::Output original;
+  converter.FillOutput(*composer_, &original);
+  ASSERT_TRUE(original.has_candidate_window());
+  ASSERT_EQ(original.candidate_window().focused_index(), 9);
+  ASSERT_EQ(original.candidate_window().candidate_size(), 9);
+  ASSERT_EQ(original.candidate_window().candidate(0).index(), 3);
+  ASSERT_EQ(original.candidate_window().candidate(0).annotation().shortcut(),
+            "1");
+  ASSERT_EQ(original.all_candidate_words().candidates_size(), 12);
+
+  std::unique_ptr<EngineConverter> clone(converter.Clone());
+  ASSERT_NE(clone, nullptr);
+  commands::Output cloned;
+  clone->FillOutput(*composer_, &cloned);
+  // Check generated fields directly before comparing the complete payload.
+  // This isolates viewport correctness from the reflection-based test helper.
+  ASSERT_TRUE(cloned.has_candidate_window());
+  const auto& original_window = original.candidate_window();
+  const auto& cloned_window = cloned.candidate_window();
+  ASSERT_TRUE(cloned_window.has_focused_index());
+  EXPECT_EQ(cloned_window.focused_index(), 9);
+  EXPECT_EQ(cloned_window.size(), 12);
+  EXPECT_EQ(cloned_window.page_size(), 9);
+  ASSERT_EQ(cloned_window.candidate_size(), 9);
+  for (int i = 0; i < cloned_window.candidate_size(); ++i) {
+    SCOPED_TRACE(i);
+    const auto& candidate = cloned_window.candidate(i);
+    EXPECT_EQ(candidate.index(), i + 3);
+    ASSERT_TRUE(candidate.has_id());
+    EXPECT_EQ(candidate.id(), i + 3);
+    EXPECT_EQ(candidate.value(), "candidate" + std::to_string(i + 3));
+    ASSERT_TRUE(candidate.has_annotation());
+    EXPECT_EQ(candidate.annotation().shortcut(), std::to_string(i + 1));
+  }
+  // CandidateWindow contains no map fields. Compare its complete serialized
+  // contents, including field presence, nested messages and row order.
+  std::string original_bytes;
+  std::string cloned_bytes;
+  ASSERT_TRUE(original_window.SerializeToString(&original_bytes));
+  ASSERT_TRUE(cloned_window.SerializeToString(&cloned_bytes));
+  EXPECT_EQ(original_bytes, cloned_bytes);
+  // The app-owned TSF list still exposes fixed pages of the flat list.
+  // Candidate 9 is the first item of that page, not viewport row 0 (id 3).
+  EXPECT_TRUE(clone->CandidateMoveToShortcut('1', 9));
+  EXPECT_EQ(GetCandidateList(*clone).focused_id(), 9);
+  EXPECT_FALSE(clone->CandidateMoveToShortcut('4', 9));
+  EXPECT_EQ(GetCandidateList(*clone).focused_id(), 9);
+  // The host-specific choice is per operation and must not leak into the
+  // normal renderer's subsequent shortcut handling.
+  EXPECT_TRUE(clone->CandidateMoveToShortcut('1'));
+  EXPECT_EQ(GetCandidateList(*clone).focused_id(), 3);
+  EXPECT_EQ(GetCandidateList(converter).focused_id(), 9);
+
+  converter.set_selection_shortcut(config::Config::SHORTCUT_ASDFGHJKL);
+  commands::Output alphabet;
+  converter.FillOutput(*composer_, &alphabet);
+  ASSERT_EQ(alphabet.candidate_window().candidate(0).annotation().shortcut(),
+            "a");
+  EXPECT_TRUE(converter.CandidateMoveToShortcut('a'));
+  EXPECT_EQ(GetCandidateList(converter).focused_id(), 3);
+}
+
 // Test whether Request::candidate_page_size is correctly propagated to
 // CandidateList.page_size in EngineConverter.  The tests for the behavior
 // of CandidateList.page_size is in session/internal/candidate_list_test.cc

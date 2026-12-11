@@ -556,6 +556,12 @@ message Context {
   // passed through to the conversion engine. Absent means no request.
   optional bool request_typing_sound = 1005 [default = false];
 
+  // Per-key presentation information from a client whose candidate UI is
+  // owned by the application. Such a UI exposes all_candidate_words as a
+  // flat, fixed-page list. Zero/absent selects the normal sliding viewport.
+  // This is not a persistent preference or a conversion/learning parameter.
+  optional uint32 app_owned_candidate_page_size = 1006 [default = 0];
+
   // If this is true, suggestion feature is disabled regardless the
   // configuration.  If this is false, suggestion feature is followed
   // by the user's configuration.  If you want to omit interim

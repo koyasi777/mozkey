@@ -34,6 +34,7 @@
 #include <wil/com.h>
 #include <windows.h>
 
+#include <cstdint>
 #include <memory>
 
 #include "win32/tip/tip_text_service.h"
@@ -41,6 +42,10 @@
 namespace mozc {
 namespace win32 {
 namespace tsf {
+
+// The page size exposed through ITfCandidateListUIElement. Keep the
+// app-owned shortcut interpretation in sync with this interface.
+inline constexpr uint32_t kTsfCandidatePageSize = 9;
 
 class TipUiElementDelegate {
  public:
