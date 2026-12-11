@@ -723,7 +723,7 @@ Size CandidateWindow::MeasureVerticalFooterSize() const {
   return footer_size;
 }
 
-bool CandidateWindow::TryUpdateVerticalLayout() {
+bool CandidateWindow::TryUpdateVerticalLayout(int scrollbar_height) {
   if (!text_renderer_->SupportsVerticalText(TextRenderer::FONTSET_CANDIDATE)) {
     return false;
   }
@@ -796,6 +796,7 @@ bool CandidateWindow::TryUpdateVerticalLayout() {
   parameters.information_marker_tail_reserve =
       scale_metric(kVerticalInformationMarkerTailReserve);
   parameters.footer_size = MeasureVerticalFooterSize();
+  parameters.scrollbar_height = scrollbar_height;
 
   vertical_layout_->Initialize(metrics, parameters);
   layout_mode_ = LayoutMode::kVertical;
@@ -1171,7 +1172,7 @@ void CandidateWindow::DoPaint(HDC dc, bool draw_frame) {
   DrawSelectedRect(dc);
   DrawCells(dc);
   DrawInformationIcon(dc);
-  DrawVScrollBar(dc);
+  DrawScrollBar(dc);
   DrawFooter(dc);
   if (draw_frame) {
     DrawFrame(dc);
@@ -1262,8 +1263,15 @@ void CandidateWindow::UpdateLayout(
       return;
   }
 
+  // Both writing directions use the same scaled scrollbar thickness.
+  const int scrollbar_thickness =
+      candidate_window_->candidate_size() < candidate_window_->size()
+          ? std::max(1, layout_style.has_scrollbar_width()
+                            ? layout_style.scrollbar_width()
+                            : indicator_width_)
+          : 0;
   if (requested_layout_mode == LayoutMode::kVertical &&
-      TryUpdateVerticalLayout()) {
+      TryUpdateVerticalLayout(scrollbar_thickness)) {
     RenderToBitmapCache();
     return;
   }
@@ -1273,13 +1281,8 @@ void CandidateWindow::UpdateLayout(
 
   table_layout_->SetWindowBorder(kWindowBorder);
 
-  // Add a vertical scroll bar if candidate list consists of more than
-  // one page.
-  if (candidate_window_->candidate_size() < candidate_window_->size()) {
-    const int scrollbar_width = layout_style.has_scrollbar_width()
-                                    ? layout_style.scrollbar_width()
-                                    : indicator_width_;
-    table_layout_->SetVScrollBar(std::max(1, scrollbar_width));
+  if (scrollbar_thickness > 0) {
+    table_layout_->SetVScrollBar(scrollbar_thickness);
   }
 
   if (candidate_window_->has_footer()) {
@@ -1552,31 +1555,35 @@ void CandidateWindow::DrawCells(HDC dc) {
   }
 }
 
-void CandidateWindow::DrawVScrollBar(HDC dc) {
-  if (IsVerticalLayout()) {
+void CandidateWindow::DrawScrollBar(HDC dc) {
+  const bool vertical = IsVerticalLayout();
+  const Rect scrollbar_rect =
+      vertical ? vertical_layout_->GetHorizontalScrollBarRect()
+               : table_layout_->GetVScrollBarRect();
+  if (scrollbar_rect.IsRectEmpty() || candidate_window_->candidate_size() == 0) {
     return;
   }
 
-  const Rect& vscroll_rect = table_layout_->GetVScrollBarRect();
-
-  if (!vscroll_rect.IsRectEmpty() && candidate_window_->candidate_size() > 0) {
-    const int begin_index = candidate_window_->candidate(0).index();
-    const int candidates_in_page = candidate_window_->candidate_size();
-    const int candidates_total = candidate_window_->size();
-    const int end_index =
-        candidate_window_->candidate(candidates_in_page - 1).index();
-
-    const auto style = GetCurrentRendererStyle(
-        GetRendererStyleType(*candidate_window_));
-    const CRect background_crect = ToCRect(vscroll_rect);
-    FillSolidRect(dc, &background_crect, GetIndicatorBackgroundColor(style));
-
-    const mozc::Rect& indicator_rect = table_layout_->GetVScrollIndicatorRect(
-        begin_index, end_index, candidates_total);
-
-    const CRect indicator_crect = ToCRect(indicator_rect);
-    FillSolidRect(dc, &indicator_crect, GetIndicatorColor(style));
+  const int begin_index = candidate_window_->candidate(0).index();
+  const int candidates_in_page = candidate_window_->candidate_size();
+  const int candidates_total = candidate_window_->size();
+  const int end_index =
+      candidate_window_->candidate(candidates_in_page - 1).index();
+  const Rect indicator_rect =
+      vertical ? vertical_layout_->GetHorizontalScrollIndicatorRect(
+                     begin_index, end_index, candidates_total)
+               : table_layout_->GetVScrollIndicatorRect(
+                     begin_index, end_index, candidates_total);
+  if (indicator_rect.IsRectEmpty()) {
+    return;
   }
+
+  const auto style = GetCurrentRendererStyle(
+      GetRendererStyleType(*candidate_window_));
+  const CRect background_crect = ToCRect(scrollbar_rect);
+  FillSolidRect(dc, &background_crect, GetIndicatorBackgroundColor(style));
+  const CRect indicator_crect = ToCRect(indicator_rect);
+  FillSolidRect(dc, &indicator_crect, GetIndicatorColor(style));
 }
 
 void CandidateWindow::DrawShortcutBackground(HDC dc) {
