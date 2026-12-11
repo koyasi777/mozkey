@@ -215,6 +215,29 @@ TEST(TableLayoutTest, VScrollIndicatorPositions) {
   EXPECT_EQ(indicatorRect.Bottom(), 100);
 }
 
+// A sliding viewport can begin at any candidate, not only a page boundary.
+TEST(TableLayoutTest, VScrollContinuousViewport) {
+  constexpr int kVisible = 9;
+  constexpr int kTotal = 12;
+  constexpr int kRowHeight = 12;
+  TableLayout layout;
+  layout.Initialize(kVisible, 1);
+  layout.EnsureCellSize(0, Size(30, kRowHeight));
+  layout.SetVScrollBar(10);
+  layout.FreezeLayout();
+
+  EXPECT_RECT_EQ(30, 0, 10, 108, layout.GetVScrollBarRect());
+  for (int begin = 0; begin <= kTotal - kVisible; ++begin) {
+    SCOPED_TRACE(begin);
+    const Rect indicator = layout.GetVScrollIndicatorRect(
+        begin, begin + kVisible - 1, kTotal);
+    EXPECT_RECT_EQ(30, begin * 9, 10, 81, indicator);
+    // Scrolling changes the logical candidate index, not row geometry.
+    EXPECT_RECT_EQ(0, 0, 30, kRowHeight, layout.GetRowRect(0));
+    EXPECT_RECT_EQ(0, 96, 30, kRowHeight, layout.GetRowRect(kVisible - 1));
+  }
+}
+
 TEST(TableLayoutTest, VScrollVerySmallIndicator) {
   TableLayout layout;
   layout.Initialize(1, 1);

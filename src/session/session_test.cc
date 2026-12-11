@@ -18497,6 +18497,52 @@ TEST_F(SessionTest, Shortcut) {
   }
 }
 
+TEST_F(SessionTest, ContinuousViewportSelectsDisplayedShortcut) {
+  MockEngine engine;
+  std::shared_ptr<MockConverter> converter = CreateEngineConverterMock(&engine);
+  Session session(engine);
+  InitSessionToPrecomposition(&session);
+  config::Config config;
+  config::ConfigHandler::GetDefaultConfig(&config);
+  config.set_session_keymap(config::Config::MSIME);
+  config.set_use_live_conversion(false);
+  config.set_show_candidate_window_on_initial_conversion(true);
+  config.set_selection_shortcut(config::Config::SHORTCUT_123456789);
+  session.SetConfig(config);
+  session.SetKeyMapManager(std::make_shared<keymap::KeyMapManager>(config));
+
+  Segments segments;
+  Segment* segment = segments.add_segment();
+  segment->set_key("あいうえお");
+  for (int i = 0; i < 12; ++i) {
+    auto* candidate = segment->add_candidate();
+    candidate->key = "あいうえお";
+    candidate->value = "candidate" + std::to_string(i);
+  }
+  EXPECT_CALL(*converter, StartConversion(_, _))
+      .WillOnce(DoAll(SetArgPointee<1>(segments), Return(true)));
+  commands::Command command;
+  InsertCharacterChars("aiueo", &session, &command);
+  command.Clear();
+  ASSERT_TRUE(SendSpecialKey(commands::KeyEvent::SPACE, &session, &command));
+  EXPECT_PREEDIT("candidate0", command);
+  for (int i = 0; i < 9; ++i) {
+    command.Clear();
+    ASSERT_TRUE(SendSpecialKey(commands::KeyEvent::SPACE, &session, &command));
+  }
+  EXPECT_PREEDIT("candidate9", command);
+  ASSERT_TRUE(command.output().has_candidate_window());
+  const auto& window = command.output().candidate_window();
+  ASSERT_EQ(window.focused_index(), 9);
+  ASSERT_EQ(window.candidate_size(), 9);
+  EXPECT_EQ(window.candidate(0).id(), 1);
+  EXPECT_EQ(window.candidate(0).annotation().shortcut(), "1");
+  command.Clear();
+  ASSERT_TRUE(SendKey("1", &session, &command));
+  EXPECT_TRUE(command.output().consumed());
+  EXPECT_PREEDIT("candidate1", command);
+}
+
 TEST_F(SessionTest, ShortcutWithCapsLockIssue5655743) {
   config::Config config;
   config.set_selection_shortcut(config::Config::SHORTCUT_ASDFGHJKL);

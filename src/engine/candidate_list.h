@@ -133,7 +133,7 @@ class CandidateList final {
   void set_name(std::string name) { name_ = std::move(name); }
   absl::string_view name() const { return name_; }
 
-  void set_page_size(size_t page_size) { page_size_ = page_size; }
+  void set_page_size(size_t page_size);
   size_t page_size() const { return page_size_; }
 
   // Accessors
@@ -152,6 +152,24 @@ class CandidateList final {
     return {begin, std::min(size(), begin + page_size_)};
   }
 
+  // The displayed range is independent of the logical page. It contains the
+  // focused candidate and stays full whenever enough candidates exist.
+  std::pair<size_t, size_t> GetVisibleRange() const {
+    return {first_visible_index_,
+            first_visible_index_ + std::min(size(), page_size_)};
+  }
+  absl::Span<const Candidate> visible_candidates() const {
+    const auto [begin, end] = GetVisibleRange();
+    if (begin == end) {
+      return {};
+    }
+    return absl::MakeSpan(candidates_.data() + begin, end - begin);
+  }
+  // Restore a focused candidate's relative row after rebuilding a list.
+  void SetFocusedVisibleRow(size_t row);
+  // Clone() rebuilds candidates and restores their focused ID first.
+  void RestoreFocusedViewportFrom(const CandidateList& source);
+
   bool focused() const { return focused_; }
   void set_focused(bool focused) { focused_ = focused; }
   bool rotate() const { return rotate_; }
@@ -167,8 +185,8 @@ class CandidateList final {
   }
 
   // Operations
-  void MoveFirst() { focused_index_ = 0; }
-  void MoveLast() { focused_index_ = last_index(); }
+  void MoveFirst() { SetFocusedIndex(0); }
+  void MoveLast() { SetFocusedIndex(size() == 0 ? 0 : last_index()); }
   bool MoveNext();
   bool MovePrev();
   bool MoveNextPage();
@@ -176,12 +194,16 @@ class CandidateList final {
   bool MoveNextAttributes(Attributes attributes);
   bool MoveToAttributes(Attributes attributes);
   bool MoveToId(int id);
-  // Move the focus to the index from the beginning of the current
-  // page.  This is a function for shortcut key operation.
+  // Move to an index within the logical page (legacy page API).
   bool MoveToPageIndex(size_t index);
+  // Move to a row in the exact range used for the displayed shortcuts.
+  bool MoveToVisibleIndex(size_t index);
 
  private:
   CandidateList* mutable_focused_subcandidate_list();
+  void SetFocusedIndex(size_t index);
+  void EnsureFocusVisible();
+  bool MoveToRangeIndex(size_t index, std::pair<size_t, size_t> range);
 
   static bool IsFirst(size_t index) { return index == 0; }
   bool IsLast(size_t index) const { return index == size() - 1; }
@@ -195,6 +217,7 @@ class CandidateList final {
 
   size_t page_size_;
   size_t focused_index_;
+  size_t first_visible_index_ = 0;
   std::string name_;
   std::vector<Candidate> candidates_;
 

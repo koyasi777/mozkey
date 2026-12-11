@@ -31,6 +31,7 @@
 
 #include "engine/candidate_list.h"
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
@@ -52,10 +53,52 @@ void Candidate::Clear() {
 void CandidateList::Clear() {
   candidates_.clear();
   focused_index_ = 0;
+  first_visible_index_ = 0;
   focused_ = false;
   next_available_id_ = 0;
   added_candidates_.clear();
   alternative_ids_.clear();
+}
+
+void CandidateList::set_page_size(size_t page_size) {
+  page_size_ = std::max<size_t>(1, page_size);
+  EnsureFocusVisible();
+}
+
+void CandidateList::EnsureFocusVisible() {
+  if (size() == 0) {
+    first_visible_index_ = 0;
+    return;
+  }
+  const size_t count = std::min(size(), page_size_);
+  const size_t min_begin =
+      focused_index_ >= count ? focused_index_ - count + 1 : 0;
+  const size_t max_begin = std::min(focused_index_, size() - count);
+  first_visible_index_ =
+      std::clamp(first_visible_index_, min_begin, max_begin);
+}
+
+void CandidateList::SetFocusedIndex(size_t index) {
+  focused_index_ = index;
+  EnsureFocusVisible();
+}
+
+void CandidateList::SetFocusedVisibleRow(size_t row) {
+  first_visible_index_ = focused_index_ - std::min(focused_index_, row);
+  EnsureFocusVisible();
+}
+
+void CandidateList::RestoreFocusedViewportFrom(const CandidateList& source) {
+  if (size() == 0 || source.size() == 0 ||
+      focused_id() != source.focused_id()) {
+    return;
+  }
+  SetFocusedVisibleRow(source.focused_index_ - source.first_visible_index_);
+  if (focused_candidate().HasSubcandidateList() &&
+      source.focused_candidate().HasSubcandidateList()) {
+    mutable_focused_subcandidate_list()->RestoreFocusedViewportFrom(
+        source.focused_candidate().subcandidate_list());
+  }
 }
 
 const Candidate& CandidateList::GetDeepestFocusedCandidate() const {
@@ -143,7 +186,7 @@ bool CandidateList::MoveNext() {
       return false;
     }
   } else {
-    ++focused_index_;
+    SetFocusedIndex(focused_index_ + 1);
   }
 
   // If the new current candidate points to subcandidate list, the
@@ -171,7 +214,7 @@ bool CandidateList::MovePrev() {
       return false;
     }
   } else {
-    --focused_index_;
+    SetFocusedIndex(focused_index_ - 1);
   }
 
   // If the new current candidate points to subcandidate list, the
@@ -196,12 +239,11 @@ bool CandidateList::MoveNextPage() {
       // returns false.
       return false;
     }
-    MoveFirst();
+    SetFocusedIndex(0);
   } else {
-    focused_index_ += page_size_;
+    SetFocusedIndex(GetPageRange(focused_index_).second);
   }
-  // Move the forcused index to the beginning of the page.
-  focused_index_ -= (focused_index_ % page_size_);
+  SetFocusedVisibleRow(0);
 
   // If the new current candidate points to subcandidate list, the
   // focused candidate in the subcandidate list should be the first
@@ -225,14 +267,11 @@ bool CandidateList::MovePrevPage() {
       // returns false.
       return false;
     }
-    MoveLast();
+    SetFocusedIndex(GetPageRange(last_index()).first);
   } else {
-    // The focused index in not on the first page, so the value of
-    // (focused_index_ - page_size_) must be a positive value.
-    focused_index_ -= page_size_;
+    SetFocusedIndex(GetPageRange(focused_index_).first - page_size_);
   }
-  // Move the forcused index to the beginning of the page.
-  focused_index_ -= (focused_index_ % page_size_);
+  SetFocusedVisibleRow(0);
 
   // If the new current candidate points to subcandidate list, the
   // focused candidate in the subcandidate list should be the first
@@ -262,10 +301,10 @@ bool CandidateList::MoveToAttributes(const Attributes attributes) {
     // traversed recursively.
     if (cand.HasSubcandidateList() &&
         cand.mutable_subcandidate_list()->MoveToAttributes(attributes)) {
-      focused_index_ = index;
+      SetFocusedIndex(index);
       return true;
     } else if (cand.has_attributes(attributes)) {
-      focused_index_ = index;
+      SetFocusedIndex(index);
       return true;
     }
   }
@@ -292,10 +331,10 @@ bool CandidateList::MoveToId(const int base_id) {
     // traversed recursively.
     if (cand.HasSubcandidateList() &&
         cand.mutable_subcandidate_list()->MoveToId(id)) {
-      focused_index_ = i;
+      SetFocusedIndex(i);
       return true;
     } else if (cand.id() == id) {
-      focused_index_ = i;
+      SetFocusedIndex(i);
       return true;
     }
   }
@@ -303,12 +342,20 @@ bool CandidateList::MoveToId(const int base_id) {
 }
 
 bool CandidateList::MoveToPageIndex(const size_t page_index) {
-  const auto [begin, end] = GetPageRange(focused_index_);
-  // Note: |end| is exclusive, i.e. the valid index range is [begin, end).
-  if (begin + page_index >= end) {
+  return MoveToRangeIndex(page_index, GetPageRange(focused_index_));
+}
+
+bool CandidateList::MoveToVisibleIndex(const size_t index) {
+  return MoveToRangeIndex(index, GetVisibleRange());
+}
+
+bool CandidateList::MoveToRangeIndex(
+    size_t index, std::pair<size_t, size_t> range) {
+  const auto [begin, end] = range;
+  if (index >= end - begin) {
     return false;
   }
-  focused_index_ = begin + page_index;
+  SetFocusedIndex(begin + index);
   if (focused_candidate().HasSubcandidateList()) {
     mutable_focused_subcandidate_list()->MoveFirst();
   }

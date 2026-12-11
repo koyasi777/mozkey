@@ -29,7 +29,13 @@
 
 #include "engine/candidate_list.h"
 
+#include <algorithm>
+#include <cstddef>
+#include <initializer_list>
+#include <limits>
 #include <memory>
+#include <string>
+#include <utility>
 #include <tuple>
 
 #include "testing/gunit.h"
@@ -239,6 +245,114 @@ TEST_F(CandidateListTest, MoveToPageIndex) {
 
   // invalid index
   EXPECT_FALSE(main_list_->MoveToPageIndex(7));
+}
+
+TEST(CandidateViewportTest, SequentialNavigationAndWrap) {
+  for (size_t total : {1, 8, 9, 10, 12, 18, 19, 100}) {
+    for (size_t page_size : {1, 2, 9, 12}) {
+      SCOPED_TRACE(total);
+      SCOPED_TRACE(page_size);
+      CandidateList list(true);
+      list.set_page_size(page_size);
+      EXPECT_EQ(list.GetVisibleRange(), (std::pair<size_t, size_t>{0, 0}));
+      EXPECT_TRUE(list.visible_candidates().empty());
+      EXPECT_FALSE(list.MoveToVisibleIndex(0));
+      for (size_t i = 0; i < total; ++i) {
+        list.AddCandidate(static_cast<int>(i), std::to_string(i));
+      }
+      const size_t count = std::min(total, page_size);
+      for (size_t i = 0; i < total; ++i) {
+        const size_t begin = i >= count ? i - count + 1 : 0;
+        EXPECT_EQ(list.focused_index(), i);
+        EXPECT_EQ(list.GetVisibleRange(),
+                  (std::pair<size_t, size_t>{begin, begin + count}));
+        EXPECT_EQ(list.visible_candidates().size(), count);
+        ASSERT_TRUE(list.MoveNext());
+      }
+      EXPECT_EQ(list.focused_index(), 0);
+      EXPECT_EQ(list.GetVisibleRange(),
+                (std::pair<size_t, size_t>{0, count}));
+      ASSERT_TRUE(list.MovePrev());
+      for (size_t i = total; i > 0; --i) {
+        const size_t index = i - 1;
+        const size_t begin = std::min(index, total - count);
+        EXPECT_EQ(list.focused_index(), index);
+        EXPECT_EQ(list.GetVisibleRange(),
+                  (std::pair<size_t, size_t>{begin, begin + count}));
+        ASSERT_TRUE(list.MovePrev());
+      }
+      EXPECT_EQ(list.focused_index(), total - 1);
+      list.Clear();
+      EXPECT_EQ(list.GetVisibleRange(), (std::pair<size_t, size_t>{0, 0}));
+      list.AddCandidate(0, "new");
+      EXPECT_EQ(list.GetVisibleRange(), (std::pair<size_t, size_t>{0, 1}));
+    }
+  }
+}
+
+TEST(CandidateViewportTest, VisibleShortcutAndLogicalPageAreIndependent) {
+  CandidateList list(true);
+  for (int i = 0; i < 12; ++i) {
+    list.AddCandidate(i, std::to_string(i));
+  }
+  ASSERT_TRUE(list.MoveToId(9));
+  EXPECT_EQ(list.GetVisibleRange(), (std::pair<size_t, size_t>{1, 10}));
+  EXPECT_EQ(list.GetPageRange(list.focused_index()),
+            (std::pair<size_t, size_t>{9, 12}));
+  ASSERT_TRUE(list.MoveToVisibleIndex(0));
+  EXPECT_EQ(list.focused_id(), 1);
+  EXPECT_EQ(list.GetVisibleRange(), (std::pair<size_t, size_t>{1, 10}));
+  ASSERT_TRUE(list.MoveToVisibleIndex(8));
+  EXPECT_EQ(list.focused_id(), 9);
+  EXPECT_FALSE(list.MoveToVisibleIndex(9));
+  EXPECT_FALSE(list.MoveToVisibleIndex(std::numeric_limits<size_t>::max()));
+  EXPECT_EQ(list.focused_id(), 9);
+
+  // Explicit page commands keep the legacy page-start selection targets,
+  // while the last viewport remains full.
+  ASSERT_TRUE(list.MovePrevPage());
+  EXPECT_EQ(list.focused_id(), 0);
+  ASSERT_TRUE(list.MoveNextPage());
+  EXPECT_EQ(list.focused_id(), 9);
+  EXPECT_EQ(list.GetVisibleRange(), (std::pair<size_t, size_t>{3, 12}));
+  ASSERT_TRUE(list.MoveNextPage());
+  EXPECT_EQ(list.focused_id(), 0);
+  ASSERT_TRUE(list.MovePrevPage());
+  EXPECT_EQ(list.focused_id(), 9);
+  EXPECT_EQ(list.GetVisibleRange(), (std::pair<size_t, size_t>{3, 12}));
+
+  list.set_page_size(5);
+  EXPECT_EQ(list.GetVisibleRange(), (std::pair<size_t, size_t>{5, 10}));
+  list.set_page_size(20);
+  EXPECT_EQ(list.GetVisibleRange(), (std::pair<size_t, size_t>{0, 12}));
+  list.set_page_size(0);
+  EXPECT_EQ(list.page_size(), 1);
+  EXPECT_EQ(list.GetVisibleRange(), (std::pair<size_t, size_t>{9, 10}));
+}
+
+TEST(CandidateViewportTest, RestoreFocusedNestedViewport) {
+  CandidateList source(true);
+  CandidateList rebuilt(true);
+  for (CandidateList* list : {&source, &rebuilt}) {
+    for (int i = 0; i < 10; ++i) {
+      list->AddCandidate(i, std::to_string(i));
+    }
+    CandidateList* sub = list->AddSubCandidateList();
+    for (int i = 0; i < 12; ++i) {
+      sub->AddCandidate(100 + i, std::to_string(100 + i));
+    }
+  }
+  ASSERT_TRUE(source.MoveToId(111));
+  ASSERT_TRUE(source.MovePrev());
+  ASSERT_TRUE(source.MovePrev());
+  ASSERT_TRUE(rebuilt.MoveToId(109));
+  EXPECT_EQ(source.focused_id(), rebuilt.focused_id());
+  EXPECT_NE(source.focused_candidate().subcandidate_list().GetVisibleRange(),
+            rebuilt.focused_candidate().subcandidate_list().GetVisibleRange());
+  rebuilt.RestoreFocusedViewportFrom(source);
+  EXPECT_EQ(source.GetVisibleRange(), rebuilt.GetVisibleRange());
+  EXPECT_EQ(source.focused_candidate().subcandidate_list().GetVisibleRange(),
+            rebuilt.focused_candidate().subcandidate_list().GetVisibleRange());
 }
 
 TEST_F(CandidateListTest, Clear) {

@@ -229,8 +229,7 @@ void FillCandidateWindow(const Segment& segment,
   candidate_window_proto->set_page_size(candidate_list.page_size());
   candidate_window_proto->set_position(position);
 
-  auto [c_begin, c_end] =
-      candidate_list.GetPageRange(candidate_list.focused_index());
+  const auto [c_begin, c_end] = candidate_list.GetVisibleRange();
 
   // Store candidates.
   for (size_t i = c_begin; i < c_end; ++i) {
@@ -293,7 +292,7 @@ void FillRemovedCandidates(const Segment& segment,
 
 bool ShouldShowUsages(const Segment& segment, const CandidateList& cand_list) {
   // Check if the shown candidate have the usage data.
-  for (const Candidate& candidate_ptr : cand_list.focused_page()) {
+  for (const Candidate& candidate_ptr : cand_list.visible_candidates()) {
     if (candidate_ptr.HasSubcandidateList()) {
       continue;
     }
@@ -319,7 +318,7 @@ void FillUsages(const Segment& segment, const CandidateList& cand_list,
   using IndexInfoPair = std::pair<int32_t, commands::Information*>;
   absl::flat_hash_map<int32_t, IndexInfoPair> usageid_information_map;
   // Store usages.
-  for (const Candidate& candidate_ptr : cand_list.focused_page()) {
+  for (const Candidate& candidate_ptr : cand_list.visible_candidates()) {
     if (candidate_ptr.HasSubcandidateList()) {
       continue;
     }
