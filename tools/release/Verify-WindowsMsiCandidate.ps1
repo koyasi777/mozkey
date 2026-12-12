@@ -140,6 +140,7 @@ try {
   $model = Find-UniqueExtracted $extract 'zenz-v3.2-small-Q5_K_M.gguf'
   $scorer = Find-UniqueExtracted $extract 'mozc_zenz_scorer.exe'
   $documentSources = @{
+    'credits_en.html' = 'src\data\installer\credits_en.html'
     'DICTIONARY_NOTICES.md' = 'src\data\installer\DICTIONARY_NOTICES.md'
     'SudachiDict-LEGAL.txt' = 'src\data\installer\SudachiDict-LEGAL.txt'
     'THIRD_PARTY_NOTICES.md' = 'src\win32\installer\zenz_runtime\licenses\THIRD_PARTY_NOTICES.md'
@@ -155,6 +156,23 @@ try {
     $null = Assert-Sha $installedFile $expectedHash
   }
   Write-Host 'MSI_DOCUMENT_LICENSE_IDENTITIES=PASS'
+  # The captured Qt source kit identifies the SDK before packaging. Verify
+  # the actual unsigned MSI payload against that same SDK before promotion.
+  $qtSdkFiles = [ordered]@{
+    'Qt6Core.dll' = 'src\third_party\qt\bin\Qt6Core.dll'
+    'Qt6Gui.dll' = 'src\third_party\qt\bin\Qt6Gui.dll'
+    'Qt6Widgets.dll' = 'src\third_party\qt\bin\Qt6Widgets.dll'
+    'qwindows.dll' = 'src\third_party\qt\plugins\platforms\qwindows.dll'
+  }
+  $qtPayloadHashes = [ordered]@{}
+  foreach ($name in $qtSdkFiles.Keys) {
+    $sdkFile = Join-Path $Repo $qtSdkFiles[$name]
+    Assert-Condition (Test-Path -LiteralPath $sdkFile -PathType Leaf) "Missing Qt SDK file: $sdkFile"
+    $payloadFile = Find-UniqueExtracted $extract $name
+    $expectedHash = (Get-FileHash -LiteralPath $sdkFile -Algorithm SHA256).Hash
+    $qtPayloadHashes[$name] = Assert-Sha $payloadFile $expectedHash
+  }
+  Write-Host 'MSI_QT_PAYLOAD_IDENTITIES=PASS'
   $llamaHash = Assert-Sha $llama $archContract.locked.sha256
   $modelHash = Assert-Sha $model $lock.model.sha256
   Assert-Condition ((Get-PeMachine $llama) -eq $archContract.machine) "llama-server architecture does not match $Architecture"
@@ -196,6 +214,7 @@ try {
     unsigned_msi_size = (Get-Item -LiteralPath $dest).Length
     pinned_model_sha256 = $modelHash
     pinned_llama_sha256 = $llamaHash
+    qt_payload_sha256 = $qtPayloadHashes
     file_table_entry_count = @($metadata.Files).Count
   }
   $jsonPath = Join-Path $EvidenceDirectory 'candidate-manifest.json'

@@ -114,6 +114,14 @@ jobs:
           set -euo pipefail
           python3 build_tools/build_qt.py --release --confirm_license --macos_cpus=x86_64,arm64
 
+      - name: Capture Universal Qt source kit
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 tools/release/capture_qt_source.py capture \
+            --version "$EXPECTED_RELEASE_VERSION" --target macos_universal \
+            --sha "$GITHUB_SHA" --output "$RUNNER_TEMP/qt-source"
+
       - name: Build and stage source-pinned Universal Zenz runtime
         shell: /bin/zsh {0}
         run: |
@@ -232,6 +240,26 @@ jobs:
               encoding='utf-8')
           print(report.read_text())
           PYCHK
+
+      - name: Bind Qt source kit to exact verified candidate
+        shell: bash
+        env:
+          CANDIDATE_FILE: ${{ steps.resolve_artifact.outputs.filename }}
+        run: |
+          set -euo pipefail
+          python3 tools/release/capture_qt_source.py bind \
+            --version "$EXPECTED_RELEASE_VERSION" --target macos_universal \
+            --sha "$GITHUB_SHA" --output "$RUNNER_TEMP/qt-source" \
+            --package "installable-candidate/$CANDIDATE_FILE"
+
+      - name: Upload Qt source kit and candidate binding
+        uses: actions/upload-artifact@v6
+        with:
+          name: mozkey-qt-source-macos-universal-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/qt-source/
+          if-no-files-found: error
+          retention-days: 30
+          compression-level: 0
 
       - name: Upload isolated installable candidate (not signed or notarized)
         uses: actions/upload-artifact@v6

@@ -281,6 +281,7 @@ required_payload=(
   "$model"
   "$contract"
   "$app/Contents/Resources/DICTIONARY_NOTICES.md"
+  "$app/Contents/Resources/credits_en.html"
   "$app/Contents/Resources/SudachiDict-LEGAL.txt"
   "$license_dir/Apache-2.0.txt"
   "$license_dir/llama.cpp-MIT.txt"
@@ -431,6 +432,14 @@ for dictionary_notice in DICTIONARY_NOTICES.md SudachiDict-LEGAL.txt; do
     die "Dictionary license notice mismatch: $dictionary_notice"
 done
 echo "Dictionary notice identities = EXACT"
+
+source_credits="$src_root/data/installer/credits_en.html"
+packaged_credits="$app/Contents/Resources/credits_en.html"
+[[ -f "$source_credits" && -f "$packaged_credits" ]] ||
+  die "Missing source or packaged credits_en.html"
+/usr/bin/cmp -s "$source_credits" "$packaged_credits" ||
+  die "License notice identity mismatch: credits_en.html"
+echo "Credits notice identity = EXACT"
 
 echo "Model / license identity = EXACT"
 

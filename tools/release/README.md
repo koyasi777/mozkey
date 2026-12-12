@@ -166,6 +166,31 @@ status must stop the promotion. Signing-provider approval is separate: if a
 future release requires signing, never publish an unsigned fallback on a
 signature or verification failure.
 
+## Qt source delivery for future public candidates
+
+Each formal Windows x64/ARM64 and macOS Universal candidate job captures its
+own `Mozkey_vX.Y.Z_<os>_<arch>_Qt_source.zip` after the Qt build (before source
+cleanup). The kit contains the verified original Qt Base archive, actual
+compatibility header overlay and patch, build recipe, license material and
+SDK identity evidence. `qt-source-binding.json` records the exact unsigned
+candidate and kit SHA-256 values and the source commit. The capture checks
+retained regular source inputs; it is not a full build reproducibility proof.
+
+Before publishing a candidate, download its source kit and binding from the
+same job/run/attempt, verify both hashes and source identities, and review the
+actual packaged Qt modules, third-party notices, build/install instructions
+and LGPL replacement or relinking requirements. If signing changes the package
+bytes, separately verify the signed payload against the bound unsigned input
+and record the final public package identity. Do not use an unrelated local SDK
+or assume that a matching Qt version is sufficient. Publish the corresponding
+source kits without additional charge alongside their binaries on the same
+GitHub Release, identify the matching OS/architecture, include their SHA-256
+values in SHA256SUMS.txt and verify the uploaded files. Keep source accessible
+while offering the binaries under this distribution method. CI artifacts have
+finite retention and are not a public source-delivery mechanism. Missing or
+unverified kits or unresolved license obligations block public promotion.
+This does not retroactively establish compliance of older releases.
+
 ## Development and review
 
 The release-candidate workflow is independent of any signing provider.
