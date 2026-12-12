@@ -193,6 +193,14 @@ jobs:
           python @qtArgs
           if ($LASTEXITCODE -ne 0) { throw 'Qt release build failed.' }
 
+      - name: Capture Qt source kit before removing build inputs
+        shell: pwsh
+        run: |
+          python tools/release/capture_qt_source.py capture `
+            --version $env:EXPECTED_VERSION --target "windows_$env:TARGET_ARCH" `
+            --sha $env:EXPECTED_SOURCE_SHA --output "$env:RUNNER_TEMP/qt-source"
+          if ($LASTEXITCODE -ne 0) { throw 'Qt source capture failed.' }
+
       - name: Free temporary Qt source space
         shell: pwsh
         run: |
@@ -267,6 +275,11 @@ jobs:
           if ($staged.Count -ne 1 -or $staged[0].Name -cne $fileName) {
             throw 'Staged MSI does not match exact release filename.'
           }
+          python tools/release/capture_qt_source.py bind `
+            --version $env:EXPECTED_VERSION --target "windows_$env:TARGET_ARCH" `
+            --sha $env:EXPECTED_SOURCE_SHA --output "$env:RUNNER_TEMP/qt-source" `
+            --package $staged[0].FullName
+          if ($LASTEXITCODE -ne 0) { throw 'Qt source binding failed.' }
           "filename=$fileName" >> $env:GITHUB_OUTPUT
 
       - name: Upload verified unsigned MSI candidate (not a public release)
@@ -276,6 +289,15 @@ jobs:
           path: ${{ runner.temp }}/release-unsigned/${{ steps.verify_msi.outputs.filename }}
           if-no-files-found: error
           retention-days: 14
+          compression-level: 0
+
+      - name: Upload Qt source kit and candidate binding
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: mozkey-qt-source-${{ matrix.arch }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/qt-source/
+          if-no-files-found: error
+          retention-days: 30
           compression-level: 0
 
       - name: Upload architecture-specific verification evidence
