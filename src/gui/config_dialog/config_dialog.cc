@@ -6505,6 +6505,7 @@ void ConfigDialog::InitializeRendererAppearanceControls() {
                    appearance_box), 6, 0);
     move_from_grid(font_weight_layout, index, 1, appearance_box,
                    appearance, 6, 1);
+#if defined(_WIN32) || defined(__APPLE__)
     auto* preset_picker = new QComboBox(appearance_box);
     preset_picker->setObjectName(prefix + "ColorPresetPicker");
     preset_picker->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
@@ -6554,15 +6555,14 @@ void ConfigDialog::InitializeRendererAppearanceControls() {
             {colors.background_color, colors.text_color, colors.border_color});
       } else {
         SetCandidatePaletteButtons(this, prefix, colors);
-#if defined(_WIN32) || defined(__APPLE__)
         SetSelectionPaletteButton(this, prefix, presets[id].selection_color);
-#endif  // _WIN32 || __APPLE__
       }
       SetComboCurrentData(findChild<QComboBox*>(prefix + "ColorThemeComboBox"),
                           config::Config::RENDERER_WINDOW_COLOR_CUSTOM);
       UpdateRendererAppearanceControls();
       EnableApplyButton();
     });
+#endif  // _WIN32 || __APPLE__
     appearance->setColumnStretch(1, 1);
     editor_layout->addWidget(appearance_box);
 
