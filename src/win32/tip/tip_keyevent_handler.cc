@@ -264,7 +264,8 @@ HRESULT OnTestKey(TipTextService* text_service, ITfContext* context,
                   bool is_key_down, WPARAM wparam, LPARAM lparam, BOOL* eaten) {
   DCHECK(text_service);
   DCHECK(eaten);
-  TipPrivateContext* private_context = text_service->GetPrivateContext(context);
+  TipPrivateContext* private_context =
+      text_service->GetOrCreatePrivateContext(context);
   if (private_context == nullptr) {
     *eaten = FALSE;
     return S_OK;
@@ -516,7 +517,8 @@ HRESULT OnKey(TipTextService* text_service, ITfContext* context,
               bool is_key_down, WPARAM wparam, LPARAM lparam, BOOL* eaten) {
   DCHECK(text_service);
   DCHECK(eaten);
-  TipPrivateContext* private_context = text_service->GetPrivateContext(context);
+  TipPrivateContext* private_context =
+      text_service->GetOrCreatePrivateContext(context);
   if (private_context == nullptr) {
     *eaten = FALSE;
     return S_OK;

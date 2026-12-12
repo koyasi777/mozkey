@@ -1169,7 +1169,7 @@ bool TipEditSession::SwitchInputModeAsync(TipTextService* text_service,
                                   native_mode);
   }
   TipPrivateContext* private_context =
-      text_service->GetPrivateContext(context.get());
+      text_service->GetOrCreatePrivateContext(context.get());
   if (!private_context) {
     // This is an unmanaged context.
     return false;

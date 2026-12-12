@@ -59,6 +59,10 @@ class TipTextService : public IUnknown {
   // Returns the associated private context. Returns nullptr if not found.
   virtual TipPrivateContext* GetPrivateContext(ITfContext* context) = 0;
 
+  // Returns or initializes the private context for an input operation.
+  // Returns nullptr if the context is unavailable or detached.
+  virtual TipPrivateContext* GetOrCreatePrivateContext(ITfContext* context) = 0;
+
   // Returns the associated thread context.
   virtual TipThreadContext* GetThreadContext() = 0;
 
