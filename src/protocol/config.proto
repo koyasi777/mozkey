@@ -771,9 +771,9 @@ message Config {
   optional RubyWindowColorPalette ruby_window_custom_color_palette = 141;
 
   // Window corner radius. 0 means square corners.
-  optional uint32 candidate_window_custom_corner_radius = 142 [default = 6];
-  optional uint32 suggest_window_custom_corner_radius = 143 [default = 6];
-  optional uint32 ruby_window_custom_corner_radius = 144 [default = 9];
+  optional uint32 candidate_window_custom_corner_radius = 142 [default = 13];
+  optional uint32 suggest_window_custom_corner_radius = 143 [default = 9];
+  optional uint32 ruby_window_custom_corner_radius = 144 [default = 16];
 
   // Candidate-like and ruby window size. 100 means the current default size.
   optional uint32 candidate_window_size_percent = 145 [default = 100];
@@ -811,7 +811,7 @@ message Config {
   // the 150% (144 DPI) baseline and are additionally scaled by
   // ruby_window_size_percent. Mozkey-specific fields use the 1000+ range.
   optional uint32 ruby_window_horizontal_padding = 1020 [default = 14];
-  optional uint32 ruby_window_vertical_padding = 1021 [default = 6];
+  optional uint32 ruby_window_vertical_padding = 1021 [default = 4];
   optional uint32 ruby_window_composition_gap = 1022 [default = 4];
 
   // Font weights use the Windows LOGFONT scale. The settings UI exposes
@@ -844,6 +844,23 @@ message Config {
   // Maximum ruby width as a percentage of the active monitor's work area.
   // Used by the Windows and macOS fixed-mode renderers.
   optional uint32 ruby_window_fixed_wrap_width_percent = 1056 [default = 90];
+
+  // Independent candidate and suggestion presentation. Absent fields preserve
+  // the refined v7 appearance. Spacing is a signed DIP adjustment per side,
+  // perpendicular to the text flow (not a font-size multiplier).
+  message CandidatePresentation {
+    enum SelectionStyle {
+      SELECTION_ACCENT = 0;
+      SELECTION_BACKGROUND = 1;
+      SELECTION_OUTLINE = 2;
+    }
+    optional int32 spacing_adjustment = 1 [default = 0];
+    optional SelectionStyle selection_style = 2 [default = SELECTION_ACCENT];
+    // Absent: use the selected border color of the resolved theme. 0xRRGGBB.
+    optional uint32 selection_color = 3;
+  }
+  optional CandidatePresentation candidate_window_presentation = 1070;
+  optional CandidatePresentation suggest_window_presentation = 1071;
 
   enum WindowsImeIconStyle {
     WINDOWS_IME_ICON_DEFAULT = 0;

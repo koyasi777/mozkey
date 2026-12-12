@@ -36,8 +36,10 @@
 #include <windows.h>
 
 #include <algorithm>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <limits>
 #include <string>
 #include <vector>
 
@@ -49,8 +51,11 @@
 #include "protocol/commands.pb.h"
 #include "protocol/renderer_command.pb.h"
 #include "protocol/renderer_style.pb.h"
-#include "renderer/win32/text_renderer.h"
+#include "renderer/candidate_appearance_metrics.h"
 #include "renderer/renderer_style_handler.h"
+#include "renderer/win32/candidate_selection_layout.h"
+#include "renderer/win32/candidate_window_chrome_layout.h"
+#include "renderer/win32/text_renderer.h"
 #include "renderer/win32/vertical_infolist_layout.h"
 #include "renderer/win32/win32_dpi_util.h"
 #include "renderer/win32/win32_renderer_util.h"
@@ -74,6 +79,126 @@ void FillSolidRect(HDC dc, const RECT* rect, COLORREF color) {
   if (old_color != CLR_INVALID) {
     ::ExtTextOut(dc, 0, 0, ETO_OPAQUE, rect, nullptr, 0, nullptr);
     ::SetBkColor(dc, old_color);
+  }
+}
+
+int ScaleMetric(int dip, uint32_t dpi) {
+  return std::max(1, static_cast<int>(std::lround(
+                         dip * GetDPIScalingFactor(dpi))));
+}
+
+int FrameStroke(uint32_t dpi) { return ScaleMetric(1, dpi); }
+
+int CornerRadius(uint32_t dpi, int width, int height) {
+  return GetRendererWindowCornerRadiusInPixels(
+      RendererStyleHandler::GetCandidateWindowCornerRadius(
+          RendererStyleHandler::RendererStyleType::kCandidate),
+      dpi, width, height);
+}
+
+int ContentInset(const RendererStyle::InfolistStyle& style, uint32_t dpi) {
+  const int radius = CornerRadius(dpi, std::numeric_limits<int>::max(),
+                                  std::numeric_limits<int>::max());
+  return std::max(style.window_border(),
+                  CandidateChromeSafeInset(radius, FrameStroke(dpi)));
+}
+
+COLORREF Color(const RendererStyle::RGBAColor& c) {
+  return RGB(c.r(), c.g(), c.b());
+}
+
+COLORREF Background(const RendererStyle::InfolistStyle& style) {
+  return style.title_style().has_background_color()
+             ? Color(style.title_style().background_color())
+             : kDefaultBackgroundColor;
+}
+
+COLORREF ChromeColor(COLORREF preferred, COLORREF background, double ratio) {
+  const auto packed = [](COLORREF c) -> uint32_t {
+    return (static_cast<uint32_t>(GetRValue(c)) << 16) |
+           (static_cast<uint32_t>(GetGValue(c)) << 8) | GetBValue(c);
+  };
+  const uint32_t c = ResolveSelectionContrastColor(
+      packed(preferred), packed(background), ratio);
+  return RGB((c >> 16) & 0xff, (c >> 8) & 0xff, c & 0xff);
+}
+
+COLORREF FrameColor(const RendererStyle::InfolistStyle& style) {
+  return ChromeColor(Color(style.border_color()), Background(style), 1.7);
+}
+
+void FillRectColor(HDC dc, const Rect& rect, COLORREF color) {
+  if (rect.IsRectEmpty()) {
+    return;
+  }
+  const CRect native(rect.Left(), rect.Top(), rect.Right(), rect.Bottom());
+  FillSolidRect(dc, &native, color);
+}
+
+void FillRounded(HDC dc, const Rect& rect, int radius, COLORREF color) {
+  if (rect.IsRectEmpty()) {
+    return;
+  }
+  const auto pen = wil::SelectObject(
+      dc, static_cast<HPEN>(::GetStockObject(NULL_PEN)));
+  const auto brush = wil::SelectObject(
+      dc, static_cast<HBRUSH>(::GetStockObject(DC_BRUSH)));
+  ::SetDCBrushColor(dc, color);
+  if (radius == 0) {
+    ::Rectangle(dc, rect.Left(), rect.Top(), rect.Right(), rect.Bottom());
+  } else {
+    ::RoundRect(dc, rect.Left(), rect.Top(), rect.Right(), rect.Bottom(),
+                radius * 2, radius * 2);
+  }
+}
+
+void DrawUsageSelection(HDC dc, const Rect& body, bool vertical,
+                        int first_text, uint32_t dpi,
+                        const RendererStyle& style) {
+  const auto& info = style.infolist_style();
+  const auto mode = candidate_appearance::NormalizeSelectionMode(
+      style.candidate_selection_style());
+  const auto g = MakeCandidateSelectionGeometry(
+      body, vertical, first_text, ScaleMetric(1, dpi), ScaleMetric(1, dpi),
+      ScaleMetric(2, dpi),
+      mode == candidate_appearance::SelectionMode::kAccent ? ScaleMetric(3, dpi) : 0,
+      ScaleMetric(1, dpi), ScaleMetric(6, dpi));
+  const COLORREF bg = Color(info.focused_background_color());
+  if (mode != candidate_appearance::SelectionMode::kOutline) {
+    FillRounded(dc, g.background, g.radius, bg);
+  }
+  if (mode == candidate_appearance::SelectionMode::kBackground) {
+    return;
+  }
+  const uint32_t rgb = style.candidate_selection_color();
+  const COLORREF preferred = style.has_candidate_selection_color()
+      ? RGB((rgb >> 16) & 0xff, (rgb >> 8) & 0xff, rgb & 0xff)
+      : Color(info.focused_border_color());
+  if (mode == candidate_appearance::SelectionMode::kOutline) {
+    const auto inner = candidate_appearance::MakeCandidateSelectionInterior(
+        g, std::max(1, ScaleMetric(1, dpi)));
+    FillRounded(dc, g.background, g.radius, ChromeColor(preferred, bg, candidate_appearance::kSelectionOutlineContrast));
+    FillRounded(dc, inner.background, inner.radius, bg);
+  } else if (!g.accent.IsRectEmpty()) {
+    FillRounded(dc, g.accent, CandidateScrollbarRadius(g.accent),
+                ChromeColor(preferred, bg, candidate_appearance::kSelectionAccentContrast));
+  }
+}
+
+// WM_PRINTCLIENT / explicit HDC only. Layered presentation uses the alpha
+// mask below; keep the same frame color and configured corner radius.
+void DrawUsageFrame(HDC dc, Size size, uint32_t dpi,
+                    const RendererStyle::InfolistStyle& style) {
+  const int radius = CornerRadius(dpi, size.width, size.height);
+  const auto brush = wil::SelectObject(
+      dc, static_cast<HBRUSH>(::GetStockObject(HOLLOW_BRUSH)));
+  const auto pen = wil::SelectObject(
+      dc, static_cast<HPEN>(::GetStockObject(DC_PEN)));
+  ::SetDCPenColor(dc, FrameColor(style));
+  if (radius == 0) {
+    ::Rectangle(dc, 0, 0, size.width, size.height);
+  } else {
+    ::RoundRect(dc, 0, 0, size.width, size.height, radius * 2, radius * 2);
   }
 }
 
@@ -161,6 +286,11 @@ bool InfolistWindow::IsVerticalLayout() const {
 }
 
 Size InfolistWindow::DoPaint(HDC dc, bool draw_frame) {
+  if (dc != nullptr && draw_frame && !IsVerticalLayout()) {
+    const Size size = DoPaintHorizontal(nullptr, false);
+    FillRectColor(dc, Rect(0, 0, size.width, size.height),
+                  Background(style_->infolist_style()));
+  }
   return IsVerticalLayout() ? DoPaintVertical(dc, draw_frame)
                             : DoPaintHorizontal(dc, draw_frame);
 }
@@ -169,161 +299,122 @@ Size InfolistWindow::DoPaintHorizontal(HDC dc, bool draw_frame) {
   if (dc != nullptr) {
     ::SetBkMode(dc, TRANSPARENT);
   }
-  const RendererStyle::InfolistStyle& infostyle = style_->infolist_style();
+  const auto& infostyle = style_->infolist_style();
   const InformationList& usages = candidate_window_->usages();
-
-  int ypos = infostyle.window_border();
-
-  if ((dc != nullptr) && infostyle.has_caption_string()) {
-    const RendererStyle::TextStyle& caption_style = infostyle.caption_style();
-    const int caption_height = infostyle.caption_height();
-    const Rect backgrounnd_rect(
-        infostyle.window_border(), ypos,
-        infostyle.window_width() - infostyle.window_border() * 2,
-        caption_height);
-    const CRect background_crect(
-        backgrounnd_rect.Left(), backgrounnd_rect.Top(),
-        backgrounnd_rect.Right(), backgrounnd_rect.Bottom());
-
-    FillSolidRect(dc, &background_crect,
-                  RGB(infostyle.caption_background_color().r(),
-                      infostyle.caption_background_color().g(),
-                      infostyle.caption_background_color().b()));
-
-    const Rect caption_rect(
-        infostyle.window_border() + infostyle.caption_padding() +
-            caption_style.left_padding(),
-        ypos + infostyle.caption_padding(),
-        infostyle.window_width() - infostyle.window_border() * 2,
-        caption_height);
-    const std::wstring caption_str =
-        mozc::win32::Utf8ToWide(infostyle.caption_string());
-
-    text_renderer_->RenderText(dc, caption_str, caption_rect,
-                               TextRenderer::FONTSET_INFOLIST_CAPTION);
-  }
-  ypos += infostyle.caption_height();
-
-  for (int i = 0; i < usages.information_size(); ++i) {
-    Size size = DoPaintHorizontalRow(dc, i, ypos);
-    ypos += size.height;
-  }
-  ypos += infostyle.window_border();
-
-  if (dc != nullptr && draw_frame) {
-    const CRect rect(0, 0, infostyle.window_width(), ypos);
-    const COLORREF border_color =
-        RGB(infostyle.border_color().r(), infostyle.border_color().g(),
-            infostyle.border_color().b());
-    const int corner_radius = GetRendererWindowCornerRadiusInPixels(
-        RendererStyleHandler::GetCandidateWindowCornerRadius(
-            RendererStyleHandler::RendererStyleType::kCandidate),
-        dpi_, rect.Width(), rect.Height());
-    wil::unique_select_object old_brush = wil::SelectObject(
-        dc, static_cast<HBRUSH>(::GetStockObject(HOLLOW_BRUSH)));
-    wil::unique_select_object old_pen =
-        wil::SelectObject(dc, static_cast<HPEN>(::GetStockObject(DC_PEN)));
-    ::SetDCPenColor(dc, border_color);
-    if (corner_radius <= 0) {
-      ::Rectangle(dc, rect.left, rect.top, rect.right, rect.bottom);
-    } else {
-      ::RoundRect(dc, rect.left, rect.top, rect.right, rect.bottom,
-                  corner_radius * 2, corner_radius * 2);
+  const int border = ContentInset(infostyle, dpi_);
+  const int old_padding = std::max(0, infostyle.row_rect_padding());
+  const int padding = std::max(old_padding, ScaleMetric(4, dpi_));
+  const int gutter = ScaleMetric(8, dpi_);
+  const int caption_padding = std::max(infostyle.caption_padding(),
+                                       ScaleMetric(3, dpi_));
+  const int separator = FrameStroke(dpi_);
+  const auto& caption_style = infostyle.caption_style();
+  const std::wstring caption =
+      mozc::win32::Utf8ToWide(infostyle.caption_string());
+  const bool has_caption = infostyle.has_caption_string() && !caption.empty();
+  const Size caption_size = has_caption
+      ? text_renderer_->MeasureString(TextRenderer::FONTSET_INFOLIST_CAPTION,
+                                      caption)
+      : Size();
+  const int caption_left = std::max(0, caption_style.left_padding());
+  const int caption_right = std::max(0, caption_style.right_padding());
+  const auto horizontal_text_padding = [](const RendererStyle::TextStyle& text) {
+    return std::max(0, text.left_padding()) + std::max(0, text.right_padding());
+  };
+  const int row_min_width = 2 * border + 2 * padding + gutter + 1 +
+      std::max(horizontal_text_padding(infostyle.title_style()),
+               horizontal_text_padding(infostyle.description_style()));
+  const int width = std::max({
+      ExpandInfolistExtent(infostyle.window_width(), infostyle.window_border(),
+                           border, gutter + 2 * (padding - old_padding)),
+      2 * border + caption_size.width + caption_left + caption_right +
+          2 * caption_padding,
+      row_min_width});
+  const int body_width = width - 2 * border;
+  int ypos = border;
+  if (has_caption) {
+    const int caption_height = std::max(
+        infostyle.caption_height(), caption_size.height + 2 * caption_padding);
+    if (dc != nullptr) {
+      const Rect caption_body(border, ypos, body_width, caption_height);
+      const COLORREF caption_bg = Color(infostyle.caption_background_color());
+      FillRectColor(dc, caption_body, caption_bg);
+      const Rect text_rect = InfolistTextRect(
+          caption_body, caption_padding, 0, caption_left, caption_right,
+          caption_padding, caption_height - 2 * caption_padding);
+      text_renderer_->RenderText(dc, caption, text_rect,
+                                 TextRenderer::FONTSET_INFOLIST_CAPTION);
+      FillRectColor(dc,
+                    Rect(border, ypos + caption_height, body_width, separator),
+                    ChromeColor(Color(infostyle.border_color()),
+                                Background(infostyle), 1.5));
     }
+    ypos += caption_height + separator;
   }
-
-  return Size(style_->infolist_style().window_width(), ypos);
+  for (int i = 0; i < usages.information_size(); ++i) {
+    ypos += DoPaintHorizontalRow(dc, i, ypos, border, body_width, padding,
+                                 gutter).height;
+  }
+  const Size size(width, ypos + border);
+  if (dc != nullptr && draw_frame) {
+    DrawUsageFrame(dc, size, dpi_, infostyle);
+  }
+  return size;
 }
 
-Size InfolistWindow::DoPaintHorizontalRow(HDC dc, int row, int ypos) {
-  const RendererStyle::InfolistStyle& infostyle = style_->infolist_style();
+Size InfolistWindow::DoPaintHorizontalRow(HDC dc, int row, int ypos,
+                                         int border, int width, int padding,
+                                         int gutter) {
+  const auto& infostyle = style_->infolist_style();
   const InformationList& usages = candidate_window_->usages();
-  const RendererStyle::TextStyle& title_style = infostyle.title_style();
-  const RendererStyle::TextStyle& desc_style = infostyle.description_style();
-  const int title_width =
-      infostyle.window_width() - title_style.left_padding() -
-      title_style.right_padding() - infostyle.window_border() * 2 -
-      infostyle.row_rect_padding() * 2;
-  const int desc_width = infostyle.window_width() - desc_style.left_padding() -
-                         desc_style.right_padding() -
-                         infostyle.window_border() * 2 -
-                         infostyle.row_rect_padding() * 2;
+  const auto& title_style = infostyle.title_style();
+  const auto& desc_style = infostyle.description_style();
   const Information& info = usages.information(row);
-
-  const std::wstring title_str = mozc::win32::Utf8ToWide(info.title());
-  const Size title_size = text_renderer_->MeasureStringMultiLine(
-      TextRenderer::FONTSET_INFOLIST_TITLE, title_str, title_width);
-
-  const std::wstring desc_str = mozc::win32::Utf8ToWide(info.description());
-  const Size desc_size = text_renderer_->MeasureStringMultiLine(
-      TextRenderer::FONTSET_INFOLIST_DESCRIPTION, desc_str, desc_width);
-
-  int row_height =
-      title_size.height + desc_size.height + infostyle.row_rect_padding() * 2;
-
+  const std::wstring title = mozc::win32::Utf8ToWide(info.title());
+  const std::wstring desc = mozc::win32::Utf8ToWide(info.description());
+  const Rect row_origin(border, ypos, width, 0);
+  Rect title_rect = InfolistTextRect(row_origin, padding, gutter,
+                                    title_style.left_padding(),
+                                    title_style.right_padding(), padding, 0);
+  title_rect.size.height = title.empty() || title_rect.Width() <= 0
+      ? 0
+      : text_renderer_->MeasureStringMultiLine(
+            TextRenderer::FONTSET_INFOLIST_TITLE, title, title_rect.Width())
+            .height;
+  Rect desc_rect = InfolistTextRect(row_origin, padding, gutter,
+                                   desc_style.left_padding(),
+                                   desc_style.right_padding(),
+                                   padding + title_rect.Height(), 0);
+  desc_rect.size.height = desc.empty() || desc_rect.Width() <= 0
+      ? 0
+      : text_renderer_->MeasureStringMultiLine(
+            TextRenderer::FONTSET_INFOLIST_DESCRIPTION, desc, desc_rect.Width())
+            .height;
+  const int row_height = title_rect.Height() + desc_rect.Height() + 2 * padding;
   if (dc == nullptr) {
     return Size(0, row_height);
   }
-  const Rect title_rect(
-      infostyle.window_border() + infostyle.row_rect_padding() +
-          title_style.left_padding(),
-      ypos + infostyle.row_rect_padding(), title_width, title_size.height);
-  const Rect desc_rect(
-      infostyle.window_border() + infostyle.row_rect_padding() +
-          desc_style.left_padding(),
-      ypos + infostyle.row_rect_padding() + title_rect.size.height, desc_width,
-      desc_size.height);
-
-  const CRect title_back_crect(
-      infostyle.window_border(), ypos,
-      infostyle.window_width() - infostyle.window_border(),
-      ypos + title_rect.size.height + infostyle.row_rect_padding());
-
-  const CRect desc_back_crect(
-      infostyle.window_border(),
-      ypos + title_rect.size.height + infostyle.row_rect_padding(),
-      infostyle.window_width() - infostyle.window_border(),
-      ypos + title_rect.size.height + infostyle.row_rect_padding() +
-          desc_rect.size.height + infostyle.row_rect_padding());
-
-  if (usages.has_focused_index() && (row == usages.focused_index())) {
-    const CRect selected_rect(
-        infostyle.window_border(), ypos,
-        infostyle.window_width() - infostyle.window_border(),
-        ypos + title_rect.size.height + desc_rect.size.height +
-            infostyle.row_rect_padding() * 2);
-    FillSolidRect(dc, &selected_rect,
-                  RGB(infostyle.focused_background_color().r(),
-                      infostyle.focused_background_color().g(),
-                      infostyle.focused_background_color().b()));
-    ::SetDCBrushColor(dc, RGB(infostyle.focused_border_color().r(),
-                              infostyle.focused_border_color().g(),
-                              infostyle.focused_border_color().b()));
-    ::FrameRect(dc, &selected_rect,
-                static_cast<HBRUSH>(::GetStockObject(DC_BRUSH)));
+  const Rect body(border, ypos, width, row_height);
+  if (usages.has_focused_index() && row == usages.focused_index()) {
+    const int first_text = std::min(title_rect.Left(), desc_rect.Left());
+    DrawUsageSelection(dc, body, false, first_text, dpi_, *style_);
   } else {
-    if (title_style.has_background_color()) {
-      FillSolidRect(dc, &title_back_crect,
-                    RGB(title_style.background_color().r(),
-                        title_style.background_color().g(),
-                        title_style.background_color().b()));
-    } else {
-      FillSolidRect(dc, &title_back_crect, RGB(255, 255, 255));
-    }
-    if (desc_style.has_background_color()) {
-      FillSolidRect(dc, &desc_back_crect,
-                    RGB(desc_style.background_color().r(),
-                        desc_style.background_color().g(),
-                        desc_style.background_color().b()));
-    } else {
-      FillSolidRect(dc, &desc_back_crect, RGB(255, 255, 255));
-    }
+    const int split = desc_rect.Top();
+    FillRectColor(dc, Rect(border, ypos, width, split - ypos),
+                  Background(infostyle));
+    FillRectColor(dc, Rect(border, split, width, body.Bottom() - split),
+                  desc_style.has_background_color()
+                      ? Color(desc_style.background_color())
+                      : kDefaultBackgroundColor);
   }
-
-  text_renderer_->RenderText(dc, title_str, title_rect,
-                             TextRenderer::FONTSET_INFOLIST_TITLE);
-  text_renderer_->RenderText(dc, desc_str, desc_rect,
-                             TextRenderer::FONTSET_INFOLIST_DESCRIPTION);
+  if (!title_rect.IsRectEmpty()) {
+    text_renderer_->RenderText(dc, title, title_rect,
+                               TextRenderer::FONTSET_INFOLIST_TITLE);
+  }
+  if (!desc_rect.IsRectEmpty()) {
+    text_renderer_->RenderText(dc, desc, desc_rect,
+                               TextRenderer::FONTSET_INFOLIST_DESCRIPTION);
+  }
   return Size(0, row_height);
 }
 
@@ -334,9 +425,8 @@ Size InfolistWindow::DoPaintVertical(HDC dc, bool draw_frame) {
 
   const RendererStyle::InfolistStyle& infostyle = style_->infolist_style();
   const InformationList& usages = candidate_window_->usages();
-  const int border = std::max(0, infostyle.window_border());
+  const int border = ContentInset(infostyle, dpi_);
   const int style_row_padding = std::max(0, infostyle.row_rect_padding());
-  const int window_height = std::max(1, infostyle.window_width());
 
   // Derive vertical-writing whitespace from the actual configured font at the
   // current DPI instead of hard-coding pixels. "日" is used only as an em-like
@@ -353,30 +443,40 @@ Size InfolistWindow::DoPaintVertical(HDC dc, bool draw_frame) {
   // artificial spaces into the text.
   const int row_padding =
       std::max(style_row_padding, std::max(1, (em_cross + 4) / 5));
-  const int vertical_padding =
+  const int old_vertical_padding =
       std::max(style_row_padding, std::max(1, (em_inline * 2 + 4) / 5));
+  const int vertical_padding = std::max(old_vertical_padding,
+                                        ScaleMetric(8, dpi_));
+  int window_height = ExpandInfolistExtent(
+      infostyle.window_width(), infostyle.window_border(), border,
+      2 * (vertical_padding - old_vertical_padding));
   const int section_gap = std::max(1, (em_cross + 3) / 4);
   const int description_indent = em_inline;
-
-  const int content_height = std::max(1, window_height - border * 2);
-  const int text_height =
-      std::max(1, content_height - vertical_padding * 2);
 
   const RendererStyle::TextStyle& caption_style = infostyle.caption_style();
   const RendererStyle::TextStyle& title_style = infostyle.title_style();
   const RendererStyle::TextStyle& desc_style = infostyle.description_style();
 
-  int caption_width = std::max(0, infostyle.caption_height());
-  if (infostyle.has_caption_string()) {
+  const int caption_padding = std::max(infostyle.caption_padding(),
+                                       ScaleMetric(3, dpi_));
+  const int separator = FrameStroke(dpi_);
+  int caption_width = 0;
+  if (infostyle.has_caption_string() && !infostyle.caption_string().empty()) {
     const std::wstring caption =
         mozc::win32::Utf8ToWide(infostyle.caption_string());
     const Size caption_size = text_renderer_->MeasureStringVertical(
         TextRenderer::FONTSET_INFOLIST_CAPTION, caption);
     caption_width = std::max(
-        caption_width,
-        caption_size.width + infostyle.caption_padding() * 2 +
-            caption_style.left_padding() + caption_style.right_padding());
+        infostyle.caption_height(),
+        caption_size.width + caption_padding * 2 +
+            std::max(0, caption_style.left_padding()) +
+            std::max(0, caption_style.right_padding())) + separator;
+    window_height = std::max(window_height,
+        2 * border + caption_size.height +
+        2 * std::max(caption_padding, vertical_padding));
   }
+  window_height = std::max(window_height, 2 * border + 2 * vertical_padding + 1);
+  const int text_height = window_height - 2 * border - 2 * vertical_padding;
 
   std::vector<VerticalInfolistLayout::ItemMetrics> metrics;
   metrics.reserve(usages.information_size());
@@ -445,11 +545,10 @@ Size InfolistWindow::DoPaintVertical(HDC dc, bool draw_frame) {
                       infostyle.caption_background_color().b()));
 
     if (infostyle.has_caption_string()) {
-      const int caption_padding = std::max(0, infostyle.caption_padding());
       const int caption_inline_padding =
           std::max(caption_padding, vertical_padding);
       const int caption_left =
-          caption_rect.Left() + caption_padding +
+          caption_rect.Left() + separator + caption_padding +
           std::max(0, caption_style.left_padding());
       const int caption_width_for_text = std::max(
           1, caption_rect.Right() - caption_padding -
@@ -464,6 +563,10 @@ Size InfolistWindow::DoPaintVertical(HDC dc, bool draw_frame) {
           dc, mozc::win32::Utf8ToWide(infostyle.caption_string()),
           caption_text_rect, TextRenderer::FONTSET_INFOLIST_CAPTION);
     }
+    FillRectColor(dc, Rect(caption_rect.Left(), caption_rect.Top(), separator,
+                           caption_rect.Height()),
+                  ChromeColor(Color(infostyle.border_color()),
+                              Background(infostyle), 1.5));
   }
 
   for (int i = 0; i < usages.information_size(); ++i) {
@@ -473,18 +576,14 @@ Size InfolistWindow::DoPaintVertical(HDC dc, bool draw_frame) {
     const Rect description_rect = layout.GetDescriptionRect(i);
 
     if (usages.has_focused_index() && i == usages.focused_index()) {
-      const CRect selected_rect(
-          item_rect.Left(), item_rect.Top(), item_rect.Right(),
-          item_rect.Bottom());
-      FillSolidRect(dc, &selected_rect,
-                    RGB(infostyle.focused_background_color().r(),
-                        infostyle.focused_background_color().g(),
-                        infostyle.focused_background_color().b()));
-      ::SetDCBrushColor(dc, RGB(infostyle.focused_border_color().r(),
-                                infostyle.focused_border_color().g(),
-                                infostyle.focused_border_color().b()));
-      ::FrameRect(dc, &selected_rect,
-                  static_cast<HBRUSH>(::GetStockObject(DC_BRUSH)));
+      int first_text = item_rect.Bottom();
+      if (!title_rect.IsRectEmpty()) {
+        first_text = std::min(first_text, title_rect.Top());
+      }
+      if (!description_rect.IsRectEmpty()) {
+        first_text = std::min(first_text, description_rect.Top());
+      }
+      DrawUsageSelection(dc, item_rect, true, first_text, dpi_, *style_);
     }
 
     const std::wstring title = mozc::win32::Utf8ToWide(info.title());
@@ -503,29 +602,12 @@ Size InfolistWindow::DoPaintVertical(HDC dc, bool draw_frame) {
   }
 
   if (draw_frame) {
-    const CRect rect(0, 0, layout_size.width, layout_size.height);
-    const COLORREF border_color =
-        RGB(infostyle.border_color().r(), infostyle.border_color().g(),
-            infostyle.border_color().b());
-    const int corner_radius = GetRendererWindowCornerRadiusInPixels(
-        RendererStyleHandler::GetCandidateWindowCornerRadius(
-            RendererStyleHandler::RendererStyleType::kCandidate),
-        dpi_, rect.Width(), rect.Height());
-    wil::unique_select_object old_brush = wil::SelectObject(
-        dc, static_cast<HBRUSH>(::GetStockObject(HOLLOW_BRUSH)));
-    wil::unique_select_object old_pen =
-        wil::SelectObject(dc, static_cast<HPEN>(::GetStockObject(DC_PEN)));
-    ::SetDCPenColor(dc, border_color);
-    if (corner_radius <= 0) {
-      ::Rectangle(dc, rect.left, rect.top, rect.right, rect.bottom);
-    } else {
-      ::RoundRect(dc, rect.left, rect.top, rect.right, rect.bottom,
-                  corner_radius * 2, corner_radius * 2);
-    }
+    DrawUsageFrame(dc, layout_size, dpi_, infostyle);
   }
 
   return layout_size;
 }
+
 void InfolistWindow::OnShowWindow(BOOL shown, UINT /*status*/) {
   if (!shown) {
     shadow_window_.Hide();
@@ -667,16 +749,11 @@ bool InfolistWindow::RenderToBitmapCache() {
   DoPaint(memory_dc.get(), false);
   ::GdiFlush();
 
-  const int corner_radius = GetRendererWindowCornerRadiusInPixels(
-      RendererStyleHandler::GetCandidateWindowCornerRadius(
-          RendererStyleHandler::RendererStyleType::kCandidate),
-      dpi_, layout_size.width, layout_size.height);
-  const COLORREF border_color =
-      RGB(infostyle.border_color().r(), infostyle.border_color().g(),
-          infostyle.border_color().b());
+  const int corner_radius = CornerRadius(dpi_, layout_size.width,
+                                         layout_size.height);
   ApplyRoundedRectAlphaAndBorder(pixels, layout_size.width, layout_size.height,
-                                 corner_radius, /*border_width=*/1,
-                                 border_color);
+                                 corner_radius, FrameStroke(dpi_),
+                                 FrameColor(infostyle));
 
   cached_bitmap_ = std::move(bitmap);
   cached_bitmap_size_ = layout_size;

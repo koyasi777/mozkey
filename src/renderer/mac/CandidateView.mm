@@ -35,6 +35,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <initializer_list>
 #include <optional>
 #include <set>
 #include <string>
@@ -45,6 +46,9 @@
 #include "client/client_interface.h"
 #include "protocol/commands.pb.h"
 #include "protocol/renderer_style.pb.h"
+#include "renderer/candidate_appearance_metrics.h"
+#include "renderer/candidate_selection_layout.h"
+#include "renderer/candidate_window_chrome_layout.h"
 #include "renderer/mac/mac_candidate_interaction.h"
 #include "renderer/mac/mac_vertical_candidate_layout.h"
 #include "renderer/mac/mac_view_util.h"
@@ -57,6 +61,8 @@ using mozc::commands::Output;
 using mozc::commands::SessionCommand;
 using mozc::renderer::RendererStyleHandler;
 using mozc::renderer::ColumnType;
+using mozc::renderer::kColumnAccentGutter;
+using mozc::renderer::kColumnInformationGutter;
 using mozc::renderer::kColumnShortcut;
 using mozc::renderer::kColumnGap1;
 using mozc::renderer::kColumnCandidate;
@@ -69,9 +75,52 @@ using mozc::renderer::mac::IsPassiveSuggestionCandidateWindow;
 using mozc::renderer::mac::MacVerticalCandidateLayout;
 using mozc::renderer::mac::PassiveSuggestionCandidateIdentity;
 using mozc::renderer::mac::MacViewUtil;
+using mozc::renderer::mac::PackedRgb;
+using mozc::renderer::mac::PackedColor;
+using mozc::renderer::mac::FillRoundedShape;
+using mozc::renderer::mac::DrawRefinedSelection;
 using mozc::renderer::mac::WritingDirection;
 
 namespace {
+
+namespace appearance = mozc::renderer::candidate_appearance;
+using mozc::renderer::RendererStyle;
+
+// AppKit view coordinates are logical points, not backing-store pixels.
+// The window server scales these shapes on Retina displays.
+bool UsesComfortableDensity(const CandidateWindow &window) {
+  return window.category() == mozc::commands::CONVERSION ||
+         window.category() == mozc::commands::TRANSLITERATION;
+}
+
+bool UsesRefinedChrome(const CandidateWindow &window) {
+  return UsesComfortableDensity(window) ||
+         window.category() == mozc::commands::PREDICTION ||
+         window.category() == mozc::commands::SUGGESTION;
+}
+
+bool ReservesAccentGutter(const CandidateWindow &window,
+                          appearance::SelectionMode mode) {
+  return UsesRefinedChrome(window) && mode == appearance::SelectionMode::kAccent &&
+         (window.category() != mozc::commands::SUGGESTION ||
+          window.has_focused_index());
+}
+
+int ContentInset(const CandidateWindow &window, const RendererStyle &style,
+                 CGFloat radius) {
+  if (!UsesRefinedChrome(window)) return style.window_border();
+  return std::max(style.window_border(), appearance::CandidateChromeSafeInset(
+      static_cast<int>(std::ceil(std::clamp<CGFloat>(radius, 0, 24))), 1));
+}
+
+NSColor *CandidateFrameColor(const CandidateWindow &window,
+                             const RendererStyle &style) {
+  if (!UsesRefinedChrome(window)) return MacViewUtil::ToNSColor(style.border_color());
+  return PackedColor(appearance::ResolveSelectionContrastColor(
+      PackedRgb(style.border_color()),
+      PackedRgb(style.candidate_style().background_color()),
+      appearance::kFrameContrast));
+}
 
 constexpr int kVerticalCrossAxisEdgePadding = 2;
 constexpr int kVerticalCandidateGap = 1;
@@ -110,20 +159,178 @@ bool IsHistoryDeletionFooterText(const std::string &text) {
   return text == "control+fn+deleteで履歴から削除";
 }
 
-CGFloat VerticalHistoryFooterLabelIndexGap(
-    const mozc::renderer::RendererStyle::TextStyle &style) {
-  return std::max<CGFloat>(
-      0.0, static_cast<CGFloat>(style.right_padding()) * 2.0);
-}
-
-mozc::renderer::RendererStyle::TextStyle VerticalFooterTextStyle(
-    const std::string &text,
-    const mozc::renderer::RendererStyle::TextStyle &style) {
+RendererStyle::TextStyle FooterLabelStyle(const RendererStyle::TextStyle &style,
+                                         bool refined, bool history) {
   auto result = style;
-  if (IsHistoryDeletionFooterText(text) && result.has_font_size()) {
-    result.set_font_size(result.font_size() * 6.0 / 7.0);
+  if (result.has_font_size() && (refined || history)) {
+    result.set_font_size(std::max(1.0, result.font_size() *
+        (refined ? appearance::kFooterLabelFontScale : 6.0 / 7.0)));
   }
   return result;
+}
+
+struct FooterText {
+  NSAttributedString *text = nil;
+  int left = 0;
+  int right = 0;
+  mozc::Size size;
+  int Width() const { return text ? left + size.width + right : 0; }
+};
+
+mozc::Size CeilSize(NSSize size) {
+  return mozc::Size(static_cast<int>(std::ceil(size.width)),
+                    static_cast<int>(std::ceil(size.height)));
+}
+
+FooterText MakeFooterText(const std::string &text,
+                          const RendererStyle::TextStyle &style) {
+  FooterText result;
+  if (text.empty() || !ShouldRenderFooterText(text)) return result;
+  result.text = MacViewUtil::ToNSAttributedString(text, style);
+  result.size = CeilSize([result.text size]);
+  result.left = std::max(0, style.left_padding());
+  result.right = std::max(0, style.right_padding());
+  return result;
+}
+
+struct FooterContent {
+  FooterText label;
+  FooterText sub_label;
+  FooterText index;
+  mozc::Size logo;
+  int gap = 0;
+  int horizontal = 0;
+  int vertical = 0;
+  int separator = 0;
+  bool refined = false;
+  bool align_history_right = false;
+
+  int TextWidth() const { return label.Width() + sub_label.Width(); }
+  mozc::Size Measure() const {
+    return appearance::PadCandidateFooter(
+        mozc::Size(logo.width + TextWidth() + gap + index.Width(),
+                   std::max({logo.height, label.size.height,
+                             sub_label.size.height, index.size.height})),
+        horizontal, vertical, separator);
+  }
+};
+
+FooterContent MakeFooterContent(const CandidateWindow &window,
+                                const RendererStyle &style,
+                                const NSImage *logo, bool vertical,
+                                CGFloat available_width) {
+  FooterContent content;
+  if (!window.has_footer()) return content;
+  const auto &footer = window.footer();
+  content.refined = UsesRefinedChrome(window);
+  content.horizontal = content.refined ? appearance::kFooterHorizontalPadding : 0;
+  content.vertical = content.refined ? appearance::kFooterVerticalPadding : 0;
+  content.separator = content.refined ? appearance::kFooterSeparatorHeight
+                                     : style.footer_border_colors_size();
+  const bool history = vertical && footer.has_label() &&
+                       IsHistoryDeletionFooterText(footer.label());
+  if (footer.has_label()) {
+    content.label = MakeFooterText(footer.label(), FooterLabelStyle(
+        style.footer_style(), content.refined, history));
+  }
+  if (footer.has_sub_label()) {
+    content.sub_label = MakeFooterText(footer.sub_label(), FooterLabelStyle(
+        style.footer_sub_label_style(), content.refined, false));
+  }
+  if (footer.index_visible()) {
+    content.index = MakeFooterText(absl::StrFormat("%d/%d",
+        window.focused_index() + 1, window.size()), style.footer_style());
+  }
+  if (content.TextWidth() > 0 && content.index.Width() > 0) {
+    content.gap = content.refined ? appearance::kFooterHorizontalPadding : 0;
+    if (history) content.gap = std::max(content.gap, content.index.right * 2);
+  }
+  content.align_history_right = history && content.index.text && !content.sub_label.text;
+  if (footer.logo_visible() && logo) {
+    content.logo = CeilSize([logo size]);
+    if (vertical && content.TextWidth() > 0 && available_width > 0 &&
+        content.Measure().width > available_width) {
+      content.logo = mozc::Size();
+    }
+  }
+  return content;
+}
+
+void DrawFooterText(const FooterText &text, const mozc::Rect &slot) {
+  if (!text.text || slot.IsRectEmpty()) return;
+  const int width = std::min(text.size.width, slot.Width() - text.left - text.right);
+  if (width <= 0) return;
+  const NSRect rect = NSMakeRect(slot.Left() + text.left,
+      slot.Top() + (slot.Height() - text.size.height) / 2.0,
+      width, text.size.height);
+  // Keep the original single-line AppKit drawing behavior. Clip only as a
+  // defensive fallback if the allocated slot is unexpectedly narrower.
+  [NSGraphicsContext saveGraphicsState];
+  NSRectClip(MacViewUtil::ToNSRect(slot));
+  [text.text drawAtPoint:rect.origin];
+  [NSGraphicsContext restoreGraphicsState];
+}
+
+void PaintFooter(const mozc::Rect &body, const FooterContent &footer,
+                 const RendererStyle &style, const NSImage *logo) {
+  if (body.IsRectEmpty()) return;
+  const int separator = std::min(body.Height(), footer.separator);
+  for (int i = 0; i < separator; ++i) {
+    const auto &preferred = style.footer_border_colors_size() > i
+        ? style.footer_border_colors(i) : style.border_color();
+    NSColor *color = footer.refined ? PackedColor(
+        appearance::ResolveSelectionContrastColor(PackedRgb(preferred),
+            PackedRgb(style.candidate_style().background_color()),
+            appearance::kFooterSeparatorContrast)) : MacViewUtil::ToNSColor(preferred);
+    FillRoundedShape(appearance::InsetCandidateFooter(
+        mozc::Rect(body.Left(), body.Top() + i, body.Width(), 1),
+        footer.horizontal, 0), 0, color);
+  }
+  const mozc::Rect background(body.Left(), body.Top() + separator,
+                             body.Width(), body.Height() - separator);
+  if (background.IsRectEmpty()) return;
+  if (footer.refined) {
+    FillRoundedShape(background, 0, MacViewUtil::ToNSColor(style.footer_top_color()));
+  } else {
+    NSGradient *gradient = [[NSGradient alloc]
+        initWithStartingColor:MacViewUtil::ToNSColor(style.footer_top_color())
+                  endingColor:MacViewUtil::ToNSColor(style.footer_bottom_color())];
+    [gradient drawInRect:MacViewUtil::ToNSRect(background) angle:90.0];
+  }
+  const auto content = appearance::InsetCandidateFooter(background,
+      footer.horizontal, footer.vertical);
+  const auto geometry = appearance::MakeCandidateFooterGeometry(
+      content, footer.logo, footer.index.Width());
+  if (logo && !geometry.logo.IsRectEmpty()) {
+    [logo drawInRect:MacViewUtil::ToNSRect(geometry.logo) fromRect:NSZeroRect
+           operation:NSCompositingOperationSourceOver fraction:1.0
+       respectFlipped:YES hints:nil];
+  }
+  DrawFooterText(footer.index, geometry.index);
+  if (geometry.label.IsRectEmpty()) return;
+  const int right = std::max(geometry.label.Left(), geometry.label.Right() - footer.gap);
+  int left = geometry.label.Left();
+  if (footer.align_history_right) left = std::max(left, right - footer.label.Width());
+  const int label_width = std::min(footer.label.Width(), right - left);
+  DrawFooterText(footer.label, mozc::Rect(left, geometry.label.Top(), label_width, geometry.label.Height()));
+  left += label_width;
+  DrawFooterText(footer.sub_label, mozc::Rect(left, geometry.label.Top(),
+      std::min(footer.sub_label.Width(), right - left), geometry.label.Height()));
+}
+
+void DrawRefinedScrollbar(const mozc::Rect &reserved, bool vertical,
+                           const CandidateWindow &window, const RendererStyle &style) {
+  if (reserved.IsRectEmpty() || window.candidate_size() <= 0) return;
+  const auto geometry = appearance::MakeCandidateScrollbarGeometry(
+      reserved, vertical, 0, appearance::kScrollbarInset,
+      window.candidate(0).index(), window.candidate(window.candidate_size() - 1).index(),
+      window.size());
+  FillRoundedShape(geometry.track, appearance::CandidateScrollbarRadius(geometry.track),
+      MacViewUtil::ToNSColor(style.scrollbar_background_color()));
+  FillRoundedShape(geometry.thumb, appearance::CandidateScrollbarRadius(geometry.thumb),
+      PackedColor(appearance::ResolveSelectionContrastColor(
+          PackedRgb(style.scrollbar_indicator_color()),
+          PackedRgb(style.scrollbar_background_color()), appearance::kScrollbarThumbContrast)));
 }
 
 NSAttributedString *MakeVerticalAttributedString(
@@ -394,7 +601,7 @@ void DrawVerticalAttributedString(const NSAttributedString *text,
 - (void)reloadStyleForCandidateWindow;
 - (void)updateStyleDependentResources;
 - (NSSize)updateVerticalLayout;
-- (NSSize)verticalFooterSizeForAvailableWidth:(CGFloat)availableWidth;
+
 - (void)drawVerticalRect:(NSRect)rect;
 - (void)drawVerticalCandidate:(int)row;
 - (void)drawVerticalFooter;
@@ -422,7 +629,7 @@ void DrawVerticalAttributedString(const NSAttributedString *text,
   mozc::renderer::RendererStyle style_;
   mozc::renderer::mac::WritingDirection writingDirection_;
   CGFloat cornerRadius_;
-  bool verticalFooterLogoVisible_;
+  mozc::Size verticalFooterLogoSize_;
 
   // The row which has focused background.
   int focusedRow_;
@@ -460,7 +667,7 @@ void DrawVerticalAttributedString(const NSAttributedString *text,
   if (self) {
     [self initializeDefaultStyle];
     focusedRow_ = -1;
-    verticalFooterLogoVisible_ = false;
+    verticalFooterLogoSize_ = mozc::Size();
     writingDirection_ = WritingDirection::kHorizontal;
     suggestionMouseGestureActive_ = false;
   }
@@ -602,7 +809,10 @@ void DrawVerticalAttributedString(const NSAttributedString *text,
   verticalValueFrameWidths_.clear();
   verticalDescriptionFrameWidths_.clear();
   tableLayout_.Initialize(candidate_window_.candidate_size(), kNumberOfColumns);
-  tableLayout_.SetWindowBorder(style_.window_border());
+  const bool refined = UsesRefinedChrome(candidate_window_);
+  const auto mode = appearance::NormalizeSelectionMode(
+      style_.candidate_selection_style());
+  tableLayout_.SetWindowBorder(ContentInset(candidate_window_, style_, cornerRadius_));
 
   // calculating focusedRow_
   if (candidate_window_.has_focused_index() && candidate_window_.candidate_size() > 0) {
@@ -612,59 +822,46 @@ void DrawVerticalAttributedString(const NSAttributedString *text,
     focusedRow_ = -1;
   }
 
-  // Reserve footer space.
-  if (candidate_window_.has_footer()) {
-    NSSize footerSize = NSZeroSize;
+  // Measurement and drawing use the same text styles and lane widths.
+  tableLayout_.EnsureFooterSize(MakeFooterContent(
+      candidate_window_, style_, logoImage_, false, 0).Measure());
 
-    const mozc::commands::Footer &footer = candidate_window_.footer();
-
-    if (footer.has_label() && ShouldRenderFooterText(footer.label())) {
-      const NSAttributedString *footerLabel =
-          MacViewUtil::ToNSAttributedString(footer.label(), style_.footer_style());
-      const NSSize footerLabelSize =
-          MacViewUtil::applyTheme([footerLabel size], style_.footer_style());
-      footerSize.width += footerLabelSize.width;
-      footerSize.height = std::max(footerSize.height, footerLabelSize.height);
-    }
-
-    if (footer.has_sub_label() &&
-        ShouldRenderFooterText(footer.sub_label())) {
-      const NSAttributedString *footerSubLabel =
-          MacViewUtil::ToNSAttributedString(footer.sub_label(), style_.footer_sub_label_style());
-      const NSSize footerSubLabelSize =
-          MacViewUtil::applyTheme([footerSubLabel size], style_.footer_sub_label_style());
-      footerSize.width += footerSubLabelSize.width;
-      footerSize.height = std::max(footerSize.height, footerSubLabelSize.height);
-    }
-
-    if (footer.logo_visible() && logoImage_) {
-      const NSSize logoSize = [logoImage_ size];
-      footerSize.width += logoSize.width;
-      footerSize.height = std::max(footerSize.height, logoSize.height);
-    }
-
-    if (footer.index_visible()) {
-      const int focusedIndex = candidate_window_.focused_index();
-      const int totalItems = candidate_window_.size();
-      const NSString *footerIndex =
-          [NSString stringWithFormat:@"%d/%d", focusedIndex + 1, totalItems];
-      const NSAttributedString *footerAttributedIndex =
-          MacViewUtil::ToNSAttributedString([footerIndex UTF8String], style_.footer_style());
-      const NSSize footerIndexSize =
-          MacViewUtil::applyTheme([footerAttributedIndex size], style_.footer_style());
-      footerSize.width += footerIndexSize.width;
-      footerSize.height = std::max(footerSize.height, footerIndexSize.height);
-    }
-
-    if (footerSize.height > 0) {
-      footerSize.height += style_.footer_border_colors_size();
-      tableLayout_.EnsureFooterSize(MacViewUtil::ToSize(footerSize));
-    }
+  int horizontal_padding = std::max(0, style_.row_rect_padding());
+  if (UsesComfortableDensity(candidate_window_)) {
+    horizontal_padding = std::max(horizontal_padding,
+                                  appearance::kHorizontalConversionPadding);
   }
-
-  tableLayout_.SetRowRectPadding(style_.row_rect_padding());
-  if (candidate_window_.candidate_size() < candidate_window_.size()) {
-    tableLayout_.SetVScrollBar(style_.scrollbar_width());
+  int vertical_padding = horizontal_padding;
+  if (refined) {
+    vertical_padding = appearance::AdjustCandidateSpacing(
+        horizontal_padding, style_.candidate_spacing_adjustment(), 1.0, mode,
+        appearance::CandidateStandardSpacingAdjustment(
+            false, UsesComfortableDensity(candidate_window_)));
+    horizontal_padding = appearance::CandidateSelectionHorizontalPadding(
+        horizontal_padding, 1.0, mode);
+  }
+  tableLayout_.SetRowRectPadding(horizontal_padding, vertical_padding);
+  const bool scrollable = candidate_window_.candidate_size() < candidate_window_.size();
+  if (scrollable) {
+    tableLayout_.SetVScrollBar(refined ? appearance::CandidateScrollbarReservation(
+        style_.scrollbar_width(), appearance::kScrollbarExtraWidth,
+        appearance::kScrollbarMinimumVisibleWidth, appearance::kScrollbarInset)
+        : style_.scrollbar_width());
+  }
+  if (ReservesAccentGutter(candidate_window_, mode)) {
+    tableLayout_.EnsureCellSize(kColumnAccentGutter,
+                                mozc::Size(appearance::kAccentGutter, 0));
+  }
+  bool information_lane_needed = scrollable;
+  for (const auto &candidate : candidate_window_.candidate()) {
+    information_lane_needed |= candidate.has_information_id();
+  }
+  if (refined && information_lane_needed) {
+    tableLayout_.EnsureCellSize(kColumnInformationGutter, mozc::Size(
+        appearance::CandidateInformationMarkerReservation(
+            appearance::kInformationMarkerThickness,
+            appearance::kInformationMarkerTrailingGap,
+            appearance::kInformationMarkerTextGap, horizontal_padding), 0));
   }
 
   const NSAttributedString *gap1 =
@@ -672,6 +869,7 @@ void DrawVerticalAttributedString(const NSAttributedString *text,
   tableLayout_.EnsureCellSize(kColumnGap1, MacViewUtil::ToSize([gap1 size]));
 
   NSMutableArray *newCache = [[NSMutableArray array] init];
+  const NSAttributedString *empty = [[NSAttributedString alloc] initWithString:@""];
   for (int i = 0; i < candidate_window_.candidate_size(); ++i) {
     const CandidateWindow::Candidate &candidate = candidate_window_.candidate(i);
     const NSAttributedString *shortcut = MacViewUtil::ToNSAttributedString(
@@ -709,7 +907,8 @@ void DrawVerticalAttributedString(const NSAttributedString *text,
     }
 
     [newCache
-        addObject:[NSArray arrayWithObjects:shortcut, gap1, candidateValue, description, nil]];
+        addObject:[NSArray arrayWithObjects:empty, shortcut, gap1, candidateValue,
+                                  description, empty, nil]];
   }
 
   tableLayout_.EnsureColumnsWidth(kColumnCandidate, kColumnDescription, columnMinimumWidth_);
@@ -717,111 +916,6 @@ void DrawVerticalAttributedString(const NSAttributedString *text,
   candidateStringsCache_ = newCache;
   tableLayout_.FreezeLayout();
   return MacViewUtil::ToNSSize(tableLayout_.GetTotalSize());
-}
-
-- (NSSize)verticalFooterSizeForAvailableWidth:(CGFloat)availableWidth {
-  verticalFooterLogoVisible_ = false;
-
-  if (!candidate_window_.has_footer()) {
-    return NSZeroSize;
-  }
-
-  const mozc::commands::Footer &footer = candidate_window_.footer();
-
-  CGFloat textWidth = 0;
-  CGFloat rightWidth = 0;
-  CGFloat footerHeight = 0;
-  bool hasOperationalText = false;
-
-  if (footer.has_label() &&
-      ShouldRenderFooterText(footer.label())) {
-    const auto footerLabelStyle =
-        VerticalFooterTextStyle(footer.label(), style_.footer_style());
-    const NSAttributedString *footerLabel =
-        MacViewUtil::ToNSAttributedString(footer.label(), footerLabelStyle);
-    const NSSize labelSize = [footerLabel size];
-
-    textWidth = std::max<CGFloat>(
-        textWidth,
-        std::max<CGFloat>(0.0, footerLabelStyle.left_padding()) +
-            labelSize.width);
-    footerHeight = std::max(footerHeight, labelSize.height);
-    hasOperationalText = true;
-  }
-
-  if (footer.has_sub_label() &&
-      ShouldRenderFooterText(footer.sub_label())) {
-    const NSAttributedString *footerSubLabel =
-        MacViewUtil::ToNSAttributedString(footer.sub_label(),
-                                          style_.footer_sub_label_style());
-    const NSSize subLabelSize = [footerSubLabel size];
-
-    textWidth = std::max<CGFloat>(
-        textWidth,
-        std::max<CGFloat>(
-            0.0, style_.footer_sub_label_style().left_padding()) +
-            subLabelSize.width);
-    footerHeight = std::max(footerHeight, subLabelSize.height);
-    hasOperationalText = true;
-  }
-
-  if (footer.index_visible()) {
-    const NSString *footerIndex = [NSString
-        stringWithFormat:@"%d/%d", candidate_window_.focused_index() + 1,
-                         candidate_window_.size()];
-    const NSAttributedString *footerAttributedIndex =
-        MacViewUtil::ToNSAttributedString([footerIndex UTF8String],
-                                          style_.footer_style());
-    const NSSize indexSize = [footerAttributedIndex size];
-
-    rightWidth =
-        indexSize.width +
-        std::max<CGFloat>(0.0, style_.footer_style().right_padding());
-    footerHeight = std::max(footerHeight, indexSize.height);
-  }
-
-  CGFloat logoWidth = 0;
-  CGFloat logoHeight = 0;
-  if (footer.logo_visible() && logoImage_) {
-    const NSSize logoSize = [logoImage_ size];
-    logoWidth = logoSize.width;
-    logoHeight = logoSize.height;
-  }
-
-  // Match the actual one-line drawing footprint:
-  // [optional logo][label] ... [right-aligned index].
-  const CGFloat labelIndexGap =
-      footer.index_visible() && footer.has_label() &&
-              ShouldRenderFooterText(footer.label()) &&
-              IsHistoryDeletionFooterText(footer.label())
-          ? VerticalHistoryFooterLabelIndexGap(style_.footer_style())
-          : 0.0;
-  const CGFloat withoutLogoWidth = textWidth + labelIndexGap + rightWidth;
-  const CGFloat withLogoWidth = logoWidth + withoutLogoWidth;
-
-  if (logoWidth > 0) {
-    if (!hasOperationalText || availableWidth <= 0 ||
-        withLogoWidth <= availableWidth) {
-      verticalFooterLogoVisible_ = true;
-    } else {
-      // Operational text has priority over the decorative logo. If the logo
-      // alone would force the whole vertical window wider, reuse that slot for
-      // the label and keep the page index anchored at the right edge.
-      verticalFooterLogoVisible_ = false;
-    }
-  }
-
-  const CGFloat requiredWidth =
-      (verticalFooterLogoVisible_ ? logoWidth : 0) + withoutLogoWidth;
-
-  if (footerHeight > 0 && logoHeight > 0) {
-    footerHeight = std::max(footerHeight, logoHeight);
-  }
-  if (footerHeight > 0) {
-    footerHeight += style_.footer_border_colors_size();
-  }
-
-  return NSMakeSize(requiredWidth, footerHeight);
 }
 
 - (NSSize)updateVerticalLayout {
@@ -876,7 +970,9 @@ void DrawVerticalAttributedString(const NSAttributedString *text,
     const mozc::Size informationMarkerSize =
         candidate.has_information_id()
             ? mozc::Size(kVerticalInformationMarkerWidth,
-                         kVerticalInformationMarkerHeight)
+                         UsesRefinedChrome(candidate_window_)
+                             ? appearance::kInformationMarkerThickness
+                             : kVerticalInformationMarkerHeight)
             : mozc::Size();
 
     metrics.push_back(MacVerticalCandidateLayout::CandidateMetrics{
@@ -886,18 +982,18 @@ void DrawVerticalAttributedString(const NSAttributedString *text,
     verticalDescriptionFrameWidths_.push_back(
         descriptionMeasurement.frame_width);
 
-    // Preserve the existing four-column cache indexing so horizontal and
-    // vertical drawing share the same semantic string slots. The gap entry is
-    // intentionally empty because the vertical layout owns spacing as geometry.
-    [newCache addObject:[NSArray arrayWithObjects:shortcut, empty, candidateValue,
-                                                   description, nil]];
+    // Horizontal and vertical drawing share the same semantic string slots.
+    // The gutter and gap entries are empty in vertical writing because the
+    // vertical layout owns their geometry.
+    [newCache addObject:[NSArray arrayWithObjects:empty, shortcut, empty, candidateValue,
+                                                   description, empty, nil]];
   }
 
   const bool isPassiveSuggestion =
       candidate_window_.category() == mozc::commands::SUGGESTION;
 
   MacVerticalCandidateLayout::Parameters parameters;
-  parameters.window_border = style_.window_border();
+  parameters.window_border = ContentInset(candidate_window_, style_, cornerRadius_);
   parameters.cross_axis_edge_padding =
       isPassiveSuggestion ? kVerticalSuggestionCrossAxisEdgePadding
                           : kVerticalCrossAxisEdgePadding;
@@ -915,6 +1011,18 @@ void DrawVerticalAttributedString(const NSAttributedString *text,
       isPassiveSuggestion ? kVerticalSuggestionValueDescriptionGap
                           : kVerticalValueDescriptionGap;
   parameters.information_marker_gap = kVerticalInformationMarkerGap;
+  if (UsesRefinedChrome(candidate_window_)) {
+    const auto mode = appearance::NormalizeSelectionMode(style_.candidate_selection_style());
+    parameters.card_horizontal_padding = appearance::AdjustCandidateSpacing(
+        parameters.card_horizontal_padding, style_.candidate_spacing_adjustment(),
+        1.0, mode, appearance::CandidateStandardSpacingAdjustment(
+            true, UsesComfortableDensity(candidate_window_)));
+    // The leading decoration must stay above the first actual text rect.
+    if (ReservesAccentGutter(candidate_window_, mode)) {
+      parameters.card_vertical_padding = std::max(
+          parameters.card_vertical_padding, appearance::kAccentGutter);
+    }
+  }
 
   // Establish the candidate body's natural cross-axis width first. Footer
   // content reuses that width before it is allowed to enlarge the window.
@@ -925,8 +1033,16 @@ void DrawVerticalAttributedString(const NSAttributedString *text,
       0.0, verticalLayout_.GetTotalSize().width -
                parameters.window_border * 2);
 
-  parameters.footer_size = MacViewUtil::ToSize(
-      [self verticalFooterSizeForAvailableWidth:naturalInnerWidth]);
+  const auto footer = MakeFooterContent(candidate_window_, style_, logoImage_,
+                                        true, naturalInnerWidth);
+  verticalFooterLogoSize_ = footer.logo;
+  parameters.footer_size = footer.Measure();
+  if (UsesRefinedChrome(candidate_window_) &&
+      candidate_window_.candidate_size() < candidate_window_.size()) {
+    parameters.scrollbar_height = appearance::CandidateScrollbarReservation(
+        style_.scrollbar_width(), appearance::kScrollbarExtraWidth,
+        appearance::kScrollbarMinimumVisibleWidth, appearance::kScrollbarInset);
+  }
 
   verticalLayout_.Initialize(metrics, parameters);
   candidateStringsCache_ = newCache;
@@ -984,7 +1100,7 @@ void DrawVerticalAttributedString(const NSAttributedString *text,
   [NSGraphicsContext restoreGraphicsState];
 
   // Draw the rounded outer border last so it remains crisp at the clip edge.
-  [MacViewUtil::ToNSColor(style_.border_color()) setStroke];
+  [CandidateFrameColor(candidate_window_, style_) setStroke];
   [windowPath setLineWidth:1.0];
   [windowPath stroke];
 }
@@ -1018,11 +1134,12 @@ void DrawVerticalAttributedString(const NSAttributedString *text,
   for (int i = 0; i < candidate_window_.candidate_size(); ++i) {
     [self drawVerticalCandidate:i];
   }
+  DrawRefinedScrollbar(verticalLayout_.GetScrollbarRect(), true, candidate_window_, style_);
   [self drawVerticalFooter];
 
   [NSGraphicsContext restoreGraphicsState];
 
-  [MacViewUtil::ToNSColor(style_.border_color()) setStroke];
+  [CandidateFrameColor(candidate_window_, style_) setStroke];
   [windowPath setLineWidth:1.0];
   [windowPath stroke];
 }
@@ -1036,7 +1153,17 @@ void DrawVerticalAttributedString(const NSAttributedString *text,
   NSRect candidateRect =
       MacViewUtil::ToNSRect(verticalLayout_.GetCandidateRect(row));
 
-  if (row == focusedRow_) {
+  if (row == focusedRow_ && UsesRefinedChrome(candidate_window_)) {
+    const mozc::Rect body = verticalLayout_.GetCandidateRect(row);
+    int first_text = body.Bottom();
+    for (const mozc::Rect text : {verticalLayout_.GetShortcutRect(row),
+                                 verticalLayout_.GetValueRect(row),
+                                 verticalLayout_.GetDescriptionRect(row)}) {
+      if (!text.IsRectEmpty()) first_text = std::min(first_text, text.Top());
+    }
+    DrawRefinedSelection(body, true, first_text, style_,
+        style_.focused_background_color(), style_.focused_border_color(), 0);
+  } else if (row == focusedRow_) {
     [MacViewUtil::ToNSColor(style_.focused_background_color()) set];
     [NSBezierPath fillRect:candidateRect];
     [MacViewUtil::ToNSColor(style_.focused_border_color()) set];
@@ -1103,124 +1230,32 @@ void DrawVerticalAttributedString(const NSAttributedString *text,
   const mozc::Rect informationRect =
       verticalLayout_.GetInformationMarkerRect(row);
   if (!informationRect.IsRectEmpty()) {
-    [MacViewUtil::ToNSColor(style_.focused_border_color()) set];
-    [NSBezierPath fillRect:MacViewUtil::ToNSRect(informationRect)];
+    if (UsesRefinedChrome(candidate_window_)) {
+      FillRoundedShape(informationRect,
+          appearance::CandidateScrollbarRadius(informationRect),
+          MacViewUtil::ToNSColor(style_.focused_border_color()));
+    } else {
+      [MacViewUtil::ToNSColor(style_.focused_border_color()) set];
+      [NSBezierPath fillRect:MacViewUtil::ToNSRect(informationRect)];
+    }
   }
 }
 
 - (void)drawVerticalFooter {
-  const mozc::Rect footerLogicalRect = verticalLayout_.GetFooterRect();
-  if (!candidate_window_.has_footer() || footerLogicalRect.IsRectEmpty()) {
-    return;
-  }
-  const mozc::commands::Footer &footer = candidate_window_.footer();
-  NSRect footerRect = MacViewUtil::ToNSRect(footerLogicalRect);
-
-  for (int i = 0; i < style_.footer_border_colors_size(); ++i) {
-    [MacViewUtil::ToNSColor(style_.footer_border_colors(i)) set];
-    const NSPoint fromPoint =
-        NSMakePoint(footerRect.origin.x, footerRect.origin.y + 0.5);
-    const NSPoint toPoint =
-        NSMakePoint(footerRect.origin.x + footerRect.size.width,
-                    footerRect.origin.y + 0.5);
-    [NSBezierPath strokeLineFromPoint:fromPoint toPoint:toPoint];
-    footerRect.origin.y += 1;
-  }
-
-  const NSGradient *footerBackground = [[NSGradient alloc]
-      initWithStartingColor:MacViewUtil::ToNSColor(style_.footer_top_color())
-                endingColor:MacViewUtil::ToNSColor(style_.footer_bottom_color())];
-  [footerBackground drawInRect:footerRect angle:90.0];
-
-  if (verticalFooterLogoVisible_ && logoImage_) {
-    const NSPoint logoPoint = footerRect.origin;
-    const NSSize logoSize = logoImage_.size;
-    const NSRect logoRect = NSMakeRect(
-        logoPoint.x, logoPoint.y, logoSize.width, logoSize.height);
-    [logoImage_ drawInRect:logoRect
-                  fromRect:NSZeroRect
-                 operation:NSCompositingOperationSourceOver
-                  fraction:1.0
-            respectFlipped:YES
-                     hints:nil];
-    footerRect.origin.x += logoSize.width;
-    footerRect.size.width -= logoSize.width;
-  }
-
-  if (footer.has_label() &&
-      ShouldRenderFooterText(footer.label())) {
-    const auto footerLabelStyle =
-        VerticalFooterTextStyle(footer.label(), style_.footer_style());
-    const NSAttributedString *footerLabel =
-        MacViewUtil::ToNSAttributedString(footer.label(), footerLabelStyle);
-    const NSSize labelSize = [footerLabel size];
-
-    if (IsHistoryDeletionFooterText(footer.label()) &&
-        footer.index_visible()) {
-      const std::string footerIndex =
-          absl::StrFormat("%d/%d", candidate_window_.focused_index() + 1,
-                          candidate_window_.size());
-      const NSAttributedString *footerAttributedIndex =
-          MacViewUtil::ToNSAttributedString(footerIndex, style_.footer_style());
-      const NSSize indexSize = [footerAttributedIndex size];
-
-      const CGFloat minimumLabelX =
-          footerRect.origin.x +
-          std::max<CGFloat>(0.0, footerLabelStyle.left_padding());
-      const CGFloat indexLeft =
-          footerRect.origin.x + footerRect.size.width - indexSize.width -
-          std::max<CGFloat>(0.0, style_.footer_style().right_padding());
-      const CGFloat preferredLabelX =
-          indexLeft -
-          VerticalHistoryFooterLabelIndexGap(style_.footer_style()) -
-          labelSize.width;
-
-      NSPoint labelPosition = footerRect.origin;
-      labelPosition.x = std::max(minimumLabelX, preferredLabelX);
-      labelPosition.y += (footerRect.size.height - labelSize.height) / 2;
-      [footerLabel drawAtPoint:labelPosition];
-    } else {
-      footerRect.origin.x += footerLabelStyle.left_padding();
-      const NSPoint labelPosition =
-          NSMakePoint(footerRect.origin.x,
-                      footerRect.origin.y +
-                          (footerRect.size.height - labelSize.height) / 2);
-      [footerLabel drawAtPoint:labelPosition];
-    }
-  }
-
-  if (footer.has_sub_label() &&
-      ShouldRenderFooterText(footer.sub_label())) {
-    const NSAttributedString *footerSubLabel =
-        MacViewUtil::ToNSAttributedString(footer.sub_label(),
-                                          style_.footer_sub_label_style());
-    footerRect.origin.x += style_.footer_sub_label_style().left_padding();
-    const NSSize subLabelSize = [footerSubLabel size];
-    NSPoint subLabelPosition = footerRect.origin;
-    subLabelPosition.y +=
-        (footerRect.size.height - subLabelSize.height) / 2;
-    [footerSubLabel drawAtPoint:subLabelPosition];
-  }
-
-  if (footer.index_visible()) {
-    const std::string footerIndex =
-        absl::StrFormat("%d/%d", candidate_window_.focused_index() + 1,
-                        candidate_window_.size());
-    const NSAttributedString *footerAttributedIndex =
-        MacViewUtil::ToNSAttributedString(footerIndex, style_.footer_style());
-    const NSSize footerSize = [footerAttributedIndex size];
-    NSPoint footerPosition = footerRect.origin;
-    footerPosition.x = footerPosition.x + footerRect.size.width -
-                       footerSize.width -
-                       style_.footer_style().right_padding();
-    [footerAttributedIndex drawAtPoint:footerPosition];
-  }
+  auto footer = MakeFooterContent(candidate_window_, style_, logoImage_, true, 0);
+  footer.logo = verticalFooterLogoSize_;
+  PaintFooter(verticalLayout_.GetFooterRect(), footer, style_, logoImage_);
 }
 
 #pragma mark drawing aux methods
 
 - (void)drawRow:(int)row {
-  if (row == focusedRow_) {
+  if (row == focusedRow_ && UsesRefinedChrome(candidate_window_)) {
+    DrawRefinedSelection(tableLayout_.GetRowRect(row), false,
+        tableLayout_.GetColumnRect(kColumnShortcut).Left(), style_,
+        style_.focused_background_color(), style_.focused_border_color(),
+        appearance::kSelectionHorizontalInset);
+  } else if (row == focusedRow_) {
     // Draw focused background
     NSRect focusedRect = MacViewUtil::ToNSRect(tableLayout_.GetRowRect(focusedRow_));
     [MacViewUtil::ToNSColor(style_.focused_background_color()) set];
@@ -1272,6 +1307,16 @@ void DrawVerticalAttributedString(const NSAttributedString *text,
   drawText(kColumnDescription, style_.description_style());
 
   if (candidate_window_.candidate(row).has_information_id()) {
+    if (UsesRefinedChrome(candidate_window_)) {
+      const auto marker = appearance::MakeCandidateInformationMarkerRect(
+          tableLayout_.GetRowRect(row), false,
+          appearance::kInformationMarkerThickness,
+          appearance::kInformationMarkerTrailingGap,
+          appearance::kInformationMarkerCrossInset);
+      FillRoundedShape(marker, appearance::CandidateScrollbarRadius(marker),
+                       MacViewUtil::ToNSColor(style_.focused_border_color()));
+      return;
+    }
     NSRect rect = MacViewUtil::ToNSRect(tableLayout_.GetRowRect(row));
     [MacViewUtil::ToNSColor(style_.focused_border_color()) set];
     rect.origin.x += rect.size.width - 6.0;
@@ -1283,84 +1328,8 @@ void DrawVerticalAttributedString(const NSAttributedString *text,
 }
 
 - (void)drawFooter {
-  if (!candidate_window_.has_footer()) {
-    return;
-  }
-  const mozc::Rect footerLogicalRect = tableLayout_.GetFooterRect();
-  if (footerLogicalRect.IsRectEmpty()) {
-    return;
-  }
-  const mozc::commands::Footer &footer = candidate_window_.footer();
-  NSRect footerRect = MacViewUtil::ToNSRect(footerLogicalRect);
-
-  // Draw footer border
-  for (int i = 0; i < style_.footer_border_colors_size(); ++i) {
-    [MacViewUtil::ToNSColor(style_.footer_border_colors(i)) set];
-    const NSPoint fromPoint = NSMakePoint(footerRect.origin.x, footerRect.origin.y + 0.5);
-    const NSPoint toPoint =
-        NSMakePoint(footerRect.origin.x + footerRect.size.width, footerRect.origin.y + 0.5);
-    [NSBezierPath strokeLineFromPoint:fromPoint toPoint:toPoint];
-    footerRect.origin.y += 1;
-  }
-
-  // Draw Footer background and data if necessary
-  const NSGradient *footerBackground = [[NSGradient alloc]
-      initWithStartingColor:MacViewUtil::ToNSColor(style_.footer_top_color())
-                endingColor:MacViewUtil::ToNSColor(style_.footer_bottom_color())];
-  [footerBackground drawInRect:footerRect angle:90.0];
-
-  // Draw logo
-  if (footer.logo_visible() && logoImage_) {
-    const NSPoint logoPoint = footerRect.origin;
-    const NSSize logoSize = logoImage_.size;
-    const NSRect logoRect = NSMakeRect(logoPoint.x, logoPoint.y, logoSize.width, logoSize.height);
-    [logoImage_ drawInRect:logoRect
-                    fromRect:NSZeroRect   // Draw the entire image
-                  operation:NSCompositingOperationSourceOver
-                    fraction:1.0  // Opacity
-              respectFlipped:YES
-                      hints:nil];
-    footerRect.origin.x += logoSize.width;
-    footerRect.size.width -= logoSize.width;
-  }
-
-  // Draw label
-  if (footer.has_label() && ShouldRenderFooterText(footer.label())) {
-    const NSAttributedString *footerLabel =
-        MacViewUtil::ToNSAttributedString(footer.label(), style_.footer_style());
-    footerRect.origin.x += style_.footer_style().left_padding();
-    const NSSize labelSize = [footerLabel size];
-    NSPoint labelPosition = footerRect.origin;
-    labelPosition.y += (footerRect.size.height - labelSize.height) / 2;
-    [footerLabel drawAtPoint:labelPosition];
-  }
-
-  // Draw sub_label
-  if (footer.has_sub_label() &&
-      ShouldRenderFooterText(footer.sub_label())) {
-    const NSAttributedString *footerSubLabel =
-        MacViewUtil::ToNSAttributedString(footer.sub_label(), style_.footer_sub_label_style());
-    footerRect.origin.x += style_.footer_sub_label_style().left_padding();
-    const NSSize subLabelSize = [footerSubLabel size];
-    NSPoint subLabelPosition = footerRect.origin;
-    subLabelPosition.y += (footerRect.size.height - subLabelSize.height) / 2;
-    [footerSubLabel drawAtPoint:subLabelPosition];
-  }
-
-  // Draw footer index (e.g. "10/120")
-  if (footer.index_visible()) {
-    const std::string footerIndex =
-        absl::StrFormat("%d/%d",
-                        candidate_window_.focused_index() + 1,  // +1 to 1-origin from 0-origin.
-                        candidate_window_.size());
-    const NSAttributedString *footerAttributedIndex =
-        MacViewUtil::ToNSAttributedString(footerIndex, style_.footer_style());
-    const NSSize footerSize = [footerAttributedIndex size];
-    NSPoint footerPosition = footerRect.origin;
-    footerPosition.x = footerPosition.x + footerRect.size.width - footerSize.width -
-                        style_.footer_style().right_padding();
-    [footerAttributedIndex drawAtPoint:footerPosition];
-  }
+  PaintFooter(tableLayout_.GetFooterRect(), MakeFooterContent(
+      candidate_window_, style_, logoImage_, false, 0), style_, logoImage_);
 }
 
 - (void)drawVScrollBar {
@@ -1373,6 +1342,10 @@ void DrawVerticalAttributedString(const NSAttributedString *text,
   const int candidatesTotal = candidate_window_.size();
   const int endIndex = candidate_window_.candidate(candidate_window_.candidate_size() - 1).index();
 
+  if (UsesRefinedChrome(candidate_window_)) {
+    DrawRefinedScrollbar(vscrollRect, false, candidate_window_, style_);
+    return;
+  }
   [MacViewUtil::ToNSColor(style_.scrollbar_background_color()) set];
   [NSBezierPath fillRect:MacViewUtil::ToNSRect(vscrollRect)];
 

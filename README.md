@@ -40,7 +40,7 @@ upstream Mozc との追従性および既存インストールとの互換性を
 - **候補を先頭に固定（Windows / macOS）：** 通常変換の候補を右クリックし、「先頭に固定」でその読みの第1候補へ昇格できます。固定状態は再起動後も保持され、「固」マークと「固定を解除」から管理できます。
 - **縦書きに対応した入力 UI（Windows / macOS）：** 候補・サジェスト・用例・ルビを縦書きに合わせて配置し、対応するキー設定では候補や文節の移動方向も調整します。
 - **変換状態インジケータ（Windows / macOS）：** 未確定文字の近くで「入力中・Mozc・Zenz処理中・Zenz適用済み」を表示し、配色・形状・位置を調整できます。
-- **幅広い外観カスタマイズ：** 候補・サジェスト・ルビの配色（ライト／ダーク／自動／カスタム）、サイズ、角丸、透明度、影を個別に設定。Windows ではフォント・文字の太さ・未確定文字の色や下線、IME インジケータも調整できます。
+- **幅広い外観カスタマイズ：** Windows / macOS で候補・サジェスト・ルビの配色（ライト／ダーク／自動／カスタム）、サイズ、角丸、透明度、影を個別に設定。26種類の配色プリセットやプレビュー、候補・サジェストごとの候補間隔と3種類の選択スタイルにも対応します。Windows ではフォント・文字の太さ・未確定文字の色や下線、IME インジケータも調整できます。
 - **カスタマイズできる打鍵音（Windows / macOS）：** IME ON 時の入力に、30 種類の標準音源と最大 8 種類のユーザー音源を利用できます。プリセットの試聴、音量調整、ON / OFF に対応します。
 - **英字表記辞書（IME 切り替え不要）：** 日本語入力（ひらがなモード）のまま、`GitHub` や `ChatGPT` などの英字表記を入力・選択できます。別の IME や半角英数モードへの手動切り替えは不要です。登録語ごとに「自動英字化」と「候補のみ」を選べ、推奨語彙の管理や TSV / JSON の入出力にも対応します。
 - **外部辞書（TSV ファイルの動的読み込み）：** 商品マスターや連絡先、製品型番、定型文などを外部の TSV ファイルから変換候補として利用できます。ファイルの更新を自動で反映するため、辞書を登録し直す必要はありません。複数の辞書を名前付きで管理でき、ファイルごとに完全一致または完全一致＋前方一致を選択できます。Git や業務システム、自作スクリプトによる TSV の管理・生成とも連携でき、為替・天気・ニュースなどの動的な情報も外部プログラム経由で候補にできます。[外部辞書の使い方](#外部辞書tsv-ファイルの動的読み込み)を参照してください。
@@ -183,6 +183,7 @@ Windows の `universal` MSI は、製品全体が x64 / ARM64 の両方でネイ
 - Windows 版では、IME が無効状態（`×` 表示）でもタスクバーの入力モードアイコンを右クリックして、設定・辞書ツール・単語登録・バージョン情報・ヘルプにアクセス可能。入力モードの変更は無効状態の間は引き続き制限
 - Windows Search などの immersive TSF ホストでは、候補ウィンドウ・サジェストウィンドウ・ライブ変換中のルビをホストプロセス内の renderer 経路で表示し、前面表示とマウス操作を安定化。未選択のサジェストは mouse-down だけで通常変換へ移行せず、mouse-up で実際に押したサジェストを確定
 - Windows / macOS 版の候補ウィンドウ・サジェストウィンドウ・ライブ変換中のルビ表示について、ライト / ダーク / 自動（システムテーマに合わせる）/ カスタム配色、サイズ、角丸、透明度、影を設定画面から個別に調整可能。新規設定では3項目とも「自動」が既定
+- Windows / macOS 版の候補・サジェスト・用例ウィンドウの外観を刷新。候補・サジェストごとの間隔調整（-4 ～ +8）、3種類の選択スタイル、14色のカスタム配色、候補・サジェスト・ルビ用の26種類の配色プリセットとプレビューに対応。横書き・縦書きのスクロールバー、フッター、選択装飾の視認性を改善
 - Windows 版のルビ表示は、表示先モニターの DPI に合わせて位置・サイズを補正し、左右の余白、上下の余白、入力文字との距離を設定可能
 - サジェストウィンドウとルビ表示は、候補ウィンドウの配色に追従するか、個別のテーマ・カスタム配色を使うかを選択可能。「自動」は各ウィンドウがシステムテーマを直接参照し、「候補ウィンドウに追従」とは別の設定
 - Windows 版の候補ウィンドウ・用例ウィンドウ・ライブ変換中のルビ表示に使うフォントを設定画面から変更可能
@@ -1139,7 +1140,26 @@ Windows / macOS 版では、設定画面から候補ウィンドウ、サジェ�
 
 ライト / ダーク / カスタム配色を明示的に選択した場合は、システムテーマの変更には追従しません。サジェストウィンドウとルビ表示には「候補ウィンドウに追従」もあり、候補ウィンドウで解決された配色やカスタム配色を引き継ぎます。「自動」と「候補ウィンドウに追従」は別の設定です。
 
-カスタム配色では、候補ウィンドウとサジェストウィンドウについて、背景、文字、選択背景、選択枠、枠線、ショートカット、説明、フッター、スクロールバーなどの色を調整できます。ルビ表示については、背景、文字、枠線の色を調整できます。
+カスタム配色では、候補ウィンドウとサジェストウィンドウの背景、文字、選択背景、選択境界の基本色、枠線、ショートカット文字・背景、説明、フッター文字・背景・境界、スクロールバー背景・つまみ、選択装飾色の14色を個別に調整できます。ルビ表示は背景、文字、枠線の3色を調整できます。
+
+**候補の表示スタイルと配色プリセット**
+
+候補・サジェスト・用例の表示を刷新し、角丸の選択背景、文字と補助情報の余白、フッター、スクロールバーを見やすく整えました。横書き・縦書きの両方に対応し、スクロールバーは横書きでは上から下へ、縦書きでは右から左へ候補の進行位置を示します。
+
+設定画面では、候補ウィンドウ、サジェストウィンドウ、ルビウィンドウをタブごとに編集でき、プレビューを見ながら各設定を調整できます。候補とサジェストについては、次の設定を独立して指定できます。
+
+| 設定 | 内容 |
+| --- | --- |
+| 候補間隔（0＝標準） | 標準の余白から片側 -4 ～ +8 の範囲で調整。横書きでは上下、縦書きでは左右の余白に適用。Windows は DIP、macOS は pt 単位 |
+| 背景＋アクセント（既定） | 選択背景に細いアクセントを添えて、選択中の候補を示す |
+| 背景のみ | 選択背景だけで表示 |
+| 背景＋枠線 | 選択背景を枠線で囲んで表示 |
+
+カスタム配色では、選択スタイルに応じて「アクセントの色」または「選択枠の色」を調整できます。これはウィンドウ自体の枠線とは別の設定です。「背景のみ」の場合は選択装飾色の編集が無効になります。装飾やスクロールバーなどの一部の色は、視認性を保つため描画時にコントラストを補正します。
+
+配色プリセットは、標準・墨色・石板・海色・藍色・藤色・桜色・紅色・琥珀・セピア・抹茶・深緑・青緑の13系統をライト / ダークで用意した計26種類です。候補・サジェスト・ルビごとに選択でき、プリセットを読み込むとカスタム配色へ切り替わります。色がプリセットと一致している間はその名前を表示し、異なる色に編集すると「カスタム」、元の色に戻すと対応するプリセット名を表示します。プリセットは配色だけを変更し、表示サイズ・候補間隔・角丸・選択スタイルなどは変更しません。
+
+新規・未設定時の角丸の既定値は、候補13、サジェスト9、ルビ16です。Windows 版のルビの左右・上下余白の既定値はそれぞれ14、4です。明示的に保存された設定値は維持されます。
 
 各ウィンドウの表示サイズ、角丸、透明度、影の広がり、濃さ、方向、距離も設定できます。影の方向は画面座標基準の角度で指定し、0° は右、45° は右下、90° は下を表します。影の距離を 0 にすると、全方向に均等な影になります。変換候補・用例などの候補系表示には候補ウィンドウ設定を使い、予測・サジェスト系表示にはサジェストウィンドウ設定を使います。
 
@@ -1346,7 +1366,7 @@ Mozkey is not an official Google Japanese Input or google/mozc distribution.
 - **Pin conversion candidates to the top (Windows / macOS):** Right-click an ordinary conversion candidate and choose `先頭に固定` (Pin to top). The pinned candidate takes the first position and remains pinned across restarts; the `固` marker and `固定を解除` (Unpin) command make it easy to manage.
 - **Vertical-writing UI on Windows and macOS:** Candidate, suggestion, infolist, and ruby layouts adapt to vertical text; supported keymaps can follow the visual navigation direction.
 - **Conversion-status indicator (Windows / macOS):** Displays Reading, Mozc, Zenz processing, or Zenz applied near the composition, with adjustable position, shape, and colors. The new macOS indicator has not yet been verified on native macOS hardware.
-- **Extensive appearance customization:** Configure colors (light/dark/system/custom), dimensions, rounded corners, opacity, and shadows per window. Windows additionally supports font/weight, preedit colors and underlines, and IME-indicator styling.
+- **Extensive appearance customization:** On Windows and macOS, configure colors (light/dark/system/custom), dimensions, rounded corners, opacity, and shadows per window, with 26 color presets, live previews, and independent candidate/suggestion spacing and three selection styles. Windows additionally supports font/weight, preedit colors and underlines, and IME-indicator styling.
 - **Customizable typing sound (Windows / macOS):** Choose from 30 built-in sounds and up to 8 custom sounds for supported keystrokes while the IME is on, with sound previews, volume control, and an on/off setting.
 - **English spelling dictionary (no manual IME switching):** Enter or select spellings such as `GitHub` and `ChatGPT` while remaining in Japanese hiragana input, without manually switching to another IME or alphanumeric input mode. Registered rules either present the preferred ASCII spelling automatically or offer it only as a selectable candidate. Manage built-in presets and custom TSV/JSON rules.
 - **External dictionaries (automatic TSV reload):** Use product catalogs, contacts, product codes, and reusable text from external TSV files as conversion candidates. Changes are reflected automatically without re-importing the dictionary. Manage multiple named dictionaries, each with exact matching or exact plus prefix matching. Use TSV files maintained through Git, business systems, or custom scripts, including frequently updated information such as exchange rates, weather, and news. See [External dictionaries](#external-dictionaries-automatic-tsv-reload).
@@ -1582,6 +1602,7 @@ Main features added in this fork
 - On Windows, allows accessing settings, the dictionary tool, word registration, version information, and help through the taskbar input-mode context menu even when the IME is disabled (`×`); input-mode changes remain unavailable while the IME is disabled
 - Supports candidate, suggestion, and live-conversion ruby rendering in immersive TSF hosts such as Windows Search through an in-process renderer path, keeping the UI above the host presentation layer and preserving correct mouse selection; an unfocused passive suggestion does not enter normal conversion on mouse-down, and mouse-up commits the suggestion that was actually clicked
 - Allows configuring light/dark/auto (follow system theme)/custom color themes, size, corner radius, opacity, and shadow separately for the candidate window, suggestion window, and live-conversion ruby display on Windows and macOS; new configurations default all three theme selectors to Auto
+- Refines candidate, suggestion, and infolist appearance on Windows and macOS, with independent candidate/suggestion spacing adjustment (-4 to +8), three selection styles, 14 custom colors for each candidate/suggestion palette, 26 color presets and previews for candidate/suggestion/ruby windows, and improved horizontal/vertical scrollbars, footers, and selection decorations
 - Makes the Windows ruby display use target-monitor DPI-aware positioning and scaling, and allows configuring its horizontal padding, vertical padding, and distance from the input text
 - Allows the suggestion window and ruby display to either follow the candidate window color theme or use their own theme/custom colors; Auto follows the OS system theme directly and is distinct from Follow Candidate
 - Allows changing the font used for the Windows candidate window, infolist window, and live-conversion ruby display from the config dialog
@@ -2794,10 +2815,47 @@ changes. The suggestion window and ruby display can also use Follow Candidate,
 which inherits the candidate window's resolved or custom appearance. Auto and
 Follow Candidate are separate settings.
 
-Custom colors can be configured for the candidate and suggestion windows,
-including the background, text, selected background, selected border, border,
-shortcut, description, footer, and scrollbar colors. For the ruby display, the
-background, text, and border colors can be customized.
+The candidate and suggestion windows each support 14 custom colors: background,
+text, selected background, selection base color, window border, shortcut text
+and background, description, footer text/background/border, scrollbar background
+and thumb, and selection decoration color. The ruby display supports three
+custom colors: background, text, and border.
+
+**Candidate presentation and color presets**
+
+The candidate, suggestion, and infolist displays have refined rounded selection
+backgrounds, text and auxiliary-information spacing, footers, and scrollbars.
+Both horizontal and vertical writing are supported. Scrollbars indicate progress
+from top to bottom in horizontal writing and right to left in vertical writing.
+
+The config dialog provides separate Candidate window, Suggestion window, and
+Ruby window tabs with live previews. Candidate and suggestion presentation
+settings can be configured independently:
+
+| Setting | Description |
+| --- | --- |
+| Spacing adjustment (0 = standard) | Adjust padding on each side from -4 to +8 relative to standard spacing: top/bottom for horizontal writing, left/right for vertical writing. Units are DIP on Windows and pt on macOS |
+| Background + accent (default) | Marks the selected candidate with a slim accent and selection background |
+| Background only | Uses only the selection background |
+| Background + outline | Draws an outline around the selection background |
+
+In Custom mode, the accent or selection outline color can be edited separately
+from the window border. The decoration color control is disabled in Background
+only mode. Some colors, including selection decorations and scrollbars, are
+adjusted for contrast at render time to improve visibility.
+
+The 26 color presets consist of light and dark versions of 13 palettes:
+Standard, Graphite, Slate, Ocean, Indigo, Lavender, Sakura, Rose, Amber, Sepia,
+Matcha, Forest, and Teal. Each of the candidate, suggestion, and ruby windows
+can load a preset, which switches its color theme to Custom. The preset name is
+shown when the colors match; editing a color away from a preset shows Custom
+colors, and restoring matching colors restores the corresponding preset name.
+Loading a preset changes only the palette, not the display size, spacing,
+corner radius, or selection style.
+
+For new or unset settings, default corner radii are 13 for candidates, 9 for
+suggestions, and 16 for ruby. On Windows, default horizontal and vertical ruby
+padding values are 14 and 4, respectively. Explicitly saved values are preserved.
 
 The display size, corner radius, opacity, and shadow spread, opacity, angle,
 and distance can also be configured for each window. The shadow angle uses

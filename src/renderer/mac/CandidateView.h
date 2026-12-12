@@ -47,10 +47,12 @@ class RendererStyle;
 
 // Detailed usage type for each column in the macOS candidate table view.
 enum ColumnType {
-  kColumnShortcut = 0,  // Show candidate shortcut key.
+  kColumnAccentGutter = 0,  // Reserved space before the first text cell.
+  kColumnShortcut,      // Show candidate shortcut key.
   kColumnGap1,          // Padding region between shortcut and candidate string.
   kColumnCandidate,     // Show candidate string value.
   kColumnDescription,   // Show description annotation message.
+  kColumnInformationGutter,  // Trailing marker and text clearance.
   kNumberOfColumns,     // Number of columns. (This item should be last).
 };
 

@@ -42,6 +42,9 @@
 #include "client/client_interface.h"
 #include "protocol/commands.pb.h"
 #include "protocol/renderer_style.pb.h"
+#include "renderer/candidate_appearance_metrics.h"
+#include "renderer/candidate_window_chrome_layout.h"
+#include "renderer/candidate_selection_layout.h"
 #include "renderer/mac/mac_vertical_infolist_layout.h"
 #include "renderer/mac/mac_view_util.h"
 #include "renderer/renderer_style_handler.h"
@@ -55,11 +58,52 @@ using mozc::renderer::RendererStyleHandler;
 using mozc::renderer::mac::IsVerticalWriting;
 using mozc::renderer::mac::MacVerticalInfolistLayout;
 using mozc::renderer::mac::MacViewUtil;
+using mozc::renderer::mac::PackedRgb;
+using mozc::renderer::mac::PackedColor;
+using mozc::renderer::mac::FillRoundedShape;
+using mozc::renderer::mac::DrawRefinedSelection;
+namespace appearance = mozc::renderer::candidate_appearance;
 using mozc::renderer::mac::WritingDirection;
 
 namespace {
 
 constexpr CGFloat kVerticalCoreTextSafety = 4.0;
+
+int UsageContentInset(const RendererStyle::InfolistStyle &style) {
+  const int radius = RendererStyleHandler::GetCandidateWindowCornerRadius(
+      RendererStyleHandler::RendererStyleType::kCandidate);
+  return std::max(style.window_border(), appearance::CandidateChromeSafeInset(
+      std::clamp(radius, 0, 24), std::max(1, style.window_border())));
+}
+
+uint32_t UsageBackground(const RendererStyle::InfolistStyle &style) {
+  return style.title_style().has_background_color()
+      ? PackedRgb(style.title_style().background_color()) : 0xffffff;
+}
+
+int UsageHorizontalPadding(const RendererStyle::InfolistStyle &style) {
+  return std::max(4, style.row_rect_padding());
+}
+
+int UsageHorizontalWidth(const RendererStyle::InfolistStyle &style) {
+  const int border = UsageContentInset(style);
+  const int padding = UsageHorizontalPadding(style);
+  const auto text_padding = [](const RendererStyle::TextStyle &text) {
+    return std::max(0, text.left_padding()) + std::max(0, text.right_padding());
+  };
+  return std::max(appearance::ExpandInfolistExtent(style.window_width(),
+      style.window_border(), border, appearance::kAccentGutter +
+      2 * (padding - std::max(0, style.row_rect_padding()))),
+      2 * border + 2 * padding + appearance::kAccentGutter + 1 +
+      std::max(text_padding(style.title_style()), text_padding(style.description_style())));
+}
+
+int TextHeight(NSAttributedString *text, int width) {
+  if ([text length] == 0) return 0;
+  return static_cast<int>(std::ceil([text boundingRectWithSize:NSMakeSize(std::max(1, width), 1000)
+      options:NSStringDrawingUsesLineFragmentOrigin].size.height));
+}
+
 
 NSDictionary *VerticalFrameAttributes() {
   return @{
@@ -590,110 +634,82 @@ NSRect NSRectFromMozcRect(const mozc::Rect &rect) {
 - (CGFloat)drawHorizontalRow:(int)row
                         ypos:(CGFloat)ypos
                    draw_flag:(bool)draw_flag {
-  const RendererStyle::InfolistStyle &infostyle = style_->infolist_style();
-  const InformationList &usages = candidate_window_.usages();
-  const RendererStyle::TextStyle &title_style = infostyle.title_style();
-  const RendererStyle::TextStyle &desc_style = infostyle.description_style();
-  const int title_width = infostyle.window_width() - title_style.left_padding() -
-                          title_style.right_padding() - infostyle.window_border() * 2 -
-                          infostyle.row_rect_padding() * 2;
-  const int desc_width = infostyle.window_width() - desc_style.left_padding() -
-                         desc_style.right_padding() - infostyle.window_border() * 2 -
-                         infostyle.row_rect_padding() * 2;
-  const NSSize title_size = NSMakeSize(title_width, 1000);
-  const NSSize desc_size = NSMakeSize(desc_width, 1000);
-  const Information &info = usages.information(row);
-
-  NSAttributedString *title_string = MacViewUtil::ToNSAttributedString(info.title(), title_style);
-  NSAttributedString *desc_string =
-      MacViewUtil::ToNSAttributedString(info.description(), desc_style);
-  NSRect title_rect = [title_string boundingRectWithSize:title_size
-                                                 options:NSStringDrawingUsesLineFragmentOrigin];
-  NSRect desc_rect = [desc_string boundingRectWithSize:desc_size
-                                               options:NSStringDrawingUsesLineFragmentOrigin];
-  CGFloat height =
-      title_rect.size.height + desc_rect.size.height + infostyle.row_rect_padding() * 2;
-
-  if (!draw_flag) {
-    return height;
-  }
-  title_rect.origin.x =
-      infostyle.window_border() + infostyle.row_rect_padding() + title_style.left_padding();
-  title_rect.origin.y = ypos + infostyle.row_rect_padding();
-  desc_rect.origin.x =
-      infostyle.window_border() + infostyle.row_rect_padding() + desc_style.left_padding();
-  desc_rect.origin.y = ypos + infostyle.row_rect_padding() + title_rect.size.height;
-
-  if (usages.has_focused_index() && (row == usages.focused_index())) {
-    NSRect focused_rect = NSMakeRect(
-        infostyle.window_border(), ypos, infostyle.window_width() - infostyle.window_border() * 2,
-        title_rect.size.height + desc_rect.size.height + infostyle.row_rect_padding() * 2);
-    [MacViewUtil::ToNSColor(infostyle.focused_background_color()) set];
-    [NSBezierPath fillRect:focused_rect];
-    [MacViewUtil::ToNSColor(infostyle.focused_border_color()) set];
-    // Fix the border position.  Because a line should be drawn at the
-    // middle point of the pixel, origin should be shifted by 0.5 unit
-    // and the size should be shrinked by 1.0 unit.
-    focused_rect.origin.x += 0.5;
-    focused_rect.origin.y += 0.5;
-    focused_rect.size.width -= 1.0;
-    focused_rect.size.height -= 1.0;
-    [NSBezierPath strokeRect:focused_rect];
+  const auto &info = style_->infolist_style();
+  const auto &usages = candidate_window_.usages();
+  const auto &title_style = info.title_style();
+  const auto &desc_style = info.description_style();
+  const int border = UsageContentInset(info);
+  const int padding = UsageHorizontalPadding(info);
+  const int width = UsageHorizontalWidth(info) - 2 * border;
+  const mozc::Rect origin(border, static_cast<int>(ypos), width, 1);
+  const auto &item = usages.information(row);
+  NSAttributedString *title = MacViewUtil::ToNSAttributedString(item.title(), title_style);
+  NSAttributedString *desc = MacViewUtil::ToNSAttributedString(item.description(), desc_style);
+  const auto title_slot = appearance::InfolistTextRect(origin, padding,
+      appearance::kAccentGutter, title_style.left_padding(), title_style.right_padding(), padding, 1);
+  const auto desc_slot = appearance::InfolistTextRect(origin, padding,
+      appearance::kAccentGutter, desc_style.left_padding(), desc_style.right_padding(), padding, 1);
+  const int title_height = TextHeight(title, title_slot.Width());
+  const int desc_height = TextHeight(desc, desc_slot.Width());
+  const int height = 2 * padding + title_height + desc_height;
+  if (!draw_flag) return height;
+  const mozc::Rect body(border, static_cast<int>(ypos), width, height);
+  const auto title_rect = appearance::InfolistTextRect(body, padding,
+      appearance::kAccentGutter, title_style.left_padding(), title_style.right_padding(), padding, title_height);
+  const auto desc_rect = appearance::InfolistTextRect(body, padding,
+      appearance::kAccentGutter, desc_style.left_padding(), desc_style.right_padding(), padding + title_height, desc_height);
+  if (usages.has_focused_index() && row == usages.focused_index()) {
+    int first_text = body.Right();
+    if (!title_rect.IsRectEmpty()) first_text = std::min(first_text, title_rect.Left());
+    if (!desc_rect.IsRectEmpty()) first_text = std::min(first_text, desc_rect.Left());
+    DrawRefinedSelection(body, false, first_text, *style_,
+        info.focused_background_color(), info.focused_border_color(), 1);
   } else {
     if (title_style.has_background_color()) {
-      NSRect rect = NSMakeRect(infostyle.window_border(), ypos,
-                               infostyle.window_width() - infostyle.window_border() * 2,
-                               title_rect.size.height + infostyle.row_rect_padding());
-      [MacViewUtil::ToNSColor(title_style.background_color()) set];
-      [NSBezierPath fillRect:rect];
+      FillRoundedShape(mozc::Rect(body.Left(), body.Top(), width, padding + title_height),
+          0, MacViewUtil::ToNSColor(title_style.background_color()));
     }
     if (desc_style.has_background_color()) {
-      NSRect rect = NSMakeRect(infostyle.window_border(),
-                               ypos + title_rect.size.height + infostyle.row_rect_padding(),
-                               infostyle.window_width() - infostyle.window_border() * 2,
-                               desc_rect.size.height + infostyle.row_rect_padding());
-      [MacViewUtil::ToNSColor(desc_style.background_color()) set];
-      [NSBezierPath fillRect:rect];
+      FillRoundedShape(mozc::Rect(body.Left(), body.Top() + padding + title_height,
+          width, desc_height + padding), 0, MacViewUtil::ToNSColor(desc_style.background_color()));
     }
   }
-  [title_string drawWithRect:title_rect options:NSStringDrawingUsesLineFragmentOrigin];
-  [desc_string drawWithRect:desc_rect options:NSStringDrawingUsesLineFragmentOrigin];
+  if (!title_rect.IsRectEmpty()) [title drawWithRect:MacViewUtil::ToNSRect(title_rect) options:NSStringDrawingUsesLineFragmentOrigin];
+  if (!desc_rect.IsRectEmpty()) [desc drawWithRect:MacViewUtil::ToNSRect(desc_rect) options:NSStringDrawingUsesLineFragmentOrigin];
   return height;
 }
 
 - (NSSize)drawHorizontalView:(bool)draw_flag {
-  if (!candidate_window_.has_usages()) {
-    return NSMakeSize(0, 0);
+  if (!candidate_window_.has_usages()) return NSZeroSize;
+  const auto &info = style_->infolist_style();
+  const auto &usages = candidate_window_.usages();
+  const int border = UsageContentInset(info);
+  const int width = UsageHorizontalWidth(info);
+  const int body_width = width - 2 * border;
+  int ypos = border;
+  if (info.has_caption_string() && !info.caption_string().empty()) {
+    const auto &style = info.caption_style();
+    const int padding = std::max(3, info.caption_padding());
+    NSAttributedString *caption = MacViewUtil::ToNSAttributedString(info.caption_string(), style);
+    const auto slot = appearance::InfolistTextRect(mozc::Rect(border, ypos, body_width, 1),
+        padding, 0, style.left_padding(), style.right_padding(), padding, 1);
+    const int height = std::max(info.caption_height(), TextHeight(caption, slot.Width()) + 2 * padding);
+    if (draw_flag) {
+      const mozc::Rect body(border, ypos, body_width, height);
+      FillRoundedShape(body, 0, MacViewUtil::ToNSColor(info.caption_background_color()));
+      const auto text = appearance::InfolistTextRect(body, padding, 0, style.left_padding(),
+          style.right_padding(), padding, height - 2 * padding);
+      if (!text.IsRectEmpty()) [caption drawWithRect:MacViewUtil::ToNSRect(text) options:NSStringDrawingUsesLineFragmentOrigin];
+      FillRoundedShape(mozc::Rect(border, ypos + height, body_width, 1), 0,
+          PackedColor(appearance::ResolveSelectionContrastColor(PackedRgb(info.border_color()),
+              UsageBackground(info), appearance::kFooterSeparatorContrast)));
+    }
+    ypos += height + 1;
   }
-
-  const RendererStyle::InfolistStyle &infostyle = style_->infolist_style();
-  const InformationList &usages = candidate_window_.usages();
-
-  int ypos = infostyle.window_border();
-
-  if (draw_flag && infostyle.has_caption_string()) {
-    const RendererStyle::TextStyle &caption_style = infostyle.caption_style();
-    const int caption_height = infostyle.caption_height();
-    NSAttributedString *caption_string =
-        MacViewUtil::ToNSAttributedString(infostyle.caption_string(), caption_style);
-    NSRect rect =
-        NSMakeRect(infostyle.window_border(), ypos,
-                   infostyle.window_width() - infostyle.window_border() * 2, caption_height);
-    [MacViewUtil::ToNSColor(infostyle.caption_background_color()) set];
-    [NSBezierPath fillRect:rect];
-    rect = NSMakeRect(
-        infostyle.window_border() + infostyle.caption_padding() + caption_style.left_padding(),
-        ypos + infostyle.caption_padding(),
-        infostyle.window_width() - infostyle.window_border() * 2, caption_height);
-    [caption_string drawWithRect:rect options:NSStringDrawingUsesLineFragmentOrigin];
-  }
-  ypos += infostyle.caption_height();
   for (int i = 0; i < usages.information_size(); ++i) {
     ypos += [self drawHorizontalRow:i ypos:ypos draw_flag:draw_flag];
   }
-  ypos += infostyle.window_border();
-
-  return NSMakeSize(infostyle.window_width(), ypos);
+  return NSMakeSize(width, ypos + border);
 }
 
 - (NSSize)drawVerticalView:(bool)draw_flag {
@@ -711,19 +727,22 @@ NSRect NSRectFromMozcRect(const mozc::Rect &rect) {
   const RendererStyle::TextStyle &desc_style =
       infostyle.description_style();
 
-  const int border = std::max(0, infostyle.window_border());
+  const int border = UsageContentInset(infostyle);
   const int style_row_padding =
       std::max(0, infostyle.row_rect_padding());
-  const int window_height = std::max(1, infostyle.window_width());
 
   const VerticalEmMetrics description_em =
       MeasureVerticalEm(desc_style);
   const int row_padding =
-      std::max(style_row_padding,
-               std::max(1, (description_em.cross_width + 4) / 5));
-  const int vertical_padding =
+      std::max({2, style_row_padding, (description_em.cross_width + 4) / 5});
+  const int old_vertical_padding =
       std::max(style_row_padding,
                std::max(1, (description_em.inline_advance * 2 + 4) / 5));
+  const int vertical_padding = std::max(old_vertical_padding, appearance::kAccentGutter);
+  // Preserve the old wrapping height after adding safe margins and decoration.
+  const int window_height = appearance::ExpandInfolistExtent(
+      infostyle.window_width(), infostyle.window_border(), border,
+      2 * (vertical_padding - old_vertical_padding));
   const int section_gap =
       std::max(1, (description_em.cross_width + 3) / 4);
   const int description_indent =
@@ -736,19 +755,21 @@ NSRect NSRectFromMozcRect(const mozc::Rect &rect) {
 
   NSAttributedString *caption_string = nil;
   VerticalTextMeasurement caption_measurement;
-  int caption_width = std::max(0, infostyle.caption_height());
-  if (infostyle.has_caption_string()) {
+  const int caption_padding = std::max(3, infostyle.caption_padding());
+  const int caption_inline_padding = std::max(caption_padding, vertical_padding);
+  int caption_width = 0;
+  if (infostyle.has_caption_string() && !infostyle.caption_string().empty()) {
     caption_string = MakeVerticalAttributedString(
         infostyle.caption_string(), caption_style);
     caption_measurement =
         MeasureVerticalWrappedAttributedString(
-            caption_string, text_height);
+            caption_string, std::max(1, content_height - 2 * caption_inline_padding));
     caption_width = std::max(
-        caption_width,
+        infostyle.caption_height(),
         caption_measurement.layout_size.width +
-            infostyle.caption_padding() * 2 +
-            caption_style.left_padding() +
-            caption_style.right_padding());
+            caption_padding * 2 +
+            std::max(0, caption_style.left_padding()) +
+            std::max(0, caption_style.right_padding()));
   }
 
   std::vector<MacVerticalInfolistLayout::ItemMetrics> metrics;
@@ -823,10 +844,6 @@ NSRect NSRectFromMozcRect(const mozc::Rect &rect) {
     if (caption_string != nil &&
         [caption_string length] > 0 &&
         caption_measurement.frame_width > 0) {
-      const int caption_padding =
-          std::max(0, infostyle.caption_padding());
-      const int caption_inline_padding =
-          std::max(caption_padding, vertical_padding);
       const CGFloat left =
           caption_rect.Left() + caption_padding +
           std::max(0, caption_style.left_padding());
@@ -854,19 +871,11 @@ NSRect NSRectFromMozcRect(const mozc::Rect &rect) {
 
     if (usages.has_focused_index() &&
         i == usages.focused_index()) {
-      NSRect focused_rect = NSRectFromMozcRect(item_rect);
-      [MacViewUtil::ToNSColor(
-          infostyle.focused_background_color()) set];
-      [NSBezierPath fillRect:focused_rect];
-      [MacViewUtil::ToNSColor(
-          infostyle.focused_border_color()) set];
-      focused_rect.origin.x += 0.5;
-      focused_rect.origin.y += 0.5;
-      focused_rect.size.width =
-          std::max<CGFloat>(0.0, focused_rect.size.width - 1.0);
-      focused_rect.size.height =
-          std::max<CGFloat>(0.0, focused_rect.size.height - 1.0);
-      [NSBezierPath strokeRect:focused_rect];
+      int first_text = item_rect.Bottom();
+      if (!title_rect.IsRectEmpty()) first_text = std::min(first_text, title_rect.Top());
+      if (!description_rect.IsRectEmpty()) first_text = std::min(first_text, description_rect.Top());
+      DrawRefinedSelection(item_rect, true, first_text, *style_,
+          infostyle.focused_background_color(), infostyle.focused_border_color(), 1);
     }
 
     const Information &info = usages.information(i);
@@ -948,7 +957,9 @@ NSRect NSRectFromMozcRect(const mozc::Rect &rect) {
 
   [NSGraphicsContext restoreGraphicsState];
 
-  [MacViewUtil::ToNSColor(infostyle.border_color()) setStroke];
+  [PackedColor(appearance::ResolveSelectionContrastColor(
+      PackedRgb(infostyle.border_color()), UsageBackground(infostyle),
+      appearance::kFrameContrast)) setStroke];
   [windowPath setLineWidth:borderWidth];
   [windowPath stroke];
 }

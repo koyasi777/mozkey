@@ -41,6 +41,7 @@
 #include "base/protobuf_util.h"
 #include "base/text_normalizer.h"
 #include "protocol/candidate_window.pb.h"
+#include "protocol/config.pb.h"
 #include "protocol/renderer_style.pb.h"
 
 namespace mozc {
@@ -280,8 +281,10 @@ class RendererStyleHandlerImpl {
   RendererStyle candidate_style_;
   RendererStyle suggestion_style_;
   RendererStyleHandler::RubyWindowStyle ruby_style_;
-  uint32_t candidate_corner_radius_ = 6;
-  uint32_t suggestion_corner_radius_ = 6;
+  uint32_t candidate_corner_radius_ =
+      config::Config::default_instance().candidate_window_custom_corner_radius();
+  uint32_t suggestion_corner_radius_ =
+      config::Config::default_instance().suggest_window_custom_corner_radius();
   RendererStyleHandler::CandidateWindowEffectStyle candidate_effect_style_;
   RendererStyleHandler::CandidateWindowEffectStyle suggestion_effect_style_;
 };
@@ -325,8 +328,10 @@ bool RendererStyleHandlerImpl::SetRendererStyle(const RendererStyle& style) {
   candidate_style_ = style;
   suggestion_style_ = style;
   ruby_style_ = RubyStyleFromRendererStyle(style);
-  candidate_corner_radius_ = 6;
-  suggestion_corner_radius_ = 6;
+  candidate_corner_radius_ =
+      config::Config::default_instance().candidate_window_custom_corner_radius();
+  suggestion_corner_radius_ =
+      config::Config::default_instance().suggest_window_custom_corner_radius();
   candidate_effect_style_ = RendererStyleHandler::CandidateWindowEffectStyle();
   suggestion_effect_style_ = RendererStyleHandler::CandidateWindowEffectStyle();
   return true;

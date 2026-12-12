@@ -140,6 +140,7 @@ mozc_cc_library(
         "//win32/tip:__subpackages__",
     ],
     deps = [
+        ":candidate_appearance_layout",
         ":renderer_color_theme",
         ":renderer_style_handler",
         ":window_effect_util",
@@ -221,13 +222,31 @@ mozc_cc_test(
 )
 
 mozc_cc_library(
+    name = "candidate_appearance_layout",
+    hdrs = [
+        "candidate_appearance_metrics.h",
+        "candidate_color_presets.h",
+        "candidate_selection_layout.h",
+        "candidate_window_chrome_layout.h",
+    ],
+    visibility = [
+        "//gui:__subpackages__",
+        "//renderer:__subpackages__",
+    ],
+    deps = ["//base:coordinates"],
+)
+
+mozc_cc_library(
     name = "table_layout",
     srcs = [
         "table_layout.cc",
         "table_layout_interface.h",
     ],
     hdrs = ["table_layout.h"],
-    visibility = ["//renderer:__subpackages__"],
+    visibility = [
+        "//gui:__subpackages__",
+        "//renderer:__subpackages__",
+    ],
     deps = [
         "//base:coordinates",
         "@com_google_absl//absl/log",
@@ -372,6 +391,7 @@ mozc_cc_library(
         "//base:text_normalizer",
         "//base/protobuf:text_format",
         "//protocol:candidate_window_cc_proto",
+        "//protocol:config_cc_proto",
         "//protocol:renderer_cc_proto",
         "@com_google_absl//absl/base:no_destructor",
         "@com_google_absl//absl/log:check",
@@ -553,6 +573,7 @@ mozc_objc_library(
         "Foundation",
     ],
     deps = [
+        ":candidate_appearance_layout",
         ":conversion_status_indicator",
         ":mac_candidate_interaction",
         ":mac_vertical_candidate_layout",

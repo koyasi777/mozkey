@@ -56,7 +56,8 @@ TableLayout::TableLayout()
       number_of_rows_(1),
       number_of_columns_(1),
       window_border_pixels_(1),
-      row_rect_padding_pixels_(0),
+      row_horizontal_padding_pixels_(0),
+      row_vertical_padding_pixels_(0),
       row_height_(1),
       vscroll_width_pixels_(0),
       layout_frozen_(false) {}
@@ -69,7 +70,8 @@ void TableLayout::Initialize(int num_rows, int num_columns) {
   window_border_pixels_ = 0;
   minimum_footer_size_ = Size(0, 0);
   minimum_header_size_ = Size(0, 0);
-  row_rect_padding_pixels_ = 0;
+  row_horizontal_padding_pixels_ = 0;
+  row_vertical_padding_pixels_ = 0;
   row_height_ = 0;
   vscroll_width_pixels_ = 0;
 
@@ -102,12 +104,17 @@ void TableLayout::SetWindowBorder(int width_in_pixels) {
 }
 
 void TableLayout::SetRowRectPadding(int width_pixels) {
+  SetRowRectPadding(width_pixels, width_pixels);
+}
+
+void TableLayout::SetRowRectPadding(int horizontal_pixels, int vertical_pixels) {
   if (layout_frozen_) {
     LOG(ERROR) << "Layout already frozen";
     return;
   }
 
-  row_rect_padding_pixels_ = width_pixels;
+  row_horizontal_padding_pixels_ = horizontal_pixels;
+  row_vertical_padding_pixels_ = vertical_pixels;
 }
 
 void TableLayout::EnsureCellSize(int column, const Size& size) {
@@ -119,7 +126,7 @@ void TableLayout::EnsureCellSize(int column, const Size& size) {
 
   column_width_list_[column] = std::max(column_width_list_[column], size.width);
   row_height_ =
-      std::max(row_height_, size.height + row_rect_padding_pixels_ * 2);
+      std::max(row_height_, size.height + row_vertical_padding_pixels_ * 2);
 }
 
 void TableLayout::EnsureColumnsWidth(int from_column, int to_column,
@@ -179,7 +186,7 @@ void TableLayout::FreezeLayout() {
       std::accumulate(column_width_list_.begin(), column_width_list_.end(), 0);
 
   const int table_width =
-      row_rect_padding_pixels_ * 2 +  // padding left and right
+      row_horizontal_padding_pixels_ * 2 +  // padding left and right
       all_cell_width +                // sum of all cell
       vscroll_width_pixels_;          // scrollbar width
 
@@ -221,7 +228,7 @@ Rect TableLayout::GetCellRect(int row, int column) const {
       column_width_list_.begin(), column_width_list_.begin() + column, 0);
 
   const int left = window_border_pixels_ +     // border left
-                   row_rect_padding_pixels_ +  // row padding left
+                   row_horizontal_padding_pixels_ +  // row padding left
                    width_of_left_cells;        // left cells
 
   const int height_of_upper_cells = row_height_ * row;
@@ -235,7 +242,8 @@ Rect TableLayout::GetCellRect(int row, int column) const {
   Rect rect(left, top, width, row_height_);
 
   // deflate top and bottom since row_height_ includes the padding
-  rect.DeflateRect(0, row_rect_padding_pixels_, 0, row_rect_padding_pixels_);
+  rect.DeflateRect(0, row_vertical_padding_pixels_, 0,
+                   row_vertical_padding_pixels_);
 
   return rect;
 }
@@ -352,7 +360,7 @@ Rect TableLayout::GetColumnRect(int column) const {
       column_width_list_.begin(), column_width_list_.begin() + column, 0);
 
   const int left = window_border_pixels_ +     // border left
-                   row_rect_padding_pixels_ +  // padding left
+                   row_horizontal_padding_pixels_ +  // padding left
                    width_of_left_cells;        // left cells
 
   const int top = window_border_pixels_ +       // border top

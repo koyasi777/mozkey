@@ -123,4 +123,11 @@ message RendererStyle {
 
   // Infolist Style
   optional InfolistStyle infolist_style = 18;
+
+  // Refined presentation options. These are logical, unscaled values;
+  // size-percent and DPI scaling must not scale the DIP adjustment twice.
+  optional int32 candidate_spacing_adjustment = 23 [default = 0];
+  // 0 = accent, 1 = background only, 2 = outline. Invalid values use accent.
+  optional int32 candidate_selection_style = 24 [default = 0];
+  optional uint32 candidate_selection_color = 25;  // 0xRRGGBB, absent = theme.
 }

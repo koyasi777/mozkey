@@ -123,7 +123,8 @@ class InfolistWindow : public ATL::CWindowImpl<InfolistWindow, ATL::CWindow,
   bool IsVerticalLayout() const;
   Size DoPaint(HDC dc, bool draw_frame);
   Size DoPaintHorizontal(HDC dc, bool draw_frame);
-  Size DoPaintHorizontalRow(HDC dc, int row, int ypos);
+  Size DoPaintHorizontalRow(HDC dc, int row, int ypos, int border,
+                            int width, int padding, int gutter);
   Size DoPaintVertical(HDC dc, bool draw_frame);
   bool RenderToBitmapCache();
   void ClearBitmapCache();

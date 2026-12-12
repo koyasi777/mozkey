@@ -121,6 +121,7 @@ void MacVerticalCandidateLayout::Initialize(
   candidates_.clear();
   total_size_ = Size();
   footer_rect_ = Rect();
+  scrollbar_rect_ = Rect();
 
   Parameters parameters = input_parameters;
   parameters.window_border = NonNegative(parameters.window_border);
@@ -171,9 +172,11 @@ void MacVerticalCandidateLayout::Initialize(
   const int inner_width =
       std::max(body_with_edges, parameters.footer_size.width);
 
+  const int scrollbar_height = metrics.empty() ? 0 :
+      NonNegative(parameters.scrollbar_height);
   total_size_ =
       Size(parameters.window_border * 2 + inner_width,
-           parameters.window_border * 2 + body_height +
+           parameters.window_border * 2 + body_height + scrollbar_height +
                parameters.footer_size.height);
 
   if (metrics.empty()) {
@@ -262,9 +265,15 @@ void MacVerticalCandidateLayout::Initialize(
         candidate_left - parameters.candidate_gap;
   }
 
+  if (scrollbar_height > 0) {
+    // Follow the actual candidate body, not footer-induced surplus width.
+    scrollbar_rect_ = Rect(total_size_.width - parameters.window_border - body_with_edges,
+                           parameters.window_border + body_height,
+                           body_with_edges, scrollbar_height);
+  }
   footer_rect_ =
       Rect(parameters.window_border,
-           parameters.window_border + body_height,
+           parameters.window_border + body_height + scrollbar_height,
            inner_width, parameters.footer_size.height);
 }
 

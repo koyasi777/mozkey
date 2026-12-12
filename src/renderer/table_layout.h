@@ -67,7 +67,7 @@ namespace renderer {
 //
 //   Legend:
 //   +: WindowBorder   (window_border_pixels_)
-//   .: RowRectPadding (row_rect_padding_pixels_)
+//   .: RowRectPadding (horizontal / vertical padding)
 //   I: Position Indicator
 //   H: Header       width = total_size_.width - 2 * window_border_pixels_
 //                           >= minimum_header_size_.width
@@ -76,9 +76,9 @@ namespace renderer {
 //                           >= minimum_footer_size_.width
 //                   height = minimum_footer_size_.height
 //   1: First Cell   width = column_width_[0]
-//                   height = row_height_ - 2 * row_rect_padding_pixels_
+//                   height = row_height_ - 2 * row_vertical_padding_pixels_
 //   2: Second Cell  width = column_width_[1]
-//                   height = row_height_ - 2 * row_rect_padding_pixels_
+//                   height = row_height_ - 2 * row_vertical_padding_pixels_
 //
 //   All cells have the same height.
 //   All cells within the same column have the same width.
@@ -120,6 +120,8 @@ class TableLayout : public TableLayoutInterface {
   void SetVScrollBar(int width_in_pixels) override;
   void SetWindowBorder(int width_in_pixels) override;
   void SetRowRectPadding(int width_pixels) override;
+  // Separate cross/along-axis padding. Call before EnsureCellSize.
+  void SetRowRectPadding(int horizontal_pixels, int vertical_pixels);
 
   // Ensure the cell size is same to or larger than the specified size.
   // - size.width affects cells within the specified column.
@@ -188,8 +190,9 @@ class TableLayout : public TableLayoutInterface {
   int number_of_rows_;
   int number_of_columns_;
   int window_border_pixels_;
-  int row_rect_padding_pixels_;
-  int row_height_;  // this value includes (row_rect_padding * 2)
+  int row_horizontal_padding_pixels_;
+  int row_vertical_padding_pixels_;
+  int row_height_;  // Includes vertical padding on both sides.
   int vscroll_width_pixels_;
 
   bool layout_frozen_;
