@@ -28,6 +28,12 @@ Google によるサポートや品質保証の対象ではありません。
 upstream Mozc との追従性および既存インストールとの互換性を保つため、
 一部の内部実行ファイル名、パス、実装上の識別子には `mozc` / `Mozc` 名が残ります。
 
+### ライセンス
+
+Mozkey の独自コードおよび改変部分は、別途明記されている場合を除き、upstream Mozc と同じ [BSD-3-Clause](LICENSE) ライセンスの下で提供されます。ライセンスの条件に従い、商用・非商用を問わず、使用、改変、再配布が可能です。
+
+Mozc および第三者のソフトウェア、辞書データ、モデル、その他の素材に関する既存の著作権表記・ライセンスは引き続き適用されます。詳細は [LICENSE](LICENSE) および [Third-party notices](THIRD_PARTY_NOTICES.md) を参照してください。
+
 ### Mozkey の特徴
 
 - **遅延付きライブ変換とルビ表示：** スペースキーを押す前から未確定文字列を変換。開始までの待機時間や文字数、読みを示すルビ風の表示を調整できます。
@@ -1353,6 +1359,12 @@ daily local 辞書は主に以下を元に生成できます。
 Mozkey is an unofficial fork of [google/mozc](https://github.com/google/mozc). It preserves the standard Mozc conversion engine while adding delayed live conversion, context-aware correction with local Zenz inference, vertical-writing support, extensive appearance customization, and flexible input and learning controls.
 
 Mozkey is not an official Google Japanese Input or google/mozc distribution.
+
+### License
+
+Unless otherwise indicated, Mozkey's original code and modifications are licensed under the [BSD-3-Clause](LICENSE) license, consistent with upstream Mozc. Use, modification and redistribution, including commercial use, are permitted subject to the license terms.
+
+Existing copyright notices and licenses for Mozc and third-party software, dictionary data, models and other materials continue to apply. See [LICENSE](LICENSE) and [Third-party notices](THIRD_PARTY_NOTICES.md) for details.
 
 ### Key features
 
