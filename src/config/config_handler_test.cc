@@ -1945,6 +1945,58 @@ TEST_F(ConfigHandlerTest, EnglishPresetDeletionAndAutoUpdateOff) {
             baseline - 1);
 }
 
+TEST_F(ConfigHandlerTest, CandidatePresentationDefaultsAndPersistence) {
+  using Presentation = Config::CandidatePresentation;
+  Config config;
+  EXPECT_FALSE(config.has_candidate_window_presentation());
+  EXPECT_FALSE(config.has_suggest_window_presentation());
+  EXPECT_EQ(config.candidate_window_custom_corner_radius(), 13u);
+  EXPECT_EQ(config.suggest_window_custom_corner_radius(), 9u);
+  EXPECT_EQ(config.ruby_window_custom_corner_radius(), 16u);
+  EXPECT_EQ(config.ruby_window_vertical_padding(), 4u);
+  // Explicitly saved old corner values must not be migrated by default changes.
+  config.set_candidate_window_custom_corner_radius(6);
+  config.set_suggest_window_custom_corner_radius(6);
+  config.set_ruby_window_custom_corner_radius(9);
+  config.set_ruby_window_vertical_padding(6);
+  EXPECT_EQ(config.candidate_window_presentation().spacing_adjustment(), 0);
+  EXPECT_EQ(config.suggest_window_presentation().selection_style(),
+            Presentation::SELECTION_ACCENT);
+  EXPECT_FALSE(config.candidate_window_presentation().has_selection_color());
+  auto* candidate = config.mutable_candidate_window_presentation();
+  candidate->set_spacing_adjustment(5);
+  candidate->set_selection_style(Presentation::SELECTION_OUTLINE);
+  candidate->set_selection_color(0);  // Explicit black, not theme-following.
+  auto* suggestion = config.mutable_suggest_window_presentation();
+  suggestion->set_spacing_adjustment(-2);
+  suggestion->set_selection_style(Presentation::SELECTION_BACKGROUND);
+  ConfigHandler::SetConfig(config);
+  ConfigHandler::Reload();
+  Config restored = ConfigHandler::GetCopiedConfig();
+  EXPECT_EQ(restored.candidate_window_custom_corner_radius(), 6u);
+  EXPECT_EQ(restored.suggest_window_custom_corner_radius(), 6u);
+  EXPECT_EQ(restored.ruby_window_custom_corner_radius(), 9u);
+  EXPECT_EQ(restored.ruby_window_vertical_padding(), 6u);
+  EXPECT_EQ(restored.candidate_window_presentation().SerializeAsString(),
+            candidate->SerializeAsString());
+  EXPECT_EQ(restored.suggest_window_presentation().SerializeAsString(),
+            suggestion->SerializeAsString());
+  EXPECT_TRUE(restored.candidate_window_presentation().has_selection_color());
+  EXPECT_EQ(restored.candidate_window_presentation().selection_color(), 0u);
+  EXPECT_FALSE(restored.suggest_window_presentation().has_selection_color());
+  restored.clear_candidate_window_presentation();
+  restored.clear_suggest_window_presentation();
+  restored.clear_ruby_window_custom_corner_radius();
+  restored.clear_ruby_window_vertical_padding();
+  ConfigHandler::SetConfig(restored);
+  ConfigHandler::Reload();
+  restored = ConfigHandler::GetCopiedConfig();
+  EXPECT_FALSE(restored.has_candidate_window_presentation());
+  EXPECT_FALSE(restored.has_suggest_window_presentation());
+  EXPECT_EQ(restored.ruby_window_custom_corner_radius(), 16u);
+  EXPECT_EQ(restored.ruby_window_vertical_padding(), 4u);
+}
+
 }  // namespace
 }  // namespace config
 }  // namespace mozc

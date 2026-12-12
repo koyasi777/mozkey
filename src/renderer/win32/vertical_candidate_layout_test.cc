@@ -1,5 +1,6 @@
 #include "renderer/win32/vertical_candidate_layout.h"
 
+#include <initializer_list>
 #include <limits>
 #include <vector>
 
@@ -204,6 +205,28 @@ TEST(VerticalCandidateLayoutTest,
 }
 
 TEST(VerticalCandidateLayoutTest,
+     RefinedInformationMarkerTailPreservesCompactTextAndScrollbarBoundary) {
+  VerticalCandidateLayout layout;
+  Parameters p = PassiveSuggestionParameters();
+  p.information_marker_tail_reserve = 9;
+  p.scrollbar_height = 6;
+  Metrics plain{Size(), Size(20, 53), Size()};
+  Metrics marked = plain;
+  marked.has_information_marker = true;
+  layout.Initialize({plain, marked}, p);
+  const Rect plain_card = layout.GetCandidateRect(0);
+  const Rect marked_card = layout.GetCandidateRect(1);
+  const Rect marked_text = layout.GetValueRect(1);
+  EXPECT_EQ(plain_card.Height(), 61);
+  EXPECT_EQ(marked_card.Height(), 66);
+  EXPECT_EQ(plain_card.Width(), marked_card.Width());
+  EXPECT_EQ(layout.GetValueRect(0).Top(), marked_text.Top());
+  EXPECT_EQ(marked_card.Bottom() - marked_text.Bottom(), 9);
+  EXPECT_EQ(marked_card.Bottom(), layout.GetHorizontalScrollBarRect().Top());
+  EXPECT_EQ(layout.GetHorizontalScrollBarRect().Height(), 6);
+}
+
+TEST(VerticalCandidateLayoutTest,
      CrossAxisEdgePaddingAndCandidateGapDoNotWidenCandidateCards) {
   VerticalCandidateLayout layout;
   Parameters p = DefaultParameters();
@@ -342,6 +365,112 @@ TEST(VerticalCandidateLayoutTest,
   layout.Initialize(metrics, p);
   EXPECT_TRUE(layout.GetHorizontalScrollBarRect().IsRectEmpty());
   EXPECT_EQ(layout.GetTotalSize().height, 56);
+}
+
+TEST(VerticalCandidateLayoutTest, ExtraOuterMarginsPreserveCardGeometry) {
+  const std::vector<Metrics> metrics = {
+      {Size(8, 10), Size(16, 40), Size()},
+      {Size(8, 10), Size(20, 60), Size(12, 24), true},
+  };
+  for (int footer_width : {0, 300}) {
+    Parameters p = DefaultParameters();
+    p.footer_size = Size(footer_width, footer_width == 0 ? 0 : 24);
+    p.scrollbar_height = 4;
+    VerticalCandidateLayout before;
+    before.Initialize(metrics, p);
+    p.cross_axis_edge_padding += 3;
+    VerticalCandidateLayout after;
+    after.Initialize(metrics, p);
+    EXPECT_EQ(after.GetTotalSize().height, before.GetTotalSize().height);
+    EXPECT_EQ(after.GetTotalSize().width - 1 -
+                  after.GetCandidateRect(0).Right(),
+              5);
+    EXPECT_EQ(after.GetHorizontalScrollBarRect().Width(),
+              before.GetHorizontalScrollBarRect().Width() + 6);
+    EXPECT_EQ(after.GetHorizontalScrollBarRect().Top(),
+              before.GetHorizontalScrollBarRect().Top());
+    for (size_t i = 0; i < metrics.size(); ++i) {
+      const Rect a = after.GetCandidateRect(i);
+      const Rect b = before.GetCandidateRect(i);
+      EXPECT_EQ(a.Width(), b.Width());
+      EXPECT_EQ(a.Height(), b.Height());
+      EXPECT_EQ(a.Top(), b.Top());
+      EXPECT_EQ(after.GetValueRect(i).Left() - a.Left(),
+                before.GetValueRect(i).Left() - b.Left());
+      EXPECT_EQ(after.GetValueRect(i).Top(), before.GetValueRect(i).Top());
+      EXPECT_EQ(after.GetCandidateSelectionRect(i).Height(),
+                before.GetCandidateSelectionRect(i).Height());
+    }
+    EXPECT_EQ(after.GetCandidateRect(0).Left() -
+                  after.GetCandidateRect(1).Right(),
+              before.GetCandidateRect(0).Left() -
+                  before.GetCandidateRect(1).Right());
+  }
+}
+
+TEST(VerticalCandidateLayoutTest, LargerChromeInsetPreservesCardDimensions) {
+  const std::vector<Metrics> metrics = {
+      {Size(8, 10), Size(16, 40), Size()},
+      {Size(8, 10), Size(20, 60), Size(12, 24), true},
+  };
+  for (int footer_width : {0, 300}) {
+    Parameters p = DefaultParameters();
+    p.cross_axis_edge_padding = 5;
+    p.footer_size = Size(footer_width, footer_width == 0 ? 0 : 24);
+    p.scrollbar_height = 4;
+    VerticalCandidateLayout before;
+    before.Initialize(metrics, p);
+    p.window_border = 9;
+    p.scrollbar_height = 6;
+    VerticalCandidateLayout after;
+    after.Initialize(metrics, p);
+    EXPECT_EQ(after.GetTotalSize().width, before.GetTotalSize().width + 16);
+    EXPECT_EQ(after.GetTotalSize().height, before.GetTotalSize().height + 18);
+    for (size_t i = 0; i < metrics.size(); ++i) {
+      const Rect b = before.GetCandidateRect(i);
+      const Rect a = after.GetCandidateRect(i);
+      ExpectRect(a, b.Left() + 8, b.Top() + 8, b.Width(), b.Height());
+      const Rect bv = before.GetValueRect(i);
+      ExpectRect(after.GetValueRect(i), bv.Left() + 8, bv.Top() + 8,
+                 bv.Width(), bv.Height());
+    }
+    EXPECT_EQ(after.GetHorizontalScrollBarRect().Width(),
+              before.GetHorizontalScrollBarRect().Width());
+    EXPECT_EQ(after.GetFooterRect().Top(),
+              after.GetHorizontalScrollBarRect().Bottom());
+    EXPECT_EQ(after.GetTotalSize().height - after.GetFooterRect().Bottom(), 9);
+  }
+}
+
+TEST(VerticalCandidateLayoutTest, CrossAxisCardPaddingPreservesTextAndHeight) {
+  const std::vector<Metrics> metrics = {
+      {Size(8, 10), Size(16, 40), Size()},
+      {Size(8, 10), Size(20, 60), Size(12, 24), true},
+  };
+  for (int padding : {0, 1, 2, 10}) {
+    Parameters p = DefaultParameters();
+    p.scrollbar_height = 6;
+    VerticalCandidateLayout base;
+    base.Initialize(metrics, p);
+    p.card_horizontal_padding = padding;
+    VerticalCandidateLayout adjusted;
+    adjusted.Initialize(metrics, p);
+    EXPECT_EQ(adjusted.GetTotalSize().width,
+              base.GetTotalSize().width + 4 * (padding - 2));
+    EXPECT_EQ(adjusted.GetTotalSize().height, base.GetTotalSize().height);
+    for (size_t i = 0; i < metrics.size(); ++i) {
+      const Rect card = adjusted.GetCandidateRect(i);
+      const Rect value = adjusted.GetValueRect(i);
+      EXPECT_EQ(value.Width(), base.GetValueRect(i).Width());
+      EXPECT_EQ(value.Height(), base.GetValueRect(i).Height());
+      EXPECT_EQ(card.Width(), base.GetCandidateRect(i).Width() + 2 * (padding - 2));
+      EXPECT_EQ(value.Top(), base.GetValueRect(i).Top());
+      EXPECT_GE(value.Left(), card.Left());
+      EXPECT_LE(value.Right(), card.Right());
+    }
+    EXPECT_EQ(adjusted.GetHorizontalScrollBarRect().Top(),
+              base.GetHorizontalScrollBarRect().Top());
+  }
 }
 
 }  // namespace

@@ -30,6 +30,10 @@
 #include "renderer/mac/mac_view_util.h"
 
 #include <algorithm>
+#include <cmath>
+#include <cstdint>
+#include "renderer/candidate_selection_layout.h"
+#include "renderer/candidate_window_chrome_layout.h"
 
 #include "base/coordinates.h"
 #include "protocol/renderer_style.pb.h"
@@ -110,6 +114,66 @@ NSFont *CreateFont(
 namespace mozc {
 namespace renderer {
 namespace mac {
+
+namespace appearance = mozc::renderer::candidate_appearance;
+
+uint32_t PackedRgb(const RendererStyle::RGBAColor &color) {
+  const auto channel = [](double value) -> uint32_t {
+    return static_cast<uint32_t>(std::lround(std::clamp(value, 0.0, 255.0)));
+  };
+  return (channel(color.r()) << 16) | (channel(color.g()) << 8) |
+         channel(color.b());
+}
+
+NSColor *PackedColor(uint32_t rgb) {
+  return [NSColor colorWithCalibratedRed:((rgb >> 16) & 0xff) / 255.0
+                                 green:((rgb >> 8) & 0xff) / 255.0
+                                  blue:(rgb & 0xff) / 255.0
+                                 alpha:1.0];
+}
+
+void FillRoundedShape(const mozc::Rect &rect, int radius, NSColor *color) {
+  if (rect.IsRectEmpty()) return;
+  const CGFloat r = std::clamp(radius, 0,
+                               std::min(rect.Width(), rect.Height()) / 2);
+  [color setFill];
+  [[NSBezierPath bezierPathWithRoundedRect:MacViewUtil::ToNSRect(rect)
+                                  xRadius:r yRadius:r] fill];
+}
+
+void DrawRefinedSelection(const mozc::Rect &body, bool vertical,
+                          int first_text, const RendererStyle &style,
+                          const RendererStyle::RGBAColor &background_color,
+                          const RendererStyle::RGBAColor &border_color,
+                          int horizontal_inset) {
+  const auto mode = appearance::NormalizeSelectionMode(
+      style.candidate_selection_style());
+  const auto geometry = appearance::MakeCandidateSelectionGeometry(
+      body, vertical, first_text,
+      horizontal_inset,
+      appearance::kSelectionVerticalInset, appearance::kSelectionAccentMargin,
+      mode == appearance::SelectionMode::kAccent
+          ? appearance::kSelectionAccentThickness : 0,
+      appearance::kSelectionTextGap, appearance::kSelectionRadius);
+  NSColor *background = MacViewUtil::ToNSColor(background_color);
+  const uint32_t preferred = style.has_candidate_selection_color()
+      ? style.candidate_selection_color() : PackedRgb(border_color);
+  const uint32_t bg = PackedRgb(background_color);
+  if (mode == appearance::SelectionMode::kOutline) {
+    const auto interior = appearance::MakeCandidateSelectionInterior(geometry, 1);
+    FillRoundedShape(geometry.background, geometry.radius,
+        PackedColor(appearance::ResolveSelectionContrastColor(
+            preferred, bg, appearance::kSelectionOutlineContrast)));
+    FillRoundedShape(interior.background, interior.radius, background);
+  } else {
+    FillRoundedShape(geometry.background, geometry.radius, background);
+    if (mode == appearance::SelectionMode::kAccent) {
+      FillRoundedShape(geometry.accent,
+          appearance::CandidateScrollbarRadius(geometry.accent),
+          PackedColor(appearance::ResolveSelectionAccent(preferred, bg)));
+    }
+  }
+}
 
 NSPoint MacViewUtil::ToNSPoint(const mozc::Point &point) { return NSMakePoint(point.x, point.y); }
 

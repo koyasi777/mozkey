@@ -1,5 +1,7 @@
 #include "renderer/win32/vertical_infolist_layout.h"
 
+#include <initializer_list>
+
 #include <vector>
 
 #include "base/coordinates.h"
@@ -113,6 +115,38 @@ TEST(VerticalInfolistLayoutTest, EmptyIndexIsSafe) {
   EXPECT_TRUE(layout.GetItemRect(0).IsRectEmpty());
   EXPECT_TRUE(layout.GetTitleRect(0).IsRectEmpty());
   EXPECT_TRUE(layout.GetDescriptionRect(0).IsRectEmpty());
+}
+
+TEST(VerticalInfolistLayoutTest, LargerSafeBorderPreservesWrappedTextExtent) {
+  VerticalInfolistLayout::Parameters p;
+  p.window_border = 1;
+  p.row_padding = 4;
+  p.vertical_padding = 6;
+  p.section_gap = 4;
+  p.caption_width = 20;
+  p.window_height = 300;
+  VerticalInfolistLayout::ItemMetrics item;
+  item.title_size = Size(20, 60);
+  item.description_size = Size(70, 260);
+  item.description_top_indent = 16;
+  VerticalInfolistLayout before;
+  before.Layout({item, item}, p);
+  for (int border : {1, 4, 10, 20}) {
+    auto adjusted = p;
+    adjusted.window_border = border;
+    adjusted.vertical_padding = 9;
+    adjusted.window_height += 2 * (border - p.window_border) +
+                              2 * (adjusted.vertical_padding - p.vertical_padding);
+    VerticalInfolistLayout after;
+    after.Layout({item, item}, adjusted);
+    EXPECT_EQ(after.GetTitleRect(0).Height(), before.GetTitleRect(0).Height());
+    EXPECT_EQ(after.GetDescriptionRect(0).Height(),
+              before.GetDescriptionRect(0).Height());
+    EXPECT_EQ(after.GetItemRect(0).Right(), after.caption_rect().Left());
+    EXPECT_EQ(after.GetItemRect(1).Left(), border);
+    EXPECT_EQ(after.GetItemRect(0).Top(), border);
+    EXPECT_EQ(after.GetItemRect(0).Bottom(), after.window_size().height - border);
+  }
 }
 
 }  // namespace

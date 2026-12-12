@@ -172,8 +172,9 @@ class CandidateWindow : public ATL::CWindowImpl<CandidateWindow, ATL::CWindow,
   bool IsLayoutReady() const;
   Rect GetCandidateRect(size_t index) const;
   Rect GetFooterRect() const;
-  Size MeasureVerticalFooterSize() const;
-  bool TryUpdateVerticalLayout(int scrollbar_height);
+  Size MeasureFooterSize() const;
+  bool TryUpdateVerticalLayout(int scrollbar_height, int spacing_adjustment,
+                               int selection_style);
 
   void DrawCells(HDC dc);
   void DrawScrollBar(HDC dc);

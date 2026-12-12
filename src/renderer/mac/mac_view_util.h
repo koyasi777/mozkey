@@ -32,6 +32,7 @@
 
 #import <Cocoa/Cocoa.h>
 
+#include <cstdint>
 #include <string>
 
 #include "base/coordinates.h"
@@ -40,6 +41,17 @@
 namespace mozc {
 namespace renderer {
 namespace mac {
+
+// Shared AppKit drawing adapters. Geometry and contrast policy live in the
+// platform-independent candidate appearance headers.
+uint32_t PackedRgb(const RendererStyle::RGBAColor &color);
+NSColor *PackedColor(uint32_t rgb);
+void FillRoundedShape(const Rect &rect, int radius, NSColor *color);
+void DrawRefinedSelection(const Rect &body, bool vertical, int first_text,
+                          const RendererStyle &style,
+                          const RendererStyle::RGBAColor &background_color,
+                          const RendererStyle::RGBAColor &border_color,
+                          int horizontal_inset);
 
 // this is pure static class
 class MacViewUtil {

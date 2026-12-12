@@ -365,6 +365,34 @@ TEST(MacVerticalCandidateLayoutTest,
   EXPECT_EQ(footer.Height(), 20);
 }
 
+TEST(MacVerticalCandidateLayoutTest, ScrollbarReservesIndependentBodyLane) {
+  MacVerticalCandidateLayout layout;
+  Parameters p = DefaultParameters();
+  p.footer_size = Size(240, 20);
+  p.scrollbar_height = 6;
+  const std::vector<Metrics> items = {
+      {Size(10, 19), Size(42, 83), Size(24, 46), Size(14, 3)},
+      {Size(), Size(20, 50), Size(), Size()}};
+  layout.Initialize(items, p);
+  const Rect track = layout.GetScrollbarRect();
+  ASSERT_FALSE(track.IsRectEmpty());
+  EXPECT_EQ(track.Height(), 6);
+  EXPECT_EQ(track.Top(), layout.GetCandidateRect(0).Bottom());
+  EXPECT_GE(track.Top(), layout.GetCandidateRect(1).Bottom());
+  EXPECT_EQ(track.Bottom(), layout.GetFooterRect().Top());
+  EXPECT_EQ(track.Left(), layout.GetCandidateRect(1).Left() - p.cross_axis_edge_padding);
+  EXPECT_EQ(track.Right(), layout.GetCandidateRect(0).Right() + p.cross_axis_edge_padding);
+  const Size with_track = layout.GetTotalSize();
+  p.scrollbar_height = 0;
+  layout.Initialize(items, p);
+  EXPECT_TRUE(layout.GetScrollbarRect().IsRectEmpty());
+  EXPECT_EQ(layout.GetTotalSize().height + 6, with_track.height);
+  EXPECT_EQ(layout.GetTotalSize().width, with_track.width);
+  p.scrollbar_height = 6;
+  layout.Initialize({}, p);
+  EXPECT_TRUE(layout.GetScrollbarRect().IsRectEmpty());
+}
+
 }  // namespace
 }  // namespace mac
 }  // namespace renderer

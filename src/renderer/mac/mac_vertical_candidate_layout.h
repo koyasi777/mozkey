@@ -71,6 +71,7 @@ class MacVerticalCandidateLayout {
     int value_description_gap = 0;
     int information_marker_gap = 0;
     Size footer_size;
+    int scrollbar_height = 0;  // Reserved between candidates and footer.
   };
 
   MacVerticalCandidateLayout() = default;
@@ -85,6 +86,7 @@ class MacVerticalCandidateLayout {
 
   Size GetTotalSize() const { return total_size_; }
   Rect GetFooterRect() const { return footer_rect_; }
+  Rect GetScrollbarRect() const { return scrollbar_rect_; }
 
   Rect GetCandidateRect(size_t index) const;
   Rect GetShortcutRect(size_t index) const;
@@ -104,6 +106,7 @@ class MacVerticalCandidateLayout {
   std::vector<CandidateGeometry> candidates_;
   Size total_size_;
   Rect footer_rect_;
+  Rect scrollbar_rect_;
 };
 
 }  // namespace mac

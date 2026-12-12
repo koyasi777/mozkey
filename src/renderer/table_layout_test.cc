@@ -29,7 +29,10 @@
 
 #include "renderer/table_layout.h"
 
+#include <algorithm>
+
 #include <cstddef>
+#include <initializer_list>
 
 #include "base/coordinates.h"
 #include "testing/gunit.h"
@@ -253,6 +256,40 @@ TEST(TableLayoutTest, VScrollVerySmallIndicator) {
                  layout.GetVScrollIndicatorRect(199, 199, kCandidatesTotal));
 }
 
+TEST(TableLayoutTest, CandidatePaddingPreservesTextAndScrollGeometry) {
+  TableLayout layout;
+  // Reuse the layout, including switching back to compact presentation.
+  for (const int padding : {0, 4, 6, 8, 0}) {
+    layout.Initialize(9, 1);
+    layout.SetWindowBorder(1);
+    layout.SetVScrollBar(4);
+    layout.SetRowRectPadding(padding);
+    layout.EnsureCellSize(0, Size(100, 28));
+    layout.EnsureFooterSize(Size(0, 16));
+    layout.FreezeLayout();
+
+    const int row_height = 28 + 2 * padding;
+    const int body_height = 9 * row_height;
+    EXPECT_SIZE_EQ(106 + 2 * padding, body_height + 18,
+                   layout.GetTotalSize());
+    for (int row = 0; row < 9; ++row) {
+      EXPECT_RECT_EQ(1, 1 + row * row_height, 100 + 2 * padding,
+                     row_height, layout.GetRowRect(row));
+      EXPECT_RECT_EQ(1 + padding, 1 + row * row_height + padding, 100,
+                     28, layout.GetCellRect(row, 0));
+    }
+    const Rect track = layout.GetVScrollBarRect();
+    EXPECT_RECT_EQ(101 + 2 * padding, 1, 4, body_height, track);
+    EXPECT_RECT_EQ(1, 1 + body_height, 104 + 2 * padding, 16,
+                   layout.GetFooterRect());
+    const Rect first = layout.GetVScrollIndicatorRect(0, 8, 12);
+    const Rect last = layout.GetVScrollIndicatorRect(3, 11, 12);
+    EXPECT_EQ(first.Top(), track.Top());
+    EXPECT_EQ(last.Bottom(), track.Bottom());
+    EXPECT_EQ(first.Height(), last.Height());
+  }
+}
+
 TEST(TableLayoutTest, LayoutFreeze) {
   TableLayout layout;
   layout.Initialize(1, 1);
@@ -266,6 +303,118 @@ TEST(TableLayoutTest, LayoutFreeze) {
   layout.Initialize(1, 1);
 
   EXPECT_FALSE(layout.IsLayoutFrozen());
+}
+
+TEST(TableLayoutTest, AccentGutterDoesNotChangeTextHeightOrRowPitch) {
+  TableLayout layout;
+  layout.Initialize(2, 3);
+  layout.SetWindowBorder(1);
+  layout.SetRowRectPadding(4);
+  layout.SetVScrollBar(4);
+  layout.EnsureCellSize(0, Size(8, 0));
+  layout.EnsureCellSize(1, Size(12, 20));
+  layout.EnsureCellSize(2, Size(40, 28));
+  layout.FreezeLayout();
+  EXPECT_EQ(layout.GetRowRect(0).Height(), 36);
+  EXPECT_EQ(layout.GetRowRect(1).Top() - layout.GetRowRect(0).Top(), 36);
+  EXPECT_EQ(layout.GetCellRect(0, 0).Width(), 8);
+  EXPECT_EQ(layout.GetCellRect(0, 0).Right(), layout.GetCellRect(0, 1).Left());
+  EXPECT_EQ(layout.GetCellRect(0, 2).Height(), 28);
+  EXPECT_EQ(layout.GetRowRect(0).Right(), layout.GetVScrollBarRect().Left());
+}
+
+TEST(TableLayoutTest, CandidateBodyMarginsPreserveRowAndScrollbarPitch) {
+  TableLayout layout;
+  for (const int footer_height : {0, 16}) {
+    for (const int edge : {0, 3, 5, 6, 0}) {
+      layout.Initialize(9, 1);
+      layout.SetWindowBorder(1);
+      layout.SetRowRectPadding(4);
+      layout.SetVScrollBar(4);
+      layout.EnsureCellSize(0, Size(100, 28));
+      layout.EnsureHeaderSize(Size(0, edge));
+      layout.EnsureFooterSize(Size(0, footer_height + edge));
+      layout.FreezeLayout();
+      EXPECT_SIZE_EQ(114, 326 + 2 * edge + footer_height,
+                     layout.GetTotalSize());
+      for (int i = 0; i < 9; ++i) {
+        EXPECT_RECT_EQ(1, 1 + edge + 36 * i, 108, 36,
+                       layout.GetRowRect(i));
+        EXPECT_RECT_EQ(5, 5 + edge + 36 * i, 100, 28,
+                       layout.GetCellRect(i, 0));
+      }
+      const Rect track = layout.GetVScrollBarRect();
+      EXPECT_RECT_EQ(109, 1 + edge, 4, 324, track);
+      EXPECT_EQ(layout.GetRowRect(8).Bottom(), track.Bottom());
+      EXPECT_EQ(track.Top(), layout.GetVScrollIndicatorRect(0, 8, 12).Top());
+      EXPECT_EQ(track.Bottom(),
+                layout.GetVScrollIndicatorRect(3, 11, 12).Bottom());
+      Rect footer = layout.GetFooterRect();
+      footer.DeflateRect(0, edge, 0, 0);
+      EXPECT_RECT_EQ(1, track.Bottom() + edge, 112, footer_height, footer);
+    }
+  }
+}
+
+TEST(TableLayoutTest, CandidateInformationLaneAndCompactLayoutReuse) {
+  TableLayout layout;
+  for (int padding : {0, 1, 4, 12}) {
+    for (int footer_width : {0, 250}) {
+      layout.Initialize(2, 3);
+      layout.SetWindowBorder(4);
+      layout.SetRowRectPadding(padding);
+      layout.SetVScrollBar(6);
+      layout.EnsureColumnsWidth(0, 1, 180);
+      layout.EnsureCellSize(0, Size(60, 20));
+      layout.EnsureCellSize(1, Size(50, 20));
+      layout.EnsureCellSize(2, Size(std::max(0, 9 - padding), 0));
+      layout.EnsureFooterSize(Size(footer_width, 20));
+      layout.FreezeLayout();
+      const Rect row = layout.GetRowRect(0);
+      const Rect text = layout.GetCellRect(0, 1);
+      EXPECT_TRUE(row.Right() - text.Right() >= 9);
+      EXPECT_EQ(row.Right(), layout.GetVScrollBarRect().Left());
+      EXPECT_EQ(row.Height(), 20 + 2 * padding);
+
+      layout.Initialize(2, 3);
+      layout.SetWindowBorder(4);
+      layout.SetRowRectPadding(padding);
+      layout.EnsureColumnsWidth(0, 1, 0);
+      layout.EnsureCellSize(0, Size(60, 20));
+      layout.EnsureCellSize(1, Size(50, 20));
+      layout.FreezeLayout();
+      EXPECT_EQ(layout.GetRowRect(0).Width(), 110 + 2 * padding);
+      EXPECT_EQ(layout.GetRowRect(0).Height(), 20 + 2 * padding);
+    }
+  }
+}
+
+TEST(TableLayoutTest, IndependentCrossAxisPaddingKeepsWidthAndTextSize) {
+  TableLayout layout;
+  for (int vertical : {0, 1, 4, 12, 0}) {
+    layout.Initialize(3, 2);
+    layout.SetWindowBorder(2);
+    layout.SetVScrollBar(6);
+    layout.SetRowRectPadding(4, vertical);
+    layout.EnsureCellSize(0, Size(80, 24));
+    layout.EnsureCellSize(1, Size(20, 18));
+    layout.EnsureFooterSize(Size(0, 12));
+    layout.FreezeLayout();
+    EXPECT_EQ(layout.GetTotalSize().width, 118);
+    EXPECT_EQ(layout.GetTotalSize().height, 88 + 6 * vertical);
+    EXPECT_EQ(layout.GetCellRect(0, 0).Left(), 6);
+    EXPECT_EQ(layout.GetCellRect(0, 0).Top(), 2 + vertical);
+    EXPECT_EQ(layout.GetCellRect(0, 0).Height(), 24);
+    EXPECT_EQ(layout.GetRowRect(0).Height(), 24 + 2 * vertical);
+    EXPECT_EQ(layout.GetVScrollBarRect().Height(), 72 + 6 * vertical);
+    EXPECT_EQ(layout.GetRowRect(2).Bottom(), layout.GetFooterRect().Top());
+  }
+  // The old symmetric API must still restore both dimensions.
+  layout.Initialize(1, 1);
+  layout.SetRowRectPadding(3);
+  layout.EnsureCellSize(0, Size(20, 30));
+  layout.FreezeLayout();
+  EXPECT_SIZE_EQ(26, 36, layout.GetTotalSize());
 }
 
 }  // namespace renderer

@@ -1,5 +1,6 @@
 #include "renderer/win32/text_renderer.h"
 
+#include <cmath>
 #include <cstdint>
 #include <cstring>
 #include <memory>
@@ -23,6 +24,27 @@ TEST(TextRendererTest, ExistingHorizontalMeasurementRemainsAvailable) {
       TextRenderer::FONTSET_CANDIDATE, L"\u65E5\u672C\u8A9E");
   EXPECT_GT(size.width, 0);
   EXPECT_GT(size.height, 0);
+}
+
+TEST(TextRendererTest, CandidateOpticalOffsetIsStableAcrossThemeRefresh) {
+  std::unique_ptr<TextRenderer> renderer = TextRenderer::Create(kTestDpi);
+  ASSERT_NE(renderer, nullptr);
+  for (uint32_t dpi : {96u, 144u, 192u, 96u}) {
+    renderer->OnDpiChanged(dpi);
+    for (auto role : {TextRenderer::FONTSET_SHORTCUT,
+                      TextRenderer::FONTSET_CANDIDATE,
+                      TextRenderer::FONTSET_DESCRIPTION}) {
+      const float offset = renderer->GetHorizontalCandidateTextOffset(role);
+      EXPECT_TRUE(std::isfinite(offset));
+      const Size size = renderer->MeasureString(role, L"\u65e5\u672c");
+      EXPECT_LE(std::abs(offset), static_cast<float>(size.height));
+      EXPECT_EQ(offset, renderer->GetHorizontalCandidateTextOffset(role));
+      renderer->OnThemeChanged();
+      EXPECT_EQ(offset, renderer->GetHorizontalCandidateTextOffset(role));
+    }
+    EXPECT_EQ(0.0f, renderer->GetHorizontalCandidateTextOffset(
+                        TextRenderer::FONTSET_RUBY));
+  }
 }
 
 TEST(TextRendererTest, VerticalMeasurementProducesSingleTopToBottomColumn) {
@@ -143,6 +165,73 @@ TEST(TextRendererTest, VerticalWrappedViewportDisplaysLatestCharacter) {
   ASSERT_FALSE(image_b.empty());
   EXPECT_TRUE(image_a != image_b)
       << "Different final characters must alter visible vertical pixels.";
+}
+
+TEST(TextRendererTest, InfolistHorizontalWrappedTextRendersLastLine) {
+  std::unique_ptr<TextRenderer> renderer = TextRenderer::Create(kTestDpi);
+  ASSERT_NE(renderer, nullptr);
+  for (auto role : {TextRenderer::FONTSET_INFOLIST_TITLE,
+                    TextRenderer::FONTSET_INFOLIST_DESCRIPTION}) {
+    const std::wstring first = L"\u65E5\u672C\u8A9E";
+    const std::wstring text_a = first + L"\n\u6728";
+    const std::wstring text_b = first + L"\n\u76EE";
+    const Size single = renderer->MeasureString(role, first);
+    ASSERT_GT(single.width, 0);
+    ASSERT_GT(single.height, 0);
+    const int width = single.width + 20;
+    const Size a = renderer->MeasureStringMultiLine(role, text_a, width);
+    const Size b = renderer->MeasureStringMultiLine(role, text_b, width);
+    ASSERT_GT(a.height, single.height);
+    ASSERT_EQ(a.height, b.height);
+    const Size wrapped = renderer->MeasureStringMultiLine(
+        role, std::wstring(30, L'\u65E5'), width);
+    EXPECT_GT(wrapped.height, a.height);
+
+    const int bitmap_width = width + 16;
+    const int bitmap_height = a.height + 16;
+    const auto render = [&](const std::wstring& text) {
+      std::vector<uint8_t> output;
+      HDC dc = ::CreateCompatibleDC(nullptr);
+      if (dc == nullptr) {
+        return output;
+      }
+      BITMAPINFO info = {};
+      info.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+      info.bmiHeader.biWidth = bitmap_width;
+      info.bmiHeader.biHeight = -bitmap_height;
+      info.bmiHeader.biPlanes = 1;
+      info.bmiHeader.biBitCount = 32;
+      info.bmiHeader.biCompression = BI_RGB;
+      void* bits = nullptr;
+      HBITMAP bitmap = ::CreateDIBSection(
+          dc, &info, DIB_RGB_COLORS, &bits, nullptr, 0);
+      if (bitmap != nullptr && bits != nullptr) {
+        HGDIOBJ previous = ::SelectObject(dc, bitmap);
+        if (previous != nullptr && previous != HGDI_ERROR) {
+          const size_t bytes = static_cast<size_t>(bitmap_width) *
+                               bitmap_height * 4;
+          std::memset(bits, 0x80, bytes);
+          ::SetBkMode(dc, TRANSPARENT);
+          renderer->RenderText(dc, text, Rect(8, 8, width, a.height), role);
+          ::GdiFlush();
+          const auto* pixels = static_cast<const uint8_t*>(bits);
+          const size_t last_line = static_cast<size_t>(8 + single.height) *
+                                   bitmap_width * 4;
+          output.assign(pixels + last_line, pixels + bytes);
+          ::SelectObject(dc, previous);
+        }
+      }
+      ::DeleteObject(bitmap);
+      ::DeleteDC(dc);
+      return output;
+    };
+    const auto image_a = render(text_a);
+    const auto image_b = render(text_b);
+    ASSERT_FALSE(image_a.empty());
+    ASSERT_EQ(image_a.size(), image_b.size());
+    EXPECT_TRUE(image_a != image_b)
+        << "Different final-line glyphs must remain visible after wrapping.";
+  }
 }
 
 TEST(TextRendererTest, VerticalWrappedMeasurementFlowsIntoLeftColumns) {

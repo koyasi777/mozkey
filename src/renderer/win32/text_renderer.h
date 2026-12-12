@@ -119,6 +119,12 @@ class TextRenderer {
                                             std::wstring_view str,
                                             int height) const = 0;
 
+  // Stable optical correction for horizontal conversion candidate text only.
+  // Other callers and compatibility renderers retain their existing layout.
+  virtual float GetHorizontalCandidateTextOffset(FONT_TYPE /*font_type*/) const {
+    return 0.0f;
+  }
+
   // Renders the given |text|.
   virtual void RenderText(HDC dc, std::wstring_view text, const Rect& rect,
                           FONT_TYPE font_type) const = 0;

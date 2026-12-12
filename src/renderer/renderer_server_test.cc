@@ -118,8 +118,77 @@ class DummyRendererLauncher : public RendererLauncherInterface {
 
 class RendererServerTest : public testing::TestWithTempUserProfile {};
 
+TEST_F(RendererServerTest, CustomDecorationFollowsPaletteNotSelectionMode) {
+  using Config = config::Config;
+  Config input = config::ConfigHandler::DefaultConfig();
+  input.set_candidate_window_color_theme(Config::RENDERER_WINDOW_COLOR_CUSTOM);
+  input.set_suggest_window_color_theme(Config::RENDERER_WINDOW_COLOR_FOLLOW_CANDIDATE);
+  auto* candidate = input.mutable_candidate_window_presentation();
+  candidate->set_selection_color(0);  // Explicit black is not absence.
+  candidate->set_selection_style(Config::CandidatePresentation::SELECTION_ACCENT);
+  auto* suggestion = input.mutable_suggest_window_presentation();
+  suggestion->set_selection_color(0xff0000);
+  suggestion->set_selection_style(Config::CandidatePresentation::SELECTION_OUTLINE);
+  suggestion->set_spacing_adjustment(3);
+  config::ConfigHandler::SetConfig(input);
+  TestRendererServer server;
+  RendererStyle c, s;
+  ASSERT_TRUE(RendererStyleHandler::GetRendererStyleForWindowType(
+      RendererStyleHandler::RendererStyleType::kCandidate, &c));
+  ASSERT_TRUE(RendererStyleHandler::GetRendererStyleForWindowType(
+      RendererStyleHandler::RendererStyleType::kSuggestion, &s));
+  EXPECT_TRUE(c.has_candidate_selection_color());
+  EXPECT_TRUE(s.has_candidate_selection_color());
+  EXPECT_EQ(0u, c.candidate_selection_color());
+  EXPECT_EQ(0u, s.candidate_selection_color());
+  EXPECT_EQ(2, s.candidate_selection_style());
+  EXPECT_EQ(3, s.candidate_spacing_adjustment());
+  EXPECT_EQ(0xff0000u, config::ConfigHandler::GetSharedConfig()
+                         ->suggest_window_presentation().selection_color());
+}
+
+TEST_F(RendererServerTest, StandardThemeDoesNotApplyStoredCustomDecoration) {
+  using Config = config::Config;
+  Config input = config::ConfigHandler::DefaultConfig();
+  input.set_candidate_window_color_theme(Config::RENDERER_WINDOW_COLOR_DARK);
+  input.set_suggest_window_color_theme(Config::RENDERER_WINDOW_COLOR_CUSTOM);
+  input.mutable_candidate_window_presentation()->set_selection_color(0xff0000);
+  input.mutable_suggest_window_presentation()->set_selection_color(0x008800);
+  config::ConfigHandler::SetConfig(input);
+  TestRendererServer server;
+  RendererStyle c, s;
+  ASSERT_TRUE(RendererStyleHandler::GetRendererStyleForWindowType(
+      RendererStyleHandler::RendererStyleType::kCandidate, &c));
+  ASSERT_TRUE(RendererStyleHandler::GetRendererStyleForWindowType(
+      RendererStyleHandler::RendererStyleType::kSuggestion, &s));
+  EXPECT_FALSE(c.has_candidate_selection_color());
+  EXPECT_TRUE(s.has_candidate_selection_color());
+  EXPECT_EQ(0x008800u, s.candidate_selection_color());
+  EXPECT_EQ(0xff0000u, config::ConfigHandler::GetSharedConfig()
+                         ->candidate_window_presentation().selection_color());
+}
+
+TEST_F(RendererServerTest, LegacyCustomPaletteKeepsDecorationFallback) {
+  using Config = config::Config;
+  Config input = config::ConfigHandler::DefaultConfig();
+  input.set_candidate_window_color_theme(Config::RENDERER_WINDOW_COLOR_CUSTOM);
+  input.set_suggest_window_color_theme(Config::RENDERER_WINDOW_COLOR_FOLLOW_CANDIDATE);
+  input.mutable_candidate_window_presentation()->clear_selection_color();
+  input.mutable_suggest_window_presentation()->set_selection_color(0xff0000);
+  config::ConfigHandler::SetConfig(input);
+  TestRendererServer server;
+  RendererStyle c, s;
+  ASSERT_TRUE(RendererStyleHandler::GetRendererStyleForWindowType(
+      RendererStyleHandler::RendererStyleType::kCandidate, &c));
+  ASSERT_TRUE(RendererStyleHandler::GetRendererStyleForWindowType(
+      RendererStyleHandler::RendererStyleType::kSuggestion, &s));
+  EXPECT_FALSE(c.has_candidate_selection_color());
+  EXPECT_FALSE(s.has_candidate_selection_color());
+}
+
 TEST_F(RendererServerTest, UsesRubySpacingDefaultsWhenFieldsAreAbsent) {
   config::Config input = config::ConfigHandler::DefaultConfig();
+  input.clear_ruby_window_custom_corner_radius();
   input.clear_ruby_window_horizontal_padding();
   input.clear_ruby_window_vertical_padding();
   input.clear_ruby_window_composition_gap();
@@ -129,8 +198,9 @@ TEST_F(RendererServerTest, UsesRubySpacingDefaultsWhenFieldsAreAbsent) {
 
   const RendererStyleHandler::RubyWindowStyle style =
       RendererStyleHandler::GetRubyWindowStyle();
+  EXPECT_EQ(16u, style.corner_radius);
   EXPECT_EQ(14u, style.horizontal_padding);
-  EXPECT_EQ(6u, style.vertical_padding);
+  EXPECT_EQ(4u, style.vertical_padding);
   EXPECT_EQ(4u, style.composition_gap);
 }
 

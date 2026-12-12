@@ -75,6 +75,8 @@
 #include <QFontMetrics>
 #include <QLineEdit>
 #include <QMenu>
+#include <QIcon>
+#include <QPixmap>
 #include <QMessageBox>
 #include <QPushButton>
 #include <QResizeEvent>
@@ -128,7 +130,15 @@
 #include "gui/config_dialog/keymap_editor.h"
 #include "gui/config_dialog/roman_table_editor.h"
 #include "protocol/config.pb.h"
+#if defined(_WIN32) || defined(__APPLE__)
+#include "base/coordinates.h"
+#include "renderer/candidate_appearance_metrics.h"
+#include "renderer/candidate_selection_layout.h"
+#include "renderer/candidate_window_chrome_layout.h"
+#include "renderer/table_layout.h"
+#endif  // _WIN32 || __APPLE__
 #include "renderer/conversion_status_indicator.h"
+#include "renderer/candidate_color_presets.h"
 #include "renderer/renderer_color_theme.h"
 #include "renderer/renderer_style_handler.h"
 #include "session/keymap.h"
@@ -1382,37 +1392,15 @@ uint32_t GetColorButtonRgb(const QPushButton *button,
   return value.toUInt();
 }
 
-struct CandidateWindowPaletteDefaults {
-  uint32_t background_color;
-  uint32_t text_color;
-  uint32_t selected_background_color;
-  uint32_t selected_border_color;
-  uint32_t border_color;
-  uint32_t shortcut_text_color;
-  uint32_t shortcut_background_color;
-  uint32_t description_text_color;
-  uint32_t footer_text_color;
-  uint32_t footer_background_color;
-  uint32_t footer_border_color;
-  uint32_t scrollbar_background_color;
-  uint32_t scrollbar_indicator_color;
-};
+using renderer::candidate_appearance::CandidateWindowPaletteDefaults;
+using renderer::candidate_appearance::kLightCandidatePalette;
+using renderer::candidate_appearance::kDarkCandidatePalette;
 
 struct RubyWindowPaletteDefaults {
   uint32_t background_color;
   uint32_t text_color;
   uint32_t border_color;
 };
-
-constexpr CandidateWindowPaletteDefaults kLightCandidatePalette = {
-    0xffffff, 0x000000, 0xd1eaff, 0x7facdd, 0x969696,
-    0x777777, 0xf3f4ff, 0x888888, 0x4c4c4c, 0xffffff,
-    0x606060, 0xe0e0e0, 0x7590b8};
-
-constexpr CandidateWindowPaletteDefaults kDarkCandidatePalette = {
-    0x181b20, 0xe6edf3, 0x242b34, 0x3f4b59, 0x323840,
-    0x96a0aa, 0x181b20, 0x8b949e, 0xb7c0c9, 0x161a1f,
-    0x2a3037, 0x1d2228, 0x4b5766};
 
 constexpr RubyWindowPaletteDefaults kLightRubyPalette = {
     0xffffff, 0x000000, 0x969696};
@@ -1487,6 +1475,93 @@ int GetComboCurrentData(const QComboBox* combo, int default_value) {
   const QVariant data = combo->currentData();
   return data.isValid() ? data.toInt() : default_value;
 }
+
+#if defined(_WIN32) || defined(__APPLE__)
+using CandidatePresentation = config::Config::CandidatePresentation;
+
+CandidatePresentation ReadCandidatePresentation(const QObject* parent,
+                                                const QString& prefix) {
+  namespace appearance = renderer::candidate_appearance;
+  CandidatePresentation result;
+  if (const auto* spin = parent->findChild<QSpinBox*>(prefix + "SpacingAdjustmentSpinBox")) {
+    const int value = appearance::ClampSpacingAdjustment(spin->value());
+    if (value != 0) result.set_spacing_adjustment(value);
+  }
+  const auto mode = appearance::NormalizeSelectionMode(GetComboCurrentData(
+      parent->findChild<QComboBox*>(prefix + "SelectionStyleComboBox"), 0));
+  if (mode != appearance::SelectionMode::kAccent) {
+    result.set_selection_style(static_cast<CandidatePresentation::SelectionStyle>(mode));
+  }
+  // A legacy absent color is initialized from the existing selected-border
+  // chip when loading. In custom mode all 14 displayed colors are saved.
+  // Outside custom mode retain a stored color without applying it.
+  const auto* button = FindButton(parent, prefix + "SelectionColorButton");
+  const bool custom = GetComboCurrentData(
+      parent->findChild<QComboBox*>(prefix + "ColorThemeComboBox"),
+      config::Config::RENDERER_WINDOW_COLOR_AUTO) ==
+      config::Config::RENDERER_WINDOW_COLOR_CUSTOM;
+  if (button && (custom || button->property("selectionColorExplicit").toBool())) {
+    result.set_selection_color(GetColorButtonRgb(
+        button, appearance::kDefaultCustomSelectionColor) & 0xffffff);
+  }
+  return result;
+}
+
+QString StatusUiText(const char* english, const char* japanese);
+
+void UpdateCandidatePresentationControls(QObject* parent, const QString& prefix) {
+  namespace appearance = renderer::candidate_appearance;
+  const auto mode = appearance::NormalizeSelectionMode(GetComboCurrentData(
+      parent->findChild<QComboBox*>(prefix + "SelectionStyleComboBox"), 0));
+  const bool decorated = mode != appearance::SelectionMode::kBackground;
+  if (auto* label = parent->findChild<QLabel*>(prefix + "SelectionColorLabel")) {
+    label->setText(mode == appearance::SelectionMode::kAccent
+                       ? StatusUiText("Accent color", "アクセントの色")
+                   : mode == appearance::SelectionMode::kOutline
+                       ? StatusUiText("Selection outline color", "選択枠の色")
+                       : StatusUiText("Selection decoration color", "選択装飾の色"));
+    label->setEnabled(decorated);
+  }
+  if (auto* button = FindButton(parent, prefix + "SelectionColorButton")) {
+    button->setEnabled(decorated);
+  }
+}
+
+void LoadCandidatePresentation(QObject* parent, const QString& prefix,
+                               const CandidatePresentation& options) {
+  namespace appearance = renderer::candidate_appearance;
+  if (auto* spin = parent->findChild<QSpinBox*>(prefix + "SpacingAdjustmentSpinBox")) {
+    spin->setValue(appearance::ClampSpacingAdjustment(options.spacing_adjustment()));
+  }
+  SetComboCurrentData(parent->findChild<QComboBox*>(prefix + "SelectionStyleComboBox"),
+      static_cast<int>(appearance::NormalizeSelectionMode(options.selection_style())));
+  // Load after the 13 ordinary palette chips so legacy unset colors use the
+  // same preferred RGB as C3, not an unrelated hard-coded color.
+  if (auto* button = FindButton(parent, prefix + "SelectionColorButton")) {
+    SetColorButton(button, options.has_selection_color()
+        ? options.selection_color() & 0xffffff
+        : GetColorButtonRgb(FindButton(parent, prefix + "SelectedBorderColorButton"),
+                            kLightCandidatePalette.selected_border_color));
+    const bool custom = GetComboCurrentData(
+        parent->findChild<QComboBox*>(prefix + "ColorThemeComboBox"),
+        config::Config::RENDERER_WINDOW_COLOR_AUTO) ==
+        config::Config::RENDERER_WINDOW_COLOR_CUSTOM;
+    button->setProperty("selectionColorExplicit",
+                        options.has_selection_color() || custom);
+  }
+  UpdateCandidatePresentationControls(parent, prefix);
+}
+
+// Preserve unknown nested fields from a newer release when editing known
+// controls. Defaults need not create a new submessage in an existing config.
+void SaveCandidatePresentation(const CandidatePresentation& pending,
+                               CandidatePresentation* output) {
+  output->clear_spacing_adjustment();
+  output->clear_selection_style();
+  output->clear_selection_color();
+  output->MergeFrom(pending);
+}
+#endif  // _WIN32 || __APPLE__
 
 void SetCandidatePaletteButtons(QObject* parent, const QString& prefix,
                                 const CandidateWindowPaletteDefaults& palette) {
@@ -1583,6 +1658,45 @@ RubyWindowPaletteDefaults GetRubyPaletteButtons(
   }
   return palette;
 }
+
+#if defined(_WIN32) || defined(__APPLE__)
+void SetSelectionPaletteButton(QObject* parent, const QString& prefix,
+                               uint32_t rgb) {
+  if (auto* button = FindButton(parent, prefix + "SelectionColorButton")) {
+    SetColorButton(button, rgb & 0xffffff);
+    button->setProperty("selectionColorExplicit", true);
+  }
+}
+#endif  // _WIN32 || __APPLE__
+
+#if defined(_WIN32) || defined(__APPLE__)
+constexpr int kCustomPalettePreset = -1;
+constexpr int kThemePalettePreset = -2;
+
+void RefreshColorPresetPicker(QObject* parent, const QString& prefix) {
+  namespace appearance = renderer::candidate_appearance;
+  auto* picker = parent->findChild<QComboBox*>(prefix + "ColorPresetPicker");
+  if (!picker) return;
+  const bool custom = GetComboCurrentData(
+      parent->findChild<QComboBox*>(prefix + "ColorThemeComboBox"),
+      config::Config::RENDERER_WINDOW_COLOR_AUTO) ==
+      config::Config::RENDERER_WINDOW_COLOR_CUSTOM;
+  int matching = kThemePalettePreset;
+  if (custom) {
+    if (prefix == QStringLiteral("rubyWindow")) {
+      const auto colors = GetRubyPaletteButtons(parent, prefix, kLightRubyPalette);
+      matching = appearance::FindRubyColorPreset(
+          colors.background_color, colors.text_color, colors.border_color);
+    } else {
+      const auto colors = GetCandidatePaletteButtons(parent, prefix, kLightCandidatePalette);
+      matching = appearance::FindCandidateColorPreset(colors, GetColorButtonRgb(
+          FindButton(parent, prefix + "SelectionColorButton"), colors.selected_border_color));
+    }
+  }
+  const QSignalBlocker blocker(picker);
+  SetComboCurrentData(picker, matching);
+}
+#endif  // _WIN32 || __APPLE__
 
 void SetCandidatePaletteButtonsFromProto(
     QObject* parent, const QString& prefix,
@@ -3997,6 +4111,289 @@ class ModeIndicatorPreviewWidget final : public QWidget {
 };
 #endif  // _WIN32
 
+#if defined(_WIN32) || defined(__APPLE__)
+// Qt paints the preview, but v7 geometry and contrast policy are shared with
+// the native renderer. Never create a native renderer window or save config
+// while editing. Use measured sample text rather than a fixed-size mockup.
+void PaintRefinedCandidatePreview(
+    QPainter& painter, const QRectF& available, const QFont& base_font,
+    const CandidateWindowPaletteDefaults& palette, bool suggestion,
+    int size_percent, int corner, int opacity, int spread, int shadow_opacity,
+    int distance, int angle, const CandidatePresentation& presentation) {
+  namespace appearance = renderer::candidate_appearance;
+  const auto mode = appearance::NormalizeSelectionMode(presentation.selection_style());
+  const uint32_t preferred_selection_color = presentation.has_selection_color()
+      ? presentation.selection_color() : palette.selected_border_color;
+  renderer::RendererStyle style;
+  renderer::RendererStyleHandler::GetDefaultRendererStyle(&style);
+  renderer::RendererStyleHandler::ApplyCandidateWindowSize(
+      std::clamp(size_percent, 80, 300), &style);
+  const auto role_font = [&](const renderer::RendererStyle::TextStyle& role,
+                             bool candidate, double factor = 1.0) {
+    QFont font = base_font;
+    if (!candidate) {
+      font.setWeight(QFont::Normal);
+    }
+    if (role.has_font_size() && role.font_size() > 0) {
+      font.setPixelSize(std::max(1, static_cast<int>(
+          std::lround(role.font_size() * factor))));
+    } else if (factor != 1.0) {
+      const QFontMetricsF metrics(font);
+      font.setPixelSize(std::max(1, static_cast<int>(
+          std::lround(metrics.height() * factor))));
+    }
+    return font;
+  };
+  const QFont value_font = role_font(style.candidate_style(), true);
+  const QFont shortcut_font = role_font(style.shortcut_style(), false);
+  const QFont description_font = role_font(style.description_style(), false);
+  const QFont footer_font = role_font(style.footer_style(), false);
+  const QFont label_font = role_font(style.footer_style(), false,
+                                     appearance::kFooterLabelFontScale);
+  const auto measure = [](const QFont& font, const QString& text) {
+    const QFontMetricsF metrics(font);
+    return Size(static_cast<int>(std::ceil(metrics.horizontalAdvance(text))),
+                static_cast<int>(std::ceil(metrics.height())));
+  };
+  const auto to_qrect = [](const Rect& rect) {
+    return QRectF(rect.Left(), rect.Top(), rect.Width(), rect.Height());
+  };
+  constexpr int kRows = 3;
+  enum Column { kAccent, kShortcut, kGap1, kValue, kGap2, kDescription,
+                kMarker, kColumns };
+  const QString values[kRows] = {QStringLiteral("愛する"),
+                                 QStringLiteral("会いする"),
+                                 QStringLiteral("あいする")};
+  const QString description = QStringLiteral("ひらがな");
+#ifdef __APPLE__
+  const QString label = suggestion
+      ? QStringLiteral("control+fn+deleteで履歴から削除")
+      : QString();
+  constexpr int edge = 0;  // Native Mac layout has no extra body edge row.
+#else
+  const QString label = suggestion ? QStringLiteral("Ctrl+Delで履歴削除")
+                                   : QStringLiteral("Ctrl+Delで候補非表示");
+  const int edge = suggestion ? appearance::kCompactBodyEdgePadding
+                              : appearance::kBodyEdgePadding;
+#endif
+  const QString index = QStringLiteral("1/6");
+  const int border = appearance::CandidateChromeSafeInset(corner, 1);
+  const int base_padding = std::max({0, style.row_rect_padding(),
+      suggestion ? 0 : appearance::kHorizontalConversionPadding});
+  const int padding = appearance::CandidateSelectionHorizontalPadding(
+      base_padding, 1.0, mode);
+  renderer::TableLayout layout;
+  layout.Initialize(kRows, kColumns);
+  layout.SetWindowBorder(border);
+  layout.SetRowRectPadding(padding, appearance::AdjustCandidateSpacing(
+      base_padding, presentation.spacing_adjustment(), 1.0, mode,
+      appearance::CandidateStandardSpacingAdjustment(
+          /*vertical=*/false, /*conversion=*/!suggestion)));
+  layout.SetVScrollBar(appearance::CandidateScrollbarReservation(
+      std::max(1, style.scrollbar_width()), appearance::kScrollbarExtraWidth,
+      appearance::kScrollbarMinimumVisibleWidth, appearance::kScrollbarInset));
+  layout.EnsureHeaderSize(Size(0, edge));
+  if (mode == appearance::SelectionMode::kAccent) {
+    layout.EnsureCellSize(kAccent, Size(appearance::kAccentGutter, 0));
+  }
+#ifdef __APPLE__
+  // Mirror CandidateView's logical-point metrics; Qt's rasterization remains
+  // illustrative. AppKit pads text cells using the renderer TextStyle.
+  const auto measure_role = [&](const QFont& font, const QString& text,
+                                const renderer::RendererStyle::TextStyle& role) {
+    Size size = measure(font, text);
+    size.width += role.left_padding() + role.right_padding();
+    return size;
+  };
+  layout.EnsureCellSize(kGap1, measure(
+      role_font(style.gap1_style(), false), QStringLiteral(" ")));
+  for (int i = 0; i < kRows; ++i) {
+    layout.EnsureCellSize(kShortcut, measure_role(shortcut_font,
+        QString::number(i + 1), style.shortcut_style()));
+    layout.EnsureCellSize(kValue, measure_role(value_font,
+        values[i] + QStringLiteral("  "), style.candidate_style()));
+  }
+  layout.EnsureCellSize(kDescription, measure_role(description_font,
+      description, style.description_style()));
+  layout.EnsureColumnsWidth(kValue, kDescription,
+      measure(value_font, QString::fromStdString(
+          style.column_minimum_width_string())).width);
+#else
+  layout.EnsureCellSize(kGap1, measure(value_font, QStringLiteral(" ")));
+  layout.EnsureCellSize(kGap2, measure(value_font, QStringLiteral("   ")));
+  for (int i = 0; i < kRows; ++i) {
+    layout.EnsureCellSize(kShortcut, measure(shortcut_font,
+        QStringLiteral(" %1 ").arg(i + 1)));
+    layout.EnsureCellSize(kValue, measure(value_font, values[i]));
+  }
+  layout.EnsureCellSize(kDescription,
+                        measure(description_font, description + QStringLiteral(" ")));
+#endif
+  layout.EnsureCellSize(kMarker, Size(
+      appearance::CandidateInformationMarkerReservation(
+          appearance::kInformationMarkerThickness,
+          appearance::kInformationMarkerTrailingGap,
+          appearance::kInformationMarkerTextGap, padding), 0));
+#ifdef __APPLE__
+  const Size label_size = label.isEmpty() ? Size() : measure_role(
+      label_font, label, style.footer_style());
+  const Size index_size = measure_role(footer_font, index, style.footer_style());
+  const int label_gap = label.isEmpty() ? 0 : appearance::kFooterHorizontalPadding;
+#else
+  const Size label_size = measure(label_font, QStringLiteral(" ") + label + QStringLiteral(" "));
+  const Size index_size = measure(footer_font, index);
+  constexpr int label_gap = 0;
+#endif
+  Size footer_size = appearance::PadCandidateFooter(
+      Size(label_size.width + label_gap + index_size.width,
+           std::max(label_size.height, index_size.height)),
+      appearance::kFooterHorizontalPadding,
+      appearance::kFooterVerticalPadding,
+      appearance::kFooterSeparatorHeight);
+  footer_size.height += edge;
+  layout.EnsureFooterSize(footer_size);
+  layout.FreezeLayout();
+  const Size size = layout.GetTotalSize();
+  if (size.width <= 0 || size.height <= 0 || available.isEmpty()) {
+    return;
+  }
+  // Account for the shadow when fitting the complete natural layout. The
+  // sample is scaled as a whole, including font, corner and marker metrics.
+  const int shadow_extent = spread > 0 && shadow_opacity > 0
+      ? spread + distance : 0;
+  const double scale = std::min({1.20,
+      available.width() / (size.width + 2.0 * shadow_extent),
+      available.height() / (size.height + 2.0 * shadow_extent)});
+  painter.save();
+  painter.translate(available.center());
+  painter.scale(scale, scale);
+  painter.translate(-size.width / 2.0, -size.height / 2.0);
+  const QRectF window(0, 0, size.width, size.height);
+  const double radius = std::clamp<double>(corner, 0.0,
+      std::min(size.width, size.height) / 2.0);
+  const double radians = angle * 3.141592653589793 / 180.0;
+  const double dx = std::cos(radians) * distance;
+  const double dy = std::sin(radians) * distance;
+  // Shadow and font rasterization remain illustrative, as in the old preview.
+  for (int i = std::min(spread, 16); i >= 1; --i) {
+    QColor shade = Qt::black;
+    shade.setAlpha(std::clamp(shadow_opacity * 255 /
+        (100 * std::max(1, std::min(spread, 16))), 0, 255));
+    painter.setPen(Qt::NoPen);
+    painter.setBrush(shade);
+    painter.drawRoundedRect(window.adjusted(-i, -i, i, i).translated(dx, dy),
+                            radius + i, radius + i);
+  }
+  painter.setOpacity(opacity / 100.0);
+  const auto rounded = [&](const Rect& r, int radius, uint32_t rgb) {
+    if (r.IsRectEmpty()) return;
+    painter.setPen(Qt::NoPen);
+    painter.setBrush(RgbHexToQColor(rgb));
+    painter.drawRoundedRect(to_qrect(r), radius, radius);
+  };
+  const uint32_t frame = appearance::ResolveSelectionContrastColor(
+      palette.border_color, palette.background_color, appearance::kFrameContrast);
+  painter.setPen(QPen(RgbHexToQColor(frame), 1));
+  painter.setBrush(RgbHexToQColor(palette.background_color));
+  painter.drawRoundedRect(window.adjusted(0.5, 0.5, -0.5, -0.5), radius, radius);
+  QPainterPath clip;
+  clip.addRoundedRect(window.adjusted(1, 1, -1, -1),
+                      std::max(0.0, radius - 1), std::max(0.0, radius - 1));
+  painter.setClipPath(clip);
+  painter.fillRect(to_qrect(layout.GetColumnRect(kShortcut)),
+                   RgbHexToQColor(palette.shortcut_background_color));
+  const auto selection = appearance::MakeCandidateSelectionGeometry(
+      layout.GetRowRect(0), false, layout.GetColumnRect(kAccent).Right(),
+      appearance::kSelectionHorizontalInset, appearance::kSelectionVerticalInset,
+      appearance::kSelectionAccentMargin,
+      mode == appearance::SelectionMode::kAccent ? appearance::kSelectionAccentThickness : 0,
+      appearance::kSelectionTextGap, appearance::kSelectionRadius);
+  if (mode != appearance::SelectionMode::kOutline) {
+    rounded(selection.background, selection.radius, palette.selected_background_color);
+  }
+  if (mode == appearance::SelectionMode::kOutline) {
+    const auto inner = appearance::MakeCandidateSelectionInterior(selection, 1);
+    rounded(selection.background, selection.radius,
+        appearance::ResolveSelectionContrastColor(preferred_selection_color,
+            palette.selected_background_color, appearance::kSelectionOutlineContrast));
+    rounded(inner.background, inner.radius, palette.selected_background_color);
+  } else if (mode == appearance::SelectionMode::kAccent && !selection.accent.IsRectEmpty()) {
+    rounded(selection.accent, appearance::CandidateScrollbarRadius(selection.accent),
+        appearance::ResolveSelectionAccent(preferred_selection_color,
+                                          palette.selected_background_color));
+  }
+  const auto draw_text = [&](const Rect& rect, const QFont& font,
+                             uint32_t color, int alignment, const QString& text) {
+    painter.setFont(font);
+    painter.setPen(RgbHexToQColor(color));
+    painter.drawText(to_qrect(rect), alignment | Qt::AlignVCenter |
+                     Qt::TextSingleLine, text);
+  };
+  for (int i = 0; i < kRows; ++i) {
+    draw_text(layout.GetCellRect(i, kShortcut), shortcut_font,
+              palette.shortcut_text_color, Qt::AlignHCenter, QString::number(i + 1));
+    draw_text(layout.GetCellRect(i, kValue), value_font, palette.text_color,
+              Qt::AlignLeft, values[i]);
+  }
+  draw_text(layout.GetCellRect(2, kDescription), description_font,
+            palette.description_text_color, Qt::AlignLeft, description);
+  const Rect marker = appearance::MakeCandidateInformationMarkerRect(
+      layout.GetRowRect(0), false, appearance::kInformationMarkerThickness,
+      appearance::kInformationMarkerTrailingGap,
+      appearance::kInformationMarkerCrossInset);
+  rounded(marker, appearance::CandidateScrollbarRadius(marker),
+#ifdef __APPLE__
+          palette.selected_border_color);
+#else
+          palette.scrollbar_indicator_color);
+#endif
+  const auto scrollbar = appearance::MakeCandidateScrollbarGeometry(
+      layout.GetVScrollBarRect(), false, 0, appearance::kScrollbarInset,
+      0, kRows - 1, 6);
+  rounded(scrollbar.track, appearance::CandidateScrollbarRadius(scrollbar.track),
+          palette.scrollbar_background_color);
+  rounded(scrollbar.thumb, appearance::CandidateScrollbarRadius(scrollbar.thumb),
+          appearance::ResolveSelectionContrastColor(
+              palette.scrollbar_indicator_color, palette.scrollbar_background_color,
+              appearance::kScrollbarThumbContrast));
+  Rect footer = layout.GetFooterRect();
+  footer.DeflateRect(0, edge, 0, 0);
+  const Rect separator = appearance::InsetCandidateFooter(
+      Rect(footer.Left(), footer.Top(), footer.Width(),
+           appearance::kFooterSeparatorHeight),
+      appearance::kFooterHorizontalPadding, 0);
+  painter.fillRect(to_qrect(separator), RgbHexToQColor(
+      appearance::ResolveSelectionContrastColor(palette.footer_border_color,
+          palette.background_color, appearance::kFooterSeparatorContrast)));
+  footer.DeflateRect(0, appearance::kFooterSeparatorHeight, 0, 0);
+  painter.fillRect(to_qrect(footer), RgbHexToQColor(palette.footer_background_color));
+  const auto footer_geometry = appearance::MakeCandidateFooterGeometry(
+      appearance::InsetCandidateFooter(footer, appearance::kFooterHorizontalPadding,
+                                       appearance::kFooterVerticalPadding),
+      Size(), index_size.width);
+#ifdef __APPLE__
+  // The footer gap is a reserved lane, not text padding. Keep text within
+  // its measured slot just as the native renderer does.
+  Rect label_rect = footer_geometry.label;
+  label_rect.DeflateRect(style.footer_style().left_padding(), 0,
+      style.footer_style().right_padding() + label_gap, 0);
+  Rect index_rect = footer_geometry.index;
+  index_rect.DeflateRect(style.footer_style().left_padding(), 0,
+      style.footer_style().right_padding(), 0);
+  if (!label.isEmpty() && !label_rect.IsRectEmpty()) {
+    draw_text(label_rect, label_font, palette.footer_text_color, Qt::AlignLeft, label);
+  }
+  draw_text(index_rect, footer_font, palette.footer_text_color, Qt::AlignRight, index);
+#else
+  draw_text(footer_geometry.label, label_font, palette.footer_text_color,
+            Qt::AlignLeft, QStringLiteral(" ") + label + QStringLiteral(" "));
+  draw_text(footer_geometry.index, footer_font, palette.footer_text_color,
+            Qt::AlignRight, index);
+#endif
+  painter.restore();
+}
+#endif  // _WIN32 || __APPLE__
+
 // A settings-only approximation of the renderer output.  This never creates
 // a renderer window or writes to ConfigHandler: it reads the unsaved Qt widgets.
 class RendererWindowAppearancePreview final : public QWidget {
@@ -4093,8 +4490,13 @@ class RendererWindowAppearancePreview final : public QWidget {
                ? QStringLiteral("suggestWindow")
                : QStringLiteral("rubyWindow"));
     const int size_percent = get_value(prefix + "SizePercentSpinBox", 100);
+    const auto& defaults = config::Config::default_instance();
     const int corner = get_value(prefix + "CornerRadiusSpinBox",
-                                 kind_ == Kind::kRuby ? 9 : 6);
+        kind_ == Kind::kCandidate
+            ? defaults.candidate_window_custom_corner_radius()
+            : kind_ == Kind::kSuggestion
+                ? defaults.suggest_window_custom_corner_radius()
+                : defaults.ruby_window_custom_corner_radius());
     const int opacity = get_value(prefix + "OpacityPercentSpinBox",
                                   kind_ == Kind::kRuby ? 90 : 100);
     const int spread = get_value(prefix + "ShadowSizeSpinBox", 5);
@@ -4128,6 +4530,34 @@ class RendererWindowAppearancePreview final : public QWidget {
         ? std::clamp(13.0 * size_factor, 10.4, 26.0)
         : std::clamp(10.0 * size_factor, 8.0, 18.0));
 
+#if defined(_WIN32) || defined(__APPLE__)
+    if (kind_ != Kind::kRuby) {
+      auto presentation = ReadCandidatePresentation(settings_, prefix);
+      if (target_theme != config::Config::RENDERER_WINDOW_COLOR_CUSTOM) {
+        presentation.clear_selection_color();
+      } else if (follows_candidate) {
+        const auto candidate = ReadCandidatePresentation(settings_, candidate_prefix);
+        if (candidate.has_selection_color()) {
+          presentation.set_selection_color(candidate.selection_color());
+        } else {
+          presentation.clear_selection_color();
+        }
+      }
+      PaintRefinedCandidatePreview(
+          painter, QRectF(rect()).adjusted(15, 28, -15, -10), text_font,
+          candidate_like, kind_ == Kind::kSuggestion, size_percent, corner,
+          opacity, spread, shadow_opacity, distance, angle, presentation);
+      painter.setPen(palette().color(QPalette::Text));
+      QFont label_font = font();
+      label_font.setPointSizeF(std::max(8.0, label_font.pointSizeF() - 1));
+      painter.setFont(label_font);
+      painter.drawText(QRectF(12, 6, width() - 24, 19),
+                       Qt::AlignLeft | Qt::AlignVCenter,
+                       StatusUiText("Preview (illustrative)", "プレビュー（表示例）"));
+      return;
+    }
+#endif  // _WIN32 || __APPLE__
+
     // The real Windows ruby window sizes itself to the measured reading text
     // plus horizontal/vertical padding, rather than using a fixed 225x60 box.
     // A short reading makes the representative live-conversion overlay clear.
@@ -4136,13 +4566,18 @@ class RendererWindowAppearancePreview final : public QWidget {
     const QFontMetricsF ruby_metrics(text_font);
     // Native ruby spacing uses 144 DPI as its design baseline. Qt measures
     // here in logical pixels, so normalize the spacing for the preview.
+#ifdef __APPLE__
+    constexpr double ruby_dpi_factor = 72.0 / 144.0;
+#else
     const double ruby_dpi_factor =
         std::clamp(logicalDpiX() / 144.0, 0.5, 2.0);
+#endif
     const double ruby_pad_x =
         get_value("rubyWindowHorizontalPaddingSpinBox", 14) *
         size_factor * ruby_dpi_factor;
     const double ruby_pad_y =
-        get_value("rubyWindowVerticalPaddingSpinBox", 6) *
+        get_value("rubyWindowVerticalPaddingSpinBox",
+                  defaults.ruby_window_vertical_padding()) *
         size_factor * ruby_dpi_factor;
     const double target_width = kind_ == Kind::kRuby
         ? ruby_metrics.horizontalAdvance(ruby_reading) + 2 * ruby_pad_x
@@ -4531,10 +4966,12 @@ void ConfigDialog::InitializeRendererAppearanceControls() {
   };
   candidate_layout->addRow(StatusUiText("Corner radius", "角丸"),
                  add_effect_spin("candidateWindowCornerRadiusSpinBox", 0, 24,
-                                 6, QStringLiteral(" px")));
+                     config::Config::default_instance().candidate_window_custom_corner_radius(),
+                     QStringLiteral(" px")));
   suggestion_layout->addRow(StatusUiText("Corner radius", "角丸"),
                  add_effect_spin("suggestWindowCornerRadiusSpinBox", 0, 24,
-                                 6, QStringLiteral(" px")));
+                     config::Config::default_instance().suggest_window_custom_corner_radius(),
+                     QStringLiteral(" px")));
   candidate_layout->addRow(StatusUiText("Opacity", "透明度"),
                  add_effect_spin("candidateWindowOpacityPercentSpinBox", 20,
                                  100, 100, QStringLiteral(" %")));
@@ -5651,13 +6088,16 @@ void ConfigDialog::InitializeRendererAppearanceControls() {
   add_row(1, tr("Candidate window"), "candidateWindowColorThemeComboBox",
           false, "candidateWindowSizePercentSpinBox",
           "candidateWindowCornerRadiusSpinBox",
-          "candidateWindowOpacityPercentSpinBox", 6, 100);
+          "candidateWindowOpacityPercentSpinBox",
+          config::Config::default_instance().candidate_window_custom_corner_radius(), 100);
   add_row(2, tr("Suggestion window"), "suggestWindowColorThemeComboBox", true,
           "suggestWindowSizePercentSpinBox", "suggestWindowCornerRadiusSpinBox",
-          "suggestWindowOpacityPercentSpinBox", 6, 100);
+          "suggestWindowOpacityPercentSpinBox",
+          config::Config::default_instance().suggest_window_custom_corner_radius(), 100);
   add_row(3, tr("Ruby window"), "rubyWindowColorThemeComboBox", true,
           "rubyWindowSizePercentSpinBox", "rubyWindowCornerRadiusSpinBox",
-          "rubyWindowOpacityPercentSpinBox", 9, 90);
+          "rubyWindowOpacityPercentSpinBox",
+          config::Config::default_instance().ruby_window_custom_corner_radius(), 90);
   for (int row = 0; row <= 3; ++row) {
     grid->setRowMinimumHeight(row, 24);
     grid->setRowStretch(row, 0);
@@ -5700,7 +6140,8 @@ void ConfigDialog::InitializeRendererAppearanceControls() {
   add_ruby_spacing_spin(
       1, tr("Vertical padding"),
       tr("Space between the ruby text and the top and bottom window edges."),
-      "rubyWindowVerticalPaddingSpinBox", 24, 6);
+      "rubyWindowVerticalPaddingSpinBox", 24,
+      config::Config::default_instance().ruby_window_vertical_padding());
   add_ruby_spacing_spin(
       2, tr("Distance from input text"),
       tr("Distance between the ruby window and the text being composed."),
@@ -5871,7 +6312,11 @@ void ConfigDialog::InitializeRendererAppearanceControls() {
         tr("Background"),
         tr("Text"),
         tr("Selected background"),
+#if defined(_WIN32) || defined(__APPLE__)
+        StatusUiText("Selection base color", "選択境界の基本色"),
+#else
         tr("Selected border"),
+#endif  // _WIN32 || __APPLE__
         tr("Border"),
         tr("Shortcut text"),
         tr("Shortcut background"),
@@ -5889,6 +6334,19 @@ void ConfigDialog::InitializeRendererAppearanceControls() {
                          static_cast<int>(i % 2), prefix,
                          kCandidatePaletteButtonNames[i], labels[i]);
     }
+#if defined(_WIN32) || defined(__APPLE__)
+    auto* decoration = add_palette_button(
+        palette_grid, 6, 1, prefix, "SelectionColorButton",
+        StatusUiText("Accent color", "アクセントの色"));
+    SetColorButton(decoration, kLightCandidatePalette.selected_border_color);
+    decoration->setProperty("selectionColorExplicit", false);
+    decoration->setToolTip(StatusUiText(
+        "Low contrast colors are automatically adjusted for visibility.",
+        "視認性を確保するため、コントラストが低い色は描画時に自動補正します。"));
+    auto* decoration_label = qobject_cast<QLabel*>(palette_grid->itemAtPosition(6, 2)->widget());
+    CHECK(decoration_label != nullptr);
+    decoration_label->setObjectName(prefix + "SelectionColorLabel");
+#endif  // _WIN32 || __APPLE__
     palette_grid->setColumnStretch(0, 1);
     palette_grid->setColumnStretch(2, 1);
     QHBoxLayout* load_layout = new QHBoxLayout();
@@ -6018,9 +6476,9 @@ void ConfigDialog::InitializeRendererAppearanceControls() {
                      appearance, row, 1);
     };
     add_field(0, StatusUiText("Color theme", "配色テーマ"), grid, 1);
-    add_field(1, StatusUiText("Size", "表示サイズ"), grid, 2);
-    add_field(2, StatusUiText("Corner radius", "角丸"), grid, 3);
-    add_field(3, StatusUiText("Opacity", "透明度"), grid, 4);
+    add_field(2, StatusUiText("Size", "表示サイズ"), grid, 2);
+    add_field(3, StatusUiText("Corner radius", "角丸"), grid, 3);
+    add_field(4, StatusUiText("Opacity", "透明度"), grid, 4);
     // Each window has its own font family. The candidate picker originates
     // in the existing .ui; the other two reuse the same font list builder.
     QComboBox* font_combo = nullptr;
@@ -6039,16 +6497,128 @@ void ConfigDialog::InitializeRendererAppearanceControls() {
     }
     appearance->addWidget(
         new QLabel(StatusUiText("Font family", "フォント"), appearance_box),
-        4, 0);
-    appearance->addWidget(font_combo, 4, 1);
+        5, 0);
+    appearance->addWidget(font_combo, 5, 1);
     font_combo->show();
     appearance->addWidget(
         new QLabel(StatusUiText("Font weight", "フォントの太さ"),
-                   appearance_box), 5, 0);
+                   appearance_box), 6, 0);
     move_from_grid(font_weight_layout, index, 1, appearance_box,
-                   appearance, 5, 1);
+                   appearance, 6, 1);
+#if defined(_WIN32) || defined(__APPLE__)
+    auto* preset_picker = new QComboBox(appearance_box);
+    preset_picker->setObjectName(prefix + "ColorPresetPicker");
+    preset_picker->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
+    preset_picker->setMinimumContentsLength(12);
+    preset_picker->setIconSize(QSize(42, 16));
+    preset_picker->addItem(StatusUiText("No preset applied", "プリセット未適用"), kThemePalettePreset);
+    preset_picker->addItem(StatusUiText("Custom colors", "カスタム"), kCustomPalettePreset);
+    preset_picker->setToolTip(StatusUiText(
+        "Loads the preset into editable custom colors. Other appearance settings stay unchanged.",
+        "プリセットの配色をカスタム配色に読み込みます。その他の外観設定は変わりません。"));
+    const auto& presets = renderer::candidate_appearance::kCandidateColorPresets;
+    for (int i = 0; i < static_cast<int>(std::size(presets)); ++i) {
+      const auto& preset = presets[i];
+      if (i == 13) preset_picker->insertSeparator(preset_picker->count());
+      QPixmap swatch(42, 16);
+      swatch.fill(RgbHexToQColor(preset.palette.background_color));
+      QPainter paint(&swatch);
+      paint.fillRect(14, 0, 14, 16,
+                     RgbHexToQColor(preset.palette.selected_background_color));
+      paint.fillRect(28, 0, 14, 16,
+                     RgbHexToQColor(preset.selection_color));
+      paint.setPen(RgbHexToQColor(preset.palette.border_color));
+      paint.drawRect(0, 0, 41, 15);
+      paint.end();
+      preset_picker->addItem(QIcon(swatch),
+                             StatusUiText(preset.english, preset.japanese), i);
+    }
+    appearance->addWidget(new QLabel(StatusUiText("Color presets", "配色プリセット"),
+                                      appearance_box), 1, 0);
+    appearance->addWidget(preset_picker, 1, 1);
+    QObject::connect(preset_picker, QOverload<int>::of(&QComboBox::activated),
+                     this, [this, prefix, preset_picker, index](int row) {
+      const QVariant data = preset_picker->itemData(row);
+      if (!data.isValid()) return;
+      const int id = data.toInt();
+      const auto& presets = renderer::candidate_appearance::kCandidateColorPresets;
+      if (id < 0 || id >= static_cast<int>(std::size(presets))) {
+        // The status entries are not load commands.
+        RefreshColorPresetPicker(this, prefix);
+        return;
+      }
+      const auto& colors = presets[id].palette;
+      // Set the entire palette before switching the mode, so repaint and
+      // the existing apply-button handlers always see the complete palette.
+      if (index == 2) {
+        SetRubyPaletteButtons(this, prefix,
+            {colors.background_color, colors.text_color, colors.border_color});
+      } else {
+        SetCandidatePaletteButtons(this, prefix, colors);
+        SetSelectionPaletteButton(this, prefix, presets[id].selection_color);
+      }
+      SetComboCurrentData(findChild<QComboBox*>(prefix + "ColorThemeComboBox"),
+                          config::Config::RENDERER_WINDOW_COLOR_CUSTOM);
+      UpdateRendererAppearanceControls();
+      EnableApplyButton();
+    });
+#endif  // _WIN32 || __APPLE__
     appearance->setColumnStretch(1, 1);
     editor_layout->addWidget(appearance_box);
+
+#if defined(_WIN32) || defined(__APPLE__)
+    if (index < 2) {
+      namespace appearance_metrics = renderer::candidate_appearance;
+      auto* presentation_box = new QGroupBox(
+          StatusUiText("Candidate presentation", "候補の表示スタイル"), editor);
+      auto* presentation_layout = new QGridLayout(presentation_box);
+      auto* spacing = new QSpinBox(presentation_box);
+      spacing->setObjectName(prefix + "SpacingAdjustmentSpinBox");
+      spacing->setRange(appearance_metrics::kMinSpacingAdjustment,
+                        appearance_metrics::kMaxSpacingAdjustment);
+#ifdef __APPLE__
+      spacing->setSuffix(QStringLiteral(" pt"));
+#else
+      spacing->setSuffix(QStringLiteral(" DIP"));
+#endif
+      spacing->setValue(0);
+      spacing->setToolTip(StatusUiText(
+          "Adjustment from the standard spacing, per side. Independent of font size.",
+          "標準の余白からの増減（片側）。横書きでは上下、縦書きでは左右の余白を調整します。"));
+      presentation_layout->addWidget(new QLabel(
+          StatusUiText("Spacing adjustment (0 = standard)", "候補間隔（0＝標準）"), presentation_box), 0, 0);
+      presentation_layout->addWidget(spacing, 0, 1, 1, 2);
+      auto* selection = new QComboBox(presentation_box);
+      selection->setObjectName(prefix + "SelectionStyleComboBox");
+      selection->addItem(StatusUiText("Background + accent", "背景＋アクセント"), 0);
+      selection->addItem(StatusUiText("Background only", "背景のみ"), 1);
+      selection->addItem(StatusUiText("Background + outline", "背景＋枠線"), 2);
+      presentation_layout->addWidget(new QLabel(
+          StatusUiText("Selection style", "選択スタイル"), presentation_box), 1, 0);
+      presentation_layout->addWidget(selection, 1, 1, 1, 2);
+      presentation_layout->setColumnStretch(1, 1);
+      editor_layout->addWidget(presentation_box);
+      auto* color_theme = findChild<QComboBox*>(prefix + "ColorThemeComboBox");
+      CHECK(color_theme != nullptr);
+      QObject::connect(color_theme, QOverload<int>::of(&QComboBox::activated),
+                       this, [this, prefix, color_theme](int) {
+        if (GetComboCurrentData(color_theme, -1) ==
+            config::Config::RENDERER_WINDOW_COLOR_CUSTOM) {
+          if (auto* button = FindButton(this, prefix + "SelectionColorButton")) {
+            button->setProperty("selectionColorExplicit", true);
+          }
+        }
+      });
+      QObject::connect(spacing, QOverload<int>::of(&QSpinBox::valueChanged),
+                       this, [this](int) { EnableApplyButton(); });
+      const auto changed = [this, prefix](int) {
+        UpdateCandidatePresentationControls(this, prefix);
+        EnableApplyButton();
+      };
+      QObject::connect(selection, QOverload<int>::of(&QComboBox::currentIndexChanged), this, changed);
+      UpdateCandidatePresentationControls(this, prefix);
+    }
+#endif  // _WIN32 || __APPLE__
 
     auto* shadow_box = new QGroupBox(StatusUiText("Shadow", "影"), editor);
     auto* shadow_layout = new QGridLayout(shadow_box);
@@ -7276,6 +7846,12 @@ void ConfigDialog::ConvertRendererAppearanceFromProto(
       config.suggest_window_custom_color_palette());
   SetRubyPaletteButtonsFromProto(this, QStringLiteral("rubyWindow"),
                                  config.ruby_window_custom_color_palette());
+#if defined(_WIN32) || defined(__APPLE__)
+  LoadCandidatePresentation(this, QStringLiteral("candidateWindow"),
+                            config.candidate_window_presentation());
+  LoadCandidatePresentation(this, QStringLiteral("suggestWindow"),
+                            config.suggest_window_presentation());
+#endif  // _WIN32 || __APPLE__
 
   if (QSpinBox* spin = FindSpinBox(this, "candidateWindowSizePercentSpinBox")) {
     spin->setValue(static_cast<int>(
@@ -7402,6 +7978,16 @@ void ConfigDialog::ConvertRendererAppearanceFromProto(
 
 void ConfigDialog::ConvertRendererAppearanceToProto(
     config::Config *config) const {
+#if defined(_WIN32) || defined(__APPLE__)
+  const auto candidate = ReadCandidatePresentation(this, QStringLiteral("candidateWindow"));
+  const auto suggestion = ReadCandidatePresentation(this, QStringLiteral("suggestWindow"));
+  if (config->has_candidate_window_presentation() || candidate.ByteSizeLong() != 0) {
+    SaveCandidatePresentation(candidate, config->mutable_candidate_window_presentation());
+  }
+  if (config->has_suggest_window_presentation() || suggestion.ByteSizeLong() != 0) {
+    SaveCandidatePresentation(suggestion, config->mutable_suggest_window_presentation());
+  }
+#endif  // _WIN32 || __APPLE__
 #if !defined(_WIN32) && !defined(__APPLE__)
   const int candidate_theme = GetComboCurrentData(
       FindComboBox(this, "candidateWindowColorThemeComboBox"),
@@ -7739,6 +8325,10 @@ void ConfigDialog::ResetRendererAppearanceControls() {
   SetCandidatePaletteButtons(this, QStringLiteral("suggestWindow"),
                              kLightCandidatePalette);
   SetRubyPaletteButtons(this, QStringLiteral("rubyWindow"), kLightRubyPalette);
+#if defined(_WIN32) || defined(__APPLE__)
+  LoadCandidatePresentation(this, QStringLiteral("candidateWindow"), CandidatePresentation());
+  LoadCandidatePresentation(this, QStringLiteral("suggestWindow"), CandidatePresentation());
+#endif  // _WIN32 || __APPLE__
 
   if (QSpinBox* spin = FindSpinBox(this, "candidateWindowSizePercentSpinBox")) {
     spin->setValue(100);
@@ -7758,13 +8348,13 @@ void ConfigDialog::ResetRendererAppearanceControls() {
                       kDefaultRendererFontWeight);
 
   if (QSpinBox* spin = FindSpinBox(this, "candidateWindowCornerRadiusSpinBox")) {
-    spin->setValue(6);
+    spin->setValue(config::Config::default_instance().candidate_window_custom_corner_radius());
   }
   if (QSpinBox* spin = FindSpinBox(this, "suggestWindowCornerRadiusSpinBox")) {
-    spin->setValue(6);
+    spin->setValue(config::Config::default_instance().suggest_window_custom_corner_radius());
   }
   if (QSpinBox* spin = FindSpinBox(this, "rubyWindowCornerRadiusSpinBox")) {
-    spin->setValue(9);
+    spin->setValue(config::Config::default_instance().ruby_window_custom_corner_radius());
   }
 
   if (QSpinBox* spin = FindSpinBox(this, "candidateWindowOpacityPercentSpinBox")) {
@@ -7782,7 +8372,7 @@ void ConfigDialog::ResetRendererAppearanceControls() {
   }
   if (QSpinBox* spin =
           FindSpinBox(this, "rubyWindowVerticalPaddingSpinBox")) {
-    spin->setValue(6);
+    spin->setValue(config::Config::default_instance().ruby_window_vertical_padding());
   }
   if (QSpinBox* spin = FindSpinBox(this, "rubyWindowCompositionGapSpinBox")) {
     spin->setValue(4);
@@ -7909,6 +8499,12 @@ void ConfigDialog::SelectRendererAppearanceColor() {
     return;
   }
   SetColorButton(button, QColorToRgbHex(selected_color));
+#if defined(_WIN32) || defined(__APPLE__)
+  if (button->objectName().endsWith(QStringLiteral("SelectionColorButton"))) {
+    button->setProperty("selectionColorExplicit", true);
+  }
+#endif  // _WIN32 || __APPLE__
+  UpdateRendererAppearanceControls();
   UpdateConversionStatusPreview();
   if (QWidget* preview = findChild<QWidget*>("modeIndicatorLivePreview")) {
     preview->repaint();
@@ -7926,7 +8522,11 @@ void ConfigDialog::LoadRendererLightAppearance() {
     SetRubyPaletteButtons(this, target, kLightRubyPalette);
   } else {
     SetCandidatePaletteButtons(this, target, kLightCandidatePalette);
+#if defined(_WIN32) || defined(__APPLE__)
+    SetSelectionPaletteButton(this, target, kLightCandidatePalette.selected_border_color);
+#endif  // _WIN32 || __APPLE__
   }
+  UpdateRendererAppearanceControls();
   EnableApplyButton();
 }
 
@@ -7940,7 +8540,11 @@ void ConfigDialog::LoadRendererDarkAppearance() {
     SetRubyPaletteButtons(this, target, kDarkRubyPalette);
   } else {
     SetCandidatePaletteButtons(this, target, kDarkCandidatePalette);
+#if defined(_WIN32) || defined(__APPLE__)
+    SetSelectionPaletteButton(this, target, kDarkCandidatePalette.selected_border_color);
+#endif  // _WIN32 || __APPLE__
   }
+  UpdateRendererAppearanceControls();
   EnableApplyButton();
 }
 
@@ -7960,7 +8564,13 @@ void ConfigDialog::LoadRendererCandidateAppearance() {
          candidate_palette.border_color});
   } else {
     SetCandidatePaletteButtons(this, target, candidate_palette);
+#if defined(_WIN32) || defined(__APPLE__)
+    SetSelectionPaletteButton(this, target, GetColorButtonRgb(
+        FindButton(this, QStringLiteral("candidateWindowSelectionColorButton")),
+        candidate_palette.selected_border_color));
+#endif  // _WIN32 || __APPLE__
   }
+  UpdateRendererAppearanceControls();
   EnableApplyButton();
 }
 
@@ -7997,6 +8607,16 @@ void ConfigDialog::UpdateRendererAppearanceControls() {
       QStringLiteral("rubyWindow"),
       GetComboCurrentData(FindComboBox(this, "rubyWindowColorThemeComboBox"),
                           custom_color) == custom_color);
+
+#if defined(_WIN32) || defined(__APPLE__)
+  UpdateCandidatePresentationControls(this, QStringLiteral("candidateWindow"));
+  UpdateCandidatePresentationControls(this, QStringLiteral("suggestWindow"));
+#endif  // _WIN32 || __APPLE__
+#if defined(_WIN32) || defined(__APPLE__)
+  RefreshColorPresetPicker(this, QStringLiteral("candidateWindow"));
+  RefreshColorPresetPicker(this, QStringLiteral("suggestWindow"));
+  RefreshColorPresetPicker(this, QStringLiteral("rubyWindow"));
+#endif  // _WIN32 || __APPLE__
 
   auto update_shadow_angle_enabled = [&](const char* distance_name,
                                          const char* angle_name) {

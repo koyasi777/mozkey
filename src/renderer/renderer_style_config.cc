@@ -37,6 +37,7 @@
 #include "config/config_handler.h"
 #include "protocol/config.pb.h"
 #include "protocol/renderer_command.pb.h"
+#include "renderer/candidate_appearance_metrics.h"
 #include "renderer/renderer_color_theme.h"
 #include "renderer/renderer_style_handler.h"
 #include "renderer/window_effect_util.h"
@@ -139,6 +140,34 @@ void ApplyPaletteToCandidateStyle(const CandidatePalette& palette,
       palette.footer_text_color(), palette.footer_background_color(),
       palette.footer_border_color(), palette.scrollbar_background_color(),
       palette.scrollbar_indicator_color(), style);
+}
+
+void ApplyCandidatePresentation(
+    const config::Config::CandidatePresentation& options,
+    ColorTheme theme,
+    const config::Config::CandidatePresentation& palette_options,
+    RendererStyle* style) {
+  namespace appearance = candidate_appearance;
+  using Presentation = config::Config::CandidatePresentation;
+  static_assert(static_cast<int>(Presentation::SELECTION_ACCENT) ==
+                static_cast<int>(appearance::SelectionMode::kAccent));
+  static_assert(static_cast<int>(Presentation::SELECTION_BACKGROUND) ==
+                static_cast<int>(appearance::SelectionMode::kBackground));
+  static_assert(static_cast<int>(Presentation::SELECTION_OUTLINE) ==
+                static_cast<int>(appearance::SelectionMode::kOutline));
+  style->set_candidate_spacing_adjustment(
+      appearance::ClampSpacingAdjustment(options.spacing_adjustment()));
+  style->set_candidate_selection_style(static_cast<int>(
+      appearance::NormalizeSelectionMode(options.selection_style())));
+  // The decoration is the 14th custom color. Built-in themes must not
+  // accidentally inherit a stored custom decoration. Follow-candidate uses
+  // the candidate palette, while spacing and selection mode stay independent.
+  if (theme == config::Config::RENDERER_WINDOW_COLOR_CUSTOM &&
+      palette_options.has_selection_color()) {
+    style->set_candidate_selection_color(palette_options.selection_color() & 0xffffff);
+  } else {
+    style->clear_candidate_selection_color();
+  }
 }
 
 void BuildCandidateLikeStyle(ColorTheme theme, const CandidatePalette& palette,
@@ -294,6 +323,17 @@ static void UpdateRendererStyleFromConfigImpl(
       suggest_font,
       shared_config->suggest_window_font_weight(),
       shared_config->suggest_window_size_percent(), &suggestion_style);
+
+  ApplyCandidatePresentation(shared_config->candidate_window_presentation(),
+                             candidate_color_theme,
+                             shared_config->candidate_window_presentation(),
+                             &candidate_style);
+  ApplyCandidatePresentation(shared_config->suggest_window_presentation(),
+                             suggest_color_theme,
+                             suggest_follows_candidate
+                                 ? shared_config->candidate_window_presentation()
+                                 : shared_config->suggest_window_presentation(),
+                             &suggestion_style);
 
   const uint32_t candidate_corner_radius =
       ClampCornerRadius(shared_config->candidate_window_custom_corner_radius());

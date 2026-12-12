@@ -38,6 +38,14 @@
 namespace mozc {
 namespace renderer {
 
+TEST(RendererStyleHandlerTest, RubyWindowStyleDefaults) {
+  const RendererStyleHandler::RubyWindowStyle style;
+  EXPECT_EQ(16u, style.corner_radius);
+  EXPECT_EQ(14u, style.horizontal_padding);
+  EXPECT_EQ(4u, style.vertical_padding);
+  EXPECT_EQ(4u, style.composition_gap);
+}
+
 TEST(RendererStyleHandlerTest, GetRendererStyle) {
   RendererStyle style;
   RendererStyleHandler::GetRendererStyle(&style);
@@ -173,6 +181,14 @@ TEST(RendererStyleHandlerTest, SetRendererWindowStylesSeparatesSuggestion) {
   RendererStyle suggestion_style;
   RendererStyleHandler::GetDefaultRendererStyle(&candidate_style);
   RendererStyleHandler::GetDefaultRendererStyle(&suggestion_style);
+  EXPECT_EQ(candidate_style.candidate_spacing_adjustment(), 0);
+  EXPECT_EQ(candidate_style.candidate_selection_style(), 0);
+  EXPECT_FALSE(candidate_style.has_candidate_selection_color());
+  candidate_style.set_candidate_spacing_adjustment(4);
+  candidate_style.set_candidate_selection_style(2);
+  candidate_style.set_candidate_selection_color(0);
+  suggestion_style.set_candidate_spacing_adjustment(-1);
+  suggestion_style.set_candidate_selection_style(1);
   RendererStyleHandler::ApplyCandidateWindowCustomColors(
       0x111111, 0x222222, 0x333333, 0x444444, 0x555555,
       0x666666, 0x777777, 0x888888, 0x999999, 0xaaaaaa,
@@ -214,6 +230,13 @@ TEST(RendererStyleHandlerTest, SetRendererWindowStylesSeparatesSuggestion) {
       RendererStyleHandler::RendererStyleType::kSuggestion,
       &actual_suggestion_style));
 
+  EXPECT_EQ(actual_candidate_style.candidate_spacing_adjustment(), 4);
+  EXPECT_EQ(actual_candidate_style.candidate_selection_style(), 2);
+  EXPECT_TRUE(actual_candidate_style.has_candidate_selection_color());
+  EXPECT_EQ(actual_candidate_style.candidate_selection_color(), 0u);
+  EXPECT_EQ(actual_suggestion_style.candidate_spacing_adjustment(), -1);
+  EXPECT_EQ(actual_suggestion_style.candidate_selection_style(), 1);
+  EXPECT_FALSE(actual_suggestion_style.has_candidate_selection_color());
   EXPECT_NE(Rgb(actual_candidate_style.candidate_style().background_color()),
             Rgb(actual_suggestion_style.candidate_style().background_color()));
   EXPECT_EQ(0x111111,
@@ -260,6 +283,16 @@ TEST(RendererStyleHandlerTest, SetRendererWindowStylesSeparatesSuggestion) {
   EXPECT_EQ(50u, RendererStyleHandler::GetCandidateWindowEffectStyle(
                       RendererStyleHandler::RendererStyleType::kSuggestion)
                       .shadow.opacity_percent);
+}
+
+TEST(RendererStyleHandlerTest, DefaultCornerRadiusAfterStyleReset) {
+  RendererStyle style;
+  RendererStyleHandler::GetDefaultRendererStyle(&style);
+  EXPECT_TRUE(RendererStyleHandler::SetRendererStyle(style));
+  EXPECT_EQ(13u, RendererStyleHandler::GetCandidateWindowCornerRadius(
+                     RendererStyleHandler::RendererStyleType::kCandidate));
+  EXPECT_EQ(9u, RendererStyleHandler::GetCandidateWindowCornerRadius(
+                    RendererStyleHandler::RendererStyleType::kSuggestion));
 }
 
 }  // namespace renderer

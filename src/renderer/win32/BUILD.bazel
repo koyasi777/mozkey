@@ -149,12 +149,39 @@ mozc_cc_library(
 )
 
 mozc_cc_library(
+    name = "candidate_selection_layout",
+    hdrs = ["candidate_selection_layout.h"],
+    tags = MOZC_TAGS.WIN_ONLY,
+    target_compatible_with = ["@platforms//os:windows"],
+    deps = ["//renderer:candidate_appearance_layout"],
+)
+
+mozc_cc_library(
+    name = "candidate_text_alignment",
+    hdrs = ["candidate_text_alignment.h"],
+    tags = MOZC_TAGS.WIN_ONLY,
+    target_compatible_with = ["@platforms//os:windows"],
+    deps = ["//base:coordinates"],
+)
+
+mozc_cc_library(
+    name = "candidate_window_chrome_layout",
+    hdrs = ["candidate_window_chrome_layout.h"],
+    tags = MOZC_TAGS.WIN_ONLY,
+    target_compatible_with = ["@platforms//os:windows"],
+    deps = ["//renderer:candidate_appearance_layout"],
+)
+
+mozc_cc_library(
     name = "candidate_window",
     srcs = ["candidate_window.cc"],
     hdrs = ["candidate_window.h"],
     tags = MOZC_TAGS.WIN_ONLY,
     target_compatible_with = ["@platforms//os:windows"],
     deps = [
+        ":candidate_selection_layout",
+        ":candidate_text_alignment",
+        ":candidate_window_chrome_layout",
         ":resource_h",
         ":text_renderer",
         ":vertical_candidate_layout",
@@ -170,6 +197,7 @@ mozc_cc_library(
         "//protocol:candidate_window_cc_proto",
         "//protocol:commands_cc_proto",
         "//protocol:renderer_cc_proto",
+        "//renderer:candidate_appearance_layout",
         "//renderer:renderer_style_handler",
         "//renderer:table_layout",
         "@com_google_absl//absl/log",
@@ -230,6 +258,7 @@ mozc_cc_library(
     target_compatible_with = ["@platforms//os:windows"],
     visibility = ["//visibility:private"],
     deps = [
+        ":candidate_text_alignment",
         ":win32_dpi_util",
         ":win32_font_util",
         "//base:coordinates",
@@ -238,6 +267,7 @@ mozc_cc_library(
         "//bazel/win32:dwrite",
         "//bazel/win32:gdi32",
         "//protocol:renderer_cc_proto",
+        "//renderer:candidate_appearance_layout",
         "//renderer:renderer_style_handler",
         "@com_google_absl//absl/log",
         "@com_google_absl//absl/types:span",
@@ -327,6 +357,8 @@ mozc_cc_library(
     tags = MOZC_TAGS.WIN_ONLY,
     target_compatible_with = ["@platforms//os:windows"],
     deps = [
+        ":candidate_selection_layout",
+        ":candidate_window_chrome_layout",
         ":text_renderer",
         ":vertical_infolist_layout",
         ":win32_dpi_util",
@@ -341,6 +373,7 @@ mozc_cc_library(
         "//protocol:candidate_window_cc_proto",
         "//protocol:commands_cc_proto",
         "//protocol:renderer_cc_proto",
+        "//renderer:candidate_appearance_layout",
         "//renderer:renderer_style_handler",
         "@com_microsoft_wil//:wil",
     ],
@@ -424,6 +457,43 @@ mozc_cc_test(
     deps = [
         ":cascading_window_layout",
         "//base:coordinates",
+        "//testing:gunit_main",
+    ],
+)
+
+mozc_cc_test(
+    name = "candidate_text_alignment_test",
+    srcs = ["candidate_text_alignment_test.cc"],
+    tags = MOZC_TAGS.WIN_ONLY,
+    target_compatible_with = ["@platforms//os:windows"],
+    deps = [
+        ":candidate_text_alignment",
+        "//base:coordinates",
+        "//testing:gunit_main",
+    ],
+)
+
+mozc_cc_test(
+    name = "candidate_window_chrome_layout_test",
+    srcs = ["candidate_window_chrome_layout_test.cc"],
+    tags = MOZC_TAGS.WIN_ONLY,
+    target_compatible_with = ["@platforms//os:windows"],
+    deps = [
+        ":candidate_window_chrome_layout",
+        "//base:coordinates",
+        "//testing:gunit_main",
+    ],
+)
+
+mozc_cc_test(
+    name = "candidate_selection_layout_test",
+    srcs = ["candidate_selection_layout_test.cc"],
+    tags = MOZC_TAGS.WIN_ONLY,
+    target_compatible_with = ["@platforms//os:windows"],
+    deps = [
+        ":candidate_selection_layout",
+        "//base:coordinates",
+        "//renderer:candidate_appearance_layout",
         "//testing:gunit_main",
     ],
 )
