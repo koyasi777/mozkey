@@ -4161,9 +4161,9 @@ void PaintRefinedCandidatePreview(
   constexpr int kRows = 3;
   enum Column { kAccent, kShortcut, kGap1, kValue, kGap2, kDescription,
                 kMarker, kColumns };
-  const QString values[kRows] = {QStringLiteral("愛する"),
-                                 QStringLiteral("会いする"),
-                                 QStringLiteral("あいする")};
+  const QString values[kRows] = {QStringLiteral("進める"),
+                                 QStringLiteral("勧める"),
+                                 QStringLiteral("すすめる")};
   const QString description = QStringLiteral("ひらがな");
 #ifdef __APPLE__
   const QString label = suggestion
