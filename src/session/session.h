@@ -279,6 +279,8 @@ class Session {
   bool ReportBug(mozc::commands::Command* command);
 
   void SetConfig(std::shared_ptr<const mozc::config::Config> config);
+  // For published ConfigHandler snapshots (no mutable aliases).
+  void SetConfigSnapshot(std::shared_ptr<const mozc::config::Config> config);
 
   void SetKeyMapManager(
       std::shared_ptr<const mozc::keymap::KeyMapManager> key_map_manager);
@@ -319,6 +321,9 @@ class Session {
 
  private:
   friend class SessionTestPeer;
+
+  void SetConfigInternal(std::shared_ptr<const mozc::config::Config> config,
+                         bool immutable_snapshot);
 
   struct PassiveSuggestionSnapshot {
     commands::CandidateWindow candidate_window;

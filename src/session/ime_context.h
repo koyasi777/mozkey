@@ -93,6 +93,8 @@ class ImeContext final {
   const commands::Request& GetRequest() const;
 
   void SetConfig(std::shared_ptr<const config::Config> config);
+  // The caller guarantees that no alias can mutate the published Config.
+  void SetConfigSnapshot(std::shared_ptr<const config::Config> config);
   const config::Config& GetConfig() const;
 
   void SetKeyMapManager(
@@ -125,6 +127,9 @@ class ImeContext final {
   commands::Output* mutable_output() { return &data_.output; }
 
  private:
+  void SetConfigInternal(std::shared_ptr<const config::Config> config,
+                         bool immutable_snapshot);
+
   // Separate copyable data and non-copyable data to
   // easily overload copy operator.
   struct CopyableData {

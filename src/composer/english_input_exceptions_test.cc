@@ -1,6 +1,8 @@
 #include "composer/english_input_exceptions.h"
 
+#include <memory>
 #include <string>
+#include <utility>
 
 #include "protocol/config.pb.h"
 #include "testing/gunit.h"
@@ -136,6 +138,41 @@ TEST(EnglishInputExceptionsTest, IndexedLookupPreservesFailClosedSemantics) {
   EXPECT_EQ(index.Find("githubno"), nullptr);
   EXPECT_EQ(index.Find("sushi"), nullptr);  // Never infer English.
   EXPECT_EQ(index.Find("github"), EnglishInputExceptions::Find(cfg, "github"));
+}
+
+TEST(EnglishInputExceptionsTest, ProperSuffixesRetainConfigOrder) {
+  config::Config cfg;
+  cfg.set_enable_english_input_exceptions(true);
+  const auto add = [&](const char* input, const char* preferred,
+                       Entry::Behavior behavior, bool enabled) {
+    auto* entry = cfg.add_english_input_exceptions();
+    entry->set_input(input);
+    entry->set_preferred(preferred);
+    entry->set_behavior(behavior);
+    entry->set_enabled(enabled);
+  };
+  add("bar", "Bar", Entry::AUTO_ASCII, true);
+  add("foobar", "Foo Bar", Entry::AUTO_ASCII, true);
+  add("ar", "AR", Entry::CANDIDATE_ONLY, true);
+  add("obar", "Obar", Entry::AUTO_ASCII, true);
+  add("obar", "Other", Entry::AUTO_ASCII, false);
+  add("oofoobar", "invalid\tvalue", Entry::AUTO_ASCII, true);
+  add("oobar", "Oobar", Entry::AUTO_ASCII, false);
+  auto snapshot = std::make_shared<const config::Config>(cfg);
+  const EnglishInputExceptions::Index index(snapshot);
+  snapshot.reset();  // The owning index retains all returned entries.
+  const auto matches = index.FindAutoAsciiSuffixes("xoofoobar");
+  ASSERT_EQ(matches.size(), 2);
+  EXPECT_EQ(matches[0]->input(), "bar");
+  EXPECT_EQ(matches[1]->input(), "foobar");
+  EXPECT_EQ(matches[1]->preferred(), "Foo Bar");
+  ASSERT_EQ(index.FindAutoAsciiSuffixes("foobar").size(), 1);
+  EXPECT_TRUE(index.FindAutoAsciiSuffixes("bar").empty());
+  EXPECT_TRUE(index.FindAutoAsciiSuffixes("xfoobaR").empty());
+  EXPECT_TRUE(index.FindAutoAsciiSuffixes("xfoob ar").empty());
+  cfg.set_enable_english_input_exceptions(false);
+  const EnglishInputExceptions::Index disabled(cfg);
+  EXPECT_TRUE(disabled.FindAutoAsciiSuffixes("xfoobar").empty());
 }
 
 TEST(EnglishInputExceptionsTest, IndexedLookupHandles4096AndRejects4097) {

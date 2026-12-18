@@ -266,7 +266,8 @@ void SessionHandler::UpdateSessions(
     if (!session) {
       continue;
     }
-    session->SetConfig(config_);
+    // ConfigHandler publishes a new Config rather than mutating an existing one.
+    session->SetConfigSnapshot(config_);
     session->SetKeyMapManager(key_map_manager_);
     session->SetRequest(request_);
     session->SetTable(table);

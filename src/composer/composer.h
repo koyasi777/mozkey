@@ -45,6 +45,7 @@
 #include "absl/types/span.h"
 #include "composer/composition.h"
 #include "composer/composition_input.h"
+#include "composer/english_input_exceptions.h"
 #include "composer/table.h"
 #include "composer/transliterators.h"
 #include "protocol/commands.pb.h"
@@ -69,7 +70,8 @@ class ComposerData {
                std::vector<commands::SessionCommand::CompositionEvent>
                    compositions_for_handwriting,
                bool suppress_language_aware_raw_input = false,
-               bool has_shifted_ascii_rescue_context = false);
+               bool has_shifted_ascii_rescue_context = false,
+               bool uses_custom_roman_table = false);
 
   // Copyable and movable.
   ComposerData(const ComposerData& other) = default;
@@ -90,6 +92,9 @@ class ComposerData {
   bool has_shifted_ascii_rescue_context() const {
     return has_shifted_ascii_rescue_context_;
   }
+
+  // The request config omits the table itself.
+  bool uses_custom_roman_table() const { return uses_custom_roman_table_; }
 
   // Returns input field type captured when ComposerData was created.
   // This is authoritative even if commands::Context omits input_field_type.
@@ -154,6 +159,7 @@ class ComposerData {
   transliteration::TransliterationType input_mode_ = transliteration::HIRAGANA;
   bool suppress_language_aware_raw_input_ = false;
   bool has_shifted_ascii_rescue_context_ = false;
+  bool uses_custom_roman_table_ = false;
   // Type of the input field to input texts.
   commands::Context::InputFieldType input_field_type_ =
       commands::Context::NORMAL;
@@ -228,6 +234,9 @@ class Composer final {
 
   void SetRequest(std::shared_ptr<const commands::Request> request);
   void SetConfig(std::shared_ptr<const config::Config> config);
+  // The caller guarantees this snapshot cannot be mutated through any alias.
+  // Unlike SetConfig, this permits retaining an index between key events.
+  void SetConfigSnapshot(std::shared_ptr<const config::Config> config);
 
   void SetInputMode(transliteration::TransliterationType mode);
   void SetTemporaryInputMode(transliteration::TransliterationType mode);
@@ -277,6 +286,12 @@ class Composer final {
   // Returns a submit string with user's preferences.  The difference
   // from the preedit string is the handling of the last 'n'.
   std::string GetStringForSubmission() const;
+
+  // Project visible automatic English runs without mutating the input buffer.
+  // Cursor positions are Unicode character boundaries, not byte offsets.
+  std::string PreferredEnglishSurface(std::string text,
+                                      size_t* cursor = nullptr,
+                                      bool inverse = false) const;
 
   // Returns a conversion query normalized ascii characters in half width
   std::string GetQueryForConversion() const;
@@ -352,6 +367,7 @@ class Composer final {
   // void Undo();
   void MoveCursorLeft();
   void MoveCursorRight();
+  void MoveCursorByVisibleStep(bool right);
   void MoveCursorToBeginning();
   void MoveCursorToEnd();
   void MoveCursorTo(uint32_t new_position);
@@ -436,6 +452,9 @@ class Composer final {
   }
 
  private:
+  std::string ProjectEnglishSurface(std::string text, size_t* cursor,
+                                    bool inverse, size_t* arrow_target) const;
+
   friend class ComposerTestPeer;
 
   bool ProcessCompositionInput(CompositionInput input);
@@ -482,6 +501,9 @@ class Composer final {
 
   std::shared_ptr<const commands::Request> request_;
   std::shared_ptr<const config::Config> config_;
+  // Shared by Composer copies (including undo/live-conversion snapshots).
+  // The index itself retains the immutable Config backing its string views.
+  std::shared_ptr<const EnglishInputExceptions::Index> english_exception_index_;
 
   // Though we would like to avoid shared object, Table is not copyable so
   // there is no other way to share them at this moment. The internal data

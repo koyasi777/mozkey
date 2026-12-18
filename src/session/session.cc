@@ -3946,6 +3946,15 @@ void Session::SetTable(std::shared_ptr<const composer::Table> table) {
 }
 
 void Session::SetConfig(std::shared_ptr<const config::Config> config) {
+  SetConfigInternal(std::move(config), false);
+}
+
+void Session::SetConfigSnapshot(std::shared_ptr<const config::Config> config) {
+  SetConfigInternal(std::move(config), true);
+}
+
+void Session::SetConfigInternal(std::shared_ptr<const config::Config> config,
+                                bool immutable_snapshot) {
   DCHECK(config);
   ClearUndoContext();
   if (config->use_auto_conversion() || suppress_live_conversion_) {
@@ -3964,7 +3973,11 @@ void Session::SetConfig(std::shared_ptr<const config::Config> config) {
       ClearLiveConversionState();
     }
   }
-  context_->SetConfig(std::move(config));
+  if (immutable_snapshot) {
+    context_->SetConfigSnapshot(std::move(config));
+  } else {
+    context_->SetConfig(std::move(config));
+  }
 }
 
 void Session::SetRequest(std::shared_ptr<const commands::Request> request) {
@@ -10045,7 +10058,9 @@ void Session::CommitHeadToFocusedSegmentsInternal(
 
 void Session::CommitCompositionDirectly(commands::Command* command) {
   const std::string composition = context_->composer().GetQueryForConversion();
-  const std::string conversion = context_->composer().GetStringForSubmission();
+  const auto& composer = context_->composer();
+  const std::string conversion =
+      composer.PreferredEnglishSurface(composer.GetStringForSubmission());
   CommitStringDirectly(composition, conversion, command);
 }
 
@@ -11118,7 +11133,7 @@ bool Session::MoveCursorRight(commands::Command* command) {
   if (CommitIfPassword(command)) {
     return true;
   }
-  context_->mutable_composer()->MoveCursorRight();
+  context_->mutable_composer()->MoveCursorByVisibleStep(/*right=*/true);
   ClearUndoContext();
   if (Suggest(command->input())) {
     Output(command);
@@ -11148,7 +11163,7 @@ bool Session::MoveCursorLeft(commands::Command* command) {
   if (CommitIfPassword(command)) {
     return true;
   }
-  context_->mutable_composer()->MoveCursorLeft();
+  context_->mutable_composer()->MoveCursorByVisibleStep(/*right=*/false);
   ClearUndoContext();
   if (Suggest(command->input())) {
     Output(command);
@@ -11194,8 +11209,11 @@ bool Session::MoveCursorTo(commands::Command* command) {
   if (CommitIfPassword(command)) {
     return true;
   }
-  context_->mutable_composer()->MoveCursorTo(
-      command->input().command().cursor_position());
+  size_t position = command->input().command().cursor_position();
+  const auto& composer = context_->composer();
+  composer.PreferredEnglishSurface(composer.GetStringForPreedit(), &position,
+                                   /*inverse=*/true);
+  context_->mutable_composer()->MoveCursorTo(position);
   ClearUndoContext();
   if (Suggest(command->input())) {
     Output(command);

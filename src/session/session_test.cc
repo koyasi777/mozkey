@@ -27913,6 +27913,197 @@ TEST_F(SessionTest, SetConfig) {
   EXPECT_TRUE(session_peer.undo_contexts_().empty());
 }
 
+TEST_F(SessionTest, PreferredEnglishSurfaceAndEnter) {
+  for (bool custom : {false, true}) {
+    auto cfg = config::ConfigHandler::GetProductDefaultConfig();
+    cfg.set_preedit_method(config::Config::ROMAN);
+    cfg.set_enable_english_input_exceptions(true);
+    cfg.set_auto_switch_composition_mode(false);
+    cfg.set_shift_key_mode_switch(config::Config::OFF);
+    cfg.set_use_auto_conversion(false);
+    cfg.set_use_live_conversion(false);
+    cfg.set_use_history_suggest(false);
+    cfg.set_use_dictionary_suggest(false);
+    if (custom) {
+      cfg.set_custom_roman_table(
+          "te\tて\nvn\tん\nci\tき\nrq\tりょ\ncu\tく\nq\tよ\n");
+    } else {
+      cfg.clear_english_input_exceptions();
+      const auto add = [&](const char* key, const char* value) {
+        auto* e = cfg.add_english_input_exceptions();
+        e->set_input(key);
+        e->set_preferred(value);
+        e->set_enabled(true);
+        e->set_behavior(config::Config::EnglishInputException::AUTO_ASCII);
+        return e;
+      };
+      add("github", "GitHub");
+      add("githubactions", "GitHub Actions");
+      add("visualstudio", "Visual Studio");
+      add("golang", "Go");
+      add("chrome", "Chrome");
+      add("chromeos", "ChromeOS")->set_behavior(
+          config::Config::EnglishInputException::CANDIDATE_ONLY);
+      add("abcdef", "X");
+      add("example", "Example")->set_behavior(
+          config::Config::EnglishInputException::CANDIDATE_ONLY);
+      add("testing", "Testing")->set_enabled(false);
+    }
+    MockEngine engine;
+    auto converter = CreateEngineConverterMock(&engine);
+    Session session(engine);
+    InitSessionToPrecomposition(&session);
+    session.SetConfigSnapshot(std::make_shared<const config::Config>(cfg));
+    auto table = std::make_shared<composer::Table>();
+    ASSERT_TRUE(table->InitializeWithRequestAndConfig(
+        commands::Request::default_instance(), cfg));
+    session.SetTable(table);
+    commands::Command command;
+    const auto type = [&](const std::string& keys) {
+      for (char ch : keys) {
+        ASSERT_TRUE(SendKey(std::string(1, ch), &session, &command));
+      }
+    };
+    const auto check = [&](const std::string& raw, const std::string& value) {
+      SCOPED_TRACE(raw);
+      std::string shown;
+      for (const auto& seg : command.output().preedit().segment()) {
+        shown += seg.value();
+      }
+      EXPECT_EQ(shown, value);
+      EXPECT_EQ(session.context().composer().GetRawString(), raw);
+      ASSERT_TRUE(SendKey("Enter", &session, &command));
+      ASSERT_TRUE(command.output().has_result());
+      EXPECT_EQ(command.output().result().value(), value);
+    };
+    if (custom) {
+      type("tevnci");
+      check("tevnci", "てんき");
+      type("rqcu");
+      check("rqcu", "りょく");
+      continue;
+    }
+    type("chrome");
+    EXPECT_SINGLE_SEGMENT("Chrome", command);
+    type("os");
+    const std::string original = session.context().composer().GetStringForPreedit();
+    EXPECT_EQ(original, "chromeおｓ");
+    check("chromeos", original);
+    type("github");
+    EXPECT_SINGLE_SEGMENT("GitHub", command);
+    EXPECT_EQ(session.context().composer().GetQueryForConversion(), "github");
+    type("actions");
+    EXPECT_EQ(command.output().preedit().cursor(), 14);
+    check("githubactions", "GitHub Actions");
+    type("github");
+    ASSERT_TRUE(SendKey("Backspace", &session, &command));
+    EXPECT_EQ(session.context().composer().GetRawString(), "githu");
+    type("b");
+    EXPECT_SINGLE_SEGMENT("GitHub", command);
+    check("github", "GitHub");
+    type("korehagithubdesu");
+    check("korehagithubdesu", "これはGitHubです");
+    type("visualstudio");
+    EXPECT_EQ(command.output().preedit().cursor(), 13);
+    ASSERT_TRUE(SendKey("Left", &session, &command));
+    EXPECT_EQ(command.output().preedit().cursor(), 12);
+    EXPECT_SINGLE_SEGMENT("Visual Studio", command);
+    ASSERT_TRUE(SendKey("Right", &session, &command));
+    EXPECT_EQ(command.output().preedit().cursor(), 13);
+    EXPECT_SINGLE_SEGMENT("Visual Studio", command);
+    check("visualstudio", "Visual Studio");
+    type("golang");
+    EXPECT_EQ(command.output().preedit().cursor(), 2);
+    for (size_t i : {1, 0, 1, 2}) {
+      const auto& input = session.context().composer();
+      ASSERT_TRUE(SendKey(input.GetCursor() > i * 3 ? "Left" : "Right",
+                          &session, &command));
+      EXPECT_EQ(command.output().preedit().cursor(), i);
+      EXPECT_EQ(session.context().composer().GetCursor(), i * 3);
+      EXPECT_EQ(session.context().composer().GetRawString(), "golang");
+    }
+    check("golang", "Go");
+    type("abcdef");
+    ASSERT_TRUE(SendKey("Left", &session, &command));
+    EXPECT_EQ(command.output().preedit().cursor(), 0);
+    ASSERT_TRUE(SendKey("Right", &session, &command));
+    EXPECT_EQ(command.output().preedit().cursor(), 1);
+    check("abcdef", "X");
+    for (const std::string key : {"example", "testing"}) {
+      type(key);
+      const auto& input = session.context().composer();
+      EXPECT_EQ(input.GetRawString(), key);
+      EXPECT_EQ(input.PreferredEnglishSurface(key), key);
+      ASSERT_TRUE(SendKey("Enter", &session, &command));
+    }
+    // An explicit switch to ASCII must keep the literal spelling.
+    auto* literal = session.get_internal_composer_only_for_unittest();
+    literal->Reset();
+    literal->SetInputMode(transliteration::HALF_ASCII);
+    for (char ch : std::string("github")) {
+      commands::KeyEvent event;
+      event.set_key_code(ch);
+      ASSERT_TRUE(literal->InsertCharacterKeyEvent(event));
+    }
+    EXPECT_EQ(literal->GetRawString(), "github");
+    EXPECT_EQ(literal->PreferredEnglishSurface(literal->GetStringForPreedit()),
+              "github");
+  }
+}
+
+TEST_F(SessionTest, EnglishConfigSnapshotPreservesSharingAndRefreshesRules) {
+  config::Config value;
+  value.set_preedit_method(config::Config::ROMAN);
+  value.set_auto_switch_composition_mode(false);
+  value.set_enable_english_input_exceptions(true);
+  value.set_shift_key_mode_switch(config::Config::OFF);
+  value.set_use_auto_conversion(false);
+  value.set_use_live_conversion(false);
+  auto* entry = value.add_english_input_exceptions();
+  entry->set_input("github");
+  entry->set_preferred("GitHub");
+  entry->set_behavior(config::Config::EnglishInputException::AUTO_ASCII);
+  entry->set_enabled(true);
+
+  MockEngine engine;
+  std::shared_ptr<MockConverter> converter = CreateEngineConverterMock(&engine);
+  Session session(engine);
+  auto table = std::make_shared<composer::Table>();
+  ASSERT_TRUE(table->InitializeWithRequestAndConfig(
+      commands::Request::default_instance(), value));
+  session.SetTable(table);
+  auto* composer = session.get_internal_composer_only_for_unittest();
+  const auto type = [&]() {
+    composer->Reset();
+    composer->SetInputMode(transliteration::HIRAGANA);
+    for (char ch : std::string("korehagithubdesu")) {
+      commands::KeyEvent key;
+      key.set_key_code(ch);
+      EXPECT_TRUE(composer->InsertCharacterKeyEvent(key));
+    }
+    return composer->GetStringForPreedit();
+  };
+
+  auto published = std::make_shared<const config::Config>(value);
+  session.SetConfigSnapshot(published);
+  EXPECT_EQ(&session.context().GetConfig(), published.get());
+  EXPECT_EQ(type(), "これはgithubです");
+  value.mutable_english_input_exceptions(0)->set_enabled(false);
+  auto replacement = std::make_shared<const config::Config>(value);
+  session.SetConfigSnapshot(replacement);
+  EXPECT_EQ(&session.context().GetConfig(), replacement.get());
+  EXPECT_NE(type(), "これはgithubです");
+  session.SetConfigSnapshot(published);
+  EXPECT_EQ(type(), "これはgithubです");
+
+  auto borrowing = std::make_shared<config::Config>(value);
+  session.SetConfig(borrowing);
+  EXPECT_EQ(&session.context().GetConfig(), borrowing.get());
+  EXPECT_NE(type(), "これはgithubです");
+  borrowing->mutable_english_input_exceptions(0)->set_enabled(true);
+  EXPECT_EQ(type(), "これはgithubです");
+}
+
 TEST_F(SessionTest, ClearCompositionByBackspace) {
   // The internal candidate list should be cleared when the composition is
   // cleared by backspace.

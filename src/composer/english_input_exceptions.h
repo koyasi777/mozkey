@@ -2,6 +2,10 @@
 #ifndef MOZC_COMPOSER_ENGLISH_INPUT_EXCEPTIONS_H_
 #define MOZC_COMPOSER_ENGLISH_INPUT_EXCEPTIONS_H_
 
+#include <cstddef>
+#include <memory>
+#include <vector>
+
 #include "absl/container/flat_hash_map.h"
 #include "absl/strings/string_view.h"
 #include "protocol/config.pb.h"
@@ -24,16 +28,28 @@ class EnglishInputExceptions final {
                            absl::string_view raw);
 
   // Build once when several entries must be checked in the same operation.
-  // Keys refer to the supplied Config; the Config must outlive this index.
+  // Keys refer to the supplied Config; it must remain unchanged and outlive
+  // the borrowing index. The shared_ptr overload retains an immutable snapshot.
   // Invalid/disabled entries never match, and even disabled duplicates make
   // their input ambiguous. No probabilistic or implicit matching occurs.
   class Index final {
    public:
     explicit Index(const config::Config& config);
+    explicit Index(std::shared_ptr<const config::Config> config);
     const Entry* Find(absl::string_view raw) const;
 
+    // Proper lowercase ASCII suffixes only, in original Config row order.
+    // Do not replace this order with longest-match semantics.
+    std::vector<const Entry*> FindAutoAsciiSuffixes(absl::string_view raw) const;
+
    private:
-    absl::flat_hash_map<absl::string_view, const Entry*> entries_;
+    struct IndexedEntry {
+      const Entry* entry;
+      size_t ordinal;
+    };
+    std::shared_ptr<const config::Config> config_owner_;
+    absl::flat_hash_map<absl::string_view, IndexedEntry> entries_;
+    size_t max_input_length_ = 0;
   };
 };
 

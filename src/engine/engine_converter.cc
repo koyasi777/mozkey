@@ -1586,7 +1586,8 @@ void EngineConverter::CommitPreedit(
     bool mark_preedit_as_reranked,
     const std::vector<std::string>& segment_keys) {
   const std::string key = composer.GetQueryForConversion();
-  const std::string preedit = composer.GetStringForSubmission();
+  const std::string preedit =
+      composer.PreferredEnglishSurface(composer.GetStringForSubmission());
   std::string normalized_preedit = TextNormalizer::NormalizeText(preedit);
   output::FillPreeditResult(preedit, &result_);
 

@@ -1824,6 +1824,55 @@ TEST_F(ConfigHandlerTest, EnglishFeatureUpgradeDefaultAndExplicitChoices) {
   }
 }
 
+TEST_F(ConfigHandlerTest, EnglishManagedCatalogRollback) {
+  using Entry = Config::EnglishInputException;
+  TempDirectory dir = testing::MakeTempDirectoryOrDie();
+  for (bool sync : {false, true}) {
+    ConfigHandler::SetConfigFileNameForTesting(FileUtil::JoinPath(
+        dir.path(), sync ? "managed.db" : "frozen.db"));
+    Config cfg;
+    cfg.set_enable_english_input_exceptions(true);
+    cfg.set_auto_update_english_presets(sync);
+    cfg.add_suppressed_english_preset_ids("github");
+    const auto add = [&](const char* key, const char* value, bool managed) {
+      auto* row = cfg.add_english_input_exceptions();
+      row->set_input(key);
+      row->set_preferred(value);
+      row->set_behavior(Entry::AUTO_ASCII);
+      row->set_enabled(managed);
+      if (managed) row->set_system_preset_id(key);
+    };
+    add("vnc", "VNC", true);
+    add("amd", "AMD", true);
+    add("iphone", "MyPhone", false);
+    add("visualstudio", "My Studio", false);
+    ConfigHandler::SetConfig(cfg);
+    ConfigHandler::Reload();
+    const Config saved = ConfigHandler::GetCopiedConfig();
+    int removed = 0, restored = 0, custom = 0;
+    for (const auto& e : saved.english_input_exceptions()) {
+      EXPECT_NE(e.input(), "github");
+      if (e.input() == "vnc") ++removed;
+      if (e.input() == "amd") {
+        ++restored;
+        EXPECT_EQ(e.behavior(), sync ? Entry::CANDIDATE_ONLY : Entry::AUTO_ASCII);
+      }
+      if (e.input() == "iphone" || e.input() == "visualstudio") {
+        ++custom;
+        EXPECT_TRUE(e.system_preset_id().empty());
+        EXPECT_FALSE(e.enabled());
+        EXPECT_EQ(e.preferred(), e.input() == "iphone" ? "MyPhone" : "My Studio");
+      }
+    }
+    EXPECT_EQ(removed, sync ? 0 : 1);
+    EXPECT_EQ(restored, 1);
+    EXPECT_EQ(custom, 2);
+    EXPECT_EQ(saved.auto_update_english_presets(), sync);
+    ASSERT_EQ(saved.suppressed_english_preset_ids_size(), 1);
+    EXPECT_EQ(saved.suppressed_english_preset_ids(0), "github");
+  }
+}
+
 TEST_F(ConfigHandlerTest, EnglishPresetsDefaultOnAndCatalogIsConservative) {
   const Config defaults = ConfigHandler::GetProductDefaultConfig();
   EXPECT_TRUE(defaults.enable_english_input_exceptions());

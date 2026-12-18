@@ -29,6 +29,12 @@
 
 // The main function of configure dialog for Mozc.
 
+#ifdef __APPLE__
+#include <CoreFoundation/CoreFoundation.h>
+#include <unistd.h>
+#include <QTimer>
+#endif
+
 #include <QApplication>
 #include <QDialog>
 #include <QStringList>
@@ -39,6 +45,31 @@
 #include "gui/base/singleton_window_helper.h"
 #include "gui/base/util.h"
 #include "gui/config_dialog/config_dialog.h"
+
+#ifdef __APPLE__
+namespace {
+void QueueEnglishEditor(mozc::gui::ConfigDialog* dialog) {
+  // Do not enter a modal event loop inside a system notification callback.
+  QTimer::singleShot(0, dialog, [dialog] {
+    if (!dialog->isVisible()) return;
+    if (auto* modal = QApplication::activeModalWidget()) {
+      modal->raise();
+      modal->activateWindow();
+      return;
+    }
+    dialog->raise();
+    dialog->activateWindow();
+    QMetaObject::invokeMethod(dialog, "EditEnglishInputExceptions",
+                              Qt::DirectConnection);
+  });
+}
+
+void OpenEnglishEditor(CFNotificationCenterRef, void* observer, CFStringRef,
+                       const void*, CFDictionaryRef) {
+  QueueEnglishEditor(static_cast<mozc::gui::ConfigDialog*>(observer));
+}
+}  // namespace
+#endif
 
 int RunConfigDialog(int argc, char *argv[]) {
   Q_INIT_RESOURCE(qrc_config_dialog);
@@ -59,5 +90,22 @@ int RunConfigDialog(int argc, char *argv[]) {
 
   mozc_config.show();
   mozc_config.raise();
+#ifdef __APPLE__
+  auto center = CFNotificationCenterGetDistributedCenter();
+  CFStringRef notification_name = CFStringCreateWithFormat(
+      nullptr, nullptr, CFSTR("org.mozc.Mozkey.OpenEnglishSpelling.%d"), getpid());
+  CFNotificationCenterAddObserver(center, &mozc_config, OpenEnglishEditor,
+                                  notification_name, nullptr,
+                                  CFNotificationSuspensionBehaviorDeliverImmediately);
+  if (qgetenv("MOZKEY_OPEN_ENGLISH_SPELLING") == "1") {
+    qunsetenv("MOZKEY_OPEN_ENGLISH_SPELLING");
+    QueueEnglishEditor(&mozc_config);
+  }
+  const int status = app->exec();
+  CFNotificationCenterRemoveObserver(center, &mozc_config, notification_name, nullptr);
+  CFRelease(notification_name);
+  return status;
+#else
   return app->exec();
+#endif
 }

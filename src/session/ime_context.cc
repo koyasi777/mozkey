@@ -69,6 +69,7 @@ ImeContext::CopyableData::CopyableData()
   DCHECK(request);
   DCHECK(config);
   DCHECK(key_map_manager);
+  composer.SetConfigSnapshot(config);
   key_event_transformer.ReloadConfig(*config);
 }
 
@@ -96,6 +97,16 @@ const commands::Request& ImeContext::GetRequest() const {
 }
 
 void ImeContext::SetConfig(std::shared_ptr<const config::Config> config) {
+  SetConfigInternal(std::move(config), false);
+}
+
+void ImeContext::SetConfigSnapshot(
+    std::shared_ptr<const config::Config> config) {
+  SetConfigInternal(std::move(config), true);
+}
+
+void ImeContext::SetConfigInternal(
+    std::shared_ptr<const config::Config> config, bool immutable_snapshot) {
   DCHECK(config);
   data_.config = std::move(config);
 
@@ -103,7 +114,11 @@ void ImeContext::SetConfig(std::shared_ptr<const config::Config> config) {
     converter_->SetConfig(data_.config);
   }
 
-  data_.composer.SetConfig(data_.config);
+  if (immutable_snapshot) {
+    data_.composer.SetConfigSnapshot(data_.config);
+  } else {
+    data_.composer.SetConfig(data_.config);
+  }
   data_.key_event_transformer.ReloadConfig(*data_.config);
 }
 
