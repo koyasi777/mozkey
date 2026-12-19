@@ -164,6 +164,8 @@
  */
 - (IBAction)configClicked:(id)sender;
 
+- (IBAction)englishSpellingClicked:(id)sender;
+
 /** dictionaryToolClicked: is called when the user clicks "Dictionary Tool..."  menu item.
  *
  * @param sender The sender of this request (unused).

@@ -1603,6 +1603,34 @@ NSString *TrimIncompleteZenzSurrogateEdges(NSString *text) {
   MacProcess::LaunchMozcTool("config_dialog");
 }
 
+- (IBAction)englishSpellingClicked:(id)sender {
+  NSString *directory =
+      [NSString stringWithUTF8String:mozc::MacUtil::GetServerDirectory().c_str()];
+  NSURL *url = [NSURL fileURLWithPath:
+      [directory stringByAppendingPathComponent:@"ConfigDialog.app"]];
+  NSWorkspaceOpenConfiguration *options = [NSWorkspaceOpenConfiguration configuration];
+  options.activates = YES;
+  NSArray<NSRunningApplication *> *previous = NSWorkspace.sharedWorkspace.runningApplications;
+  // Launch Services only supplies the environment to a new process.
+  options.environment = @{@"MOZKEY_OPEN_ENGLISH_SPELLING" : @"1"};
+  [[NSWorkspace sharedWorkspace]
+      openApplicationAtURL:url
+             configuration:options
+         completionHandler:^(NSRunningApplication *app, NSError *error) {
+           if (app == nil) {
+             NSLog(@"Mozkey: could not open ConfigDialog: %@", error);
+             return;
+           }
+           // A new instance already received the one-shot environment flag.
+           if (![previous containsObject:app]) return;
+           // A running preferences window keeps its unsaved configuration.
+           NSString *name = [NSString stringWithFormat:
+               @"org.mozc.Mozkey.OpenEnglishSpelling.%d", app.processIdentifier];
+           [[NSDistributedNotificationCenter defaultCenter]
+               postNotificationName:name object:nil userInfo:nil deliverImmediately:YES];
+         }];
+}
+
 - (IBAction)dictionaryToolClicked:(id)sender {
   MacProcess::LaunchMozcTool("dictionary_tool");
 }

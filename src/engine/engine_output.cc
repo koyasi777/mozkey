@@ -488,7 +488,9 @@ bool AddSegment(const absl::string_view key, const absl::string_view value,
 
 void FillPreedit(const composer::Composer& composer,
                  commands::Preedit* preedit) {
-  const std::string output = composer.GetStringForPreedit();
+  size_t cursor = composer.GetCursor();
+  const std::string output = composer.PreferredEnglishSurface(
+      composer.GetStringForPreedit(), &cursor);
 
   constexpr uint32_t kBaseType = PREEDIT;
   const size_t output_length = Util::CharsLen(output);
@@ -510,7 +512,7 @@ void FillPreedit(const composer::Composer& composer,
           ->set_is_pending_roman(true);
     }
   }
-  preedit->set_cursor(static_cast<uint32_t>(composer.GetCursor()));
+  preedit->set_cursor(static_cast<uint32_t>(cursor));
   preedit->set_is_toggleable(composer.IsToggleable());
 }
 

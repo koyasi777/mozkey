@@ -29,12 +29,14 @@
 
 #include "rewriter/english_variants_rewriter.h"
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <string>
 #include <utility>
 #include <vector>
 
+#include "absl/container/flat_hash_map.h"
 #include "absl/container/flat_hash_set.h"
 #include "absl/log/check.h"
 #include "absl/strings/match.h"
@@ -56,9 +58,10 @@ namespace mozc {
 namespace {
 
 // Full raw-token recognition is always exact. Candidate-only entries may
-// preserve ordinary kana preedit; AUTO_ASCII requires the visible English form.
+// preserve kana. Guarded presets may supply a secondary conversion only.
 const composer::EnglishInputExceptions::Entry* ExceptionForRequest(
-    const ConversionRequest& request) {
+    const ConversionRequest& request, bool* guarded = nullptr) {
+  if (guarded != nullptr) *guarded = false;
   if (!request.config().enable_english_input_exceptions() ||
       request.config().preedit_method() != config::Config::ROMAN ||
       request.request().special_romanji_table() !=
@@ -79,7 +82,19 @@ const composer::EnglishInputExceptions::Entry* ExceptionForRequest(
   if (entry->behavior() ==
           composer::EnglishInputExceptions::Entry::AUTO_ASCII &&
       (raw != request.key() || raw != composer.GetStringForPreedit())) {
-    return nullptr;
+    // Only the explicit conversion path may offer a hidden system spelling.
+    if (guarded == nullptr ||
+        request.request_type() != ConversionRequest::CONVERSION ||
+        !composer.uses_custom_roman_table() ||
+        entry->system_preset_id().empty() || raw.empty() || raw.size() > 3 ||
+        request.key().empty()) {
+      return nullptr;
+    }
+    const std::string visible = composer.GetStringForPreedit();
+    if (visible.empty()) return nullptr;
+    const auto first = Util::GetFirstScriptType(visible);
+    if (first != Util::HIRAGANA && first != Util::KATAKANA) return nullptr;
+    *guarded = true;
   }
   return entry;
 }
@@ -126,18 +141,31 @@ bool PutCandidateAt(Segment* segment, absl::string_view value,
 // Surrounding Japanese composition ("mouGoogle"/"githubno") never qualifies.
 bool PromoteCanonicalEnglishCandidate(const ConversionRequest& request,
                                       Segments* segments) {
-  const auto* rule = ExceptionForRequest(request);
+  bool guarded = false;
+  const auto* rule = ExceptionForRequest(request, &guarded);
   if (rule == nullptr || segments->conversion_segments_size() == 0) {
     return false;
   }
   const absl::string_view canonical = rule->preferred();
   const size_t segment_count = segments->conversion_segments_size();
+  if (guarded && canonical.empty()) return false;
+  if (guarded && segment_count == 1) {
+    Segment* segment = segments->mutable_conversion_segment(0);
+    if (segment->key() != request.key() || segment->candidates_size() == 0) {
+      return false;
+    }
+    // Preserve existing candidates and never duplicate a spelling.
+    for (const auto& item : segment->candidates()) {
+      if (item->value == canonical) return false;
+    }
+    return PutCandidateAt(segment, canonical, request.key(), 1);
+  }
   if (segment_count > 1) {
     // Only a whole raw token is eligible: arbitrary Japanese sentences must
     // never be collapsed into a spelling-correction candidate.  Full-span
     // candidates are meaningful only for explicit conversion, not prediction.
-    if (rule->behavior() !=
-            composer::EnglishInputExceptions::Entry::CANDIDATE_ONLY ||
+    if ((!guarded && rule->behavior() !=
+             composer::EnglishInputExceptions::Entry::CANDIDATE_ONLY) ||
         request.request_type() != ConversionRequest::CONVERSION) {
       return false;
     }
@@ -153,7 +181,22 @@ bool PromoteCanonicalEnglishCandidate(const ConversionRequest& request,
         return false;
       }
     }
-    converter::Candidate* candidate = first->insert_candidate(0);
+    if (guarded && first->candidates_size() == 0) return false;
+    // A roman-table expansion can split a single raw token into multiple
+    // segments. Keep the identical transliteration aligned with its full
+    // spelling, without changing any other forms or their candidate IDs.
+    if (guarded) {
+      for (auto& meta : *first->mutable_meta_candidates()) {
+        if (meta.value != canonical || meta.content_value != canonical ||
+            meta.effective_converted_segment_count() != 1) {
+          continue;
+        }
+        meta.key = std::string(request.key());
+        meta.content_key = meta.key;
+        meta.converted_segment_count = static_cast<uint32_t>(segment_count);
+      }
+    }
+    converter::Candidate* candidate = first->insert_candidate(guarded ? 1 : 0);
     candidate->key = std::string(request.key());
     candidate->content_key = candidate->key;
     candidate->value = std::string(canonical);
@@ -167,13 +210,15 @@ bool PromoteCanonicalEnglishCandidate(const ConversionRequest& request,
   if (segment->key() != request.key()) return false;
   const std::string raw = request.composer().GetRawString();
   bool modified = PutCandidateAt(segment, canonical, request.key(), 0);
-  modified |= PutCandidateAt(segment, raw, request.key(), 1);
+  int next_index = 1;
+  if (raw != canonical) {
+    modified |= PutCandidateAt(segment, raw, request.key(), next_index++);
+  }
 
   // Offer standard English casing alternatives without changing the actual
   // keystrokes or F10 transliteration. Candidates share the exact raw reading,
   // so the existing Ctrl+Del suppression dictionary can hide each surface
   // independently (e.g. "github" -> "GitHub" without hiding "github").
-  int next_index = 2;
   std::string capitalized(raw);
   Util::CapitalizeString(&capitalized);
   if (capitalized != canonical && capitalized != raw) {
@@ -197,6 +242,64 @@ bool HasWordBoundaries(absl::string_view text, size_t at, size_t length) {
   return (at == 0 || !IsAsciiIdentifierCharacter(text[at - 1])) &&
          (at + length == text.size() ||
           !IsAsciiIdentifierCharacter(text[at + length]));
+}
+
+// Only complete ASCII identifier runs can satisfy HasWordBoundaries.
+// Collect the lowercase runs before touching the dictionary. In particular,
+// pure Japanese text does not require a full dictionary index. Keep the
+// configuration order and fail closed on duplicate inputs, including disabled
+// or malformed duplicates, exactly as EnglishInputExceptions::Index does.
+std::vector<const composer::EnglishInputExceptions::Entry*>
+FindContextRules(const config::Config& config, absl::string_view text) {
+  using Rules = composer::EnglishInputExceptions;
+  using Entry = Rules::Entry;
+  if (!config.enable_english_input_exceptions() ||
+      config.english_input_exceptions_size() > 4096) {
+    return {};
+  }
+  // Values are one-based indices into matches (zero means not seen yet).
+  absl::flat_hash_map<absl::string_view, size_t> slots;
+  for (size_t start = 0; start < text.size();) {
+    if (!IsAsciiIdentifierCharacter(text[start])) {
+      ++start;
+      continue;
+    }
+    size_t end = start + 1;
+    while (end < text.size() && IsAsciiIdentifierCharacter(text[end])) {
+      ++end;
+    }
+    const absl::string_view token = text.substr(start, end - start);
+    if (Rules::IsValidInput(token)) slots.emplace(token, 0);
+    start = end;
+  }
+  if (slots.empty()) return {};
+  if (slots.size() == 1) {
+    const Entry* rule = Rules::Find(config, slots.begin()->first);
+    if (rule != nullptr && rule->behavior() == Entry::AUTO_ASCII) {
+      return {rule};
+    }
+    return {};
+  }
+  std::vector<const Entry*> matches;
+  matches.reserve(slots.size());
+  for (const Entry& rule : config.english_input_exceptions()) {
+    const auto it = slots.find(rule.input());
+    if (it == slots.end()) continue;
+    if (it->second != 0) {
+      matches[it->second - 1] = nullptr;
+      continue;
+    }
+    it->second = matches.size() + 1;
+    matches.push_back(&rule);
+  }
+  matches.erase(std::remove_if(matches.begin(), matches.end(),
+                               [](const Entry* rule) {
+                                 return rule == nullptr || !rule->enabled() ||
+                                        rule->behavior() != Entry::AUTO_ASCII ||
+                                        !Rules::IsValidEntry(*rule);
+                               }),
+                matches.end());
+  return matches;
 }
 
 // Return the position of the sole whole-word occurrence. We can only
@@ -230,19 +333,12 @@ bool PromoteCanonicalEnglishInContext(const ConversionRequest& request,
     return false;
   }
   bool modified = false;
-  const composer::EnglishInputExceptions::Index index(request.config());
   size_t segment_offset = 0;
   for (Segment& seg : segments->conversion_segments()) {
     const std::string segment_key(seg.key());
     const size_t segment_length = Util::CharsLen(segment_key);
-    for (const auto& rule : request.config().english_input_exceptions()) {
-      if (!rule.enabled() ||
-          rule.behavior() !=
-              composer::EnglishInputExceptions::Entry::AUTO_ASCII ||
-          !composer::EnglishInputExceptions::IsValidEntry(rule) ||
-          index.Find(rule.input()) != &rule) {
-        continue;
-      }
+    for (const auto* matched : FindContextRules(request.config(), segment_key)) {
+      const auto& rule = *matched;
       const absl::string_view word = rule.input();
       const absl::string_view canonical = rule.preferred();
       size_t at = segment_key.find(word);
@@ -251,10 +347,13 @@ bool PromoteCanonicalEnglishInContext(const ConversionRequest& request,
             segment_offset + Util::CharsLen(segment_key.substr(0, at));
         if (HasWordBoundaries(segment_key, at, word.size()) &&
             composer.GetRawSubString(character_offset, word.size()) == word) {
-          // Single-token segments retain all four independent surface choices.
+          // Keep the canonical surface first; add the raw alternative only
+          // when it differs from the canonical spelling.
           if (segment_key == word) {
             modified |= PutCandidateAt(&seg, canonical, word, 0);
-            modified |= PutCandidateAt(&seg, word, word, 1);
+            if (word != canonical) {
+              modified |= PutCandidateAt(&seg, word, word, 1);
+            }
           } else {
             // Only rewrite a uniquely located span. If the same bytes appear
             // anywhere else in this segment, raw-to-surface alignment is
@@ -345,15 +444,8 @@ bool HasCanonicalEnglishSpan(const ConversionRequest& request) {
   const composer::ComposerData& composer = request.composer();
   const std::string preedit = composer.GetStringForPreedit();
   if (request.key() != preedit) return false;
-  const composer::EnglishInputExceptions::Index index(request.config());
-  for (const auto& rule : request.config().english_input_exceptions()) {
-    if (!rule.enabled() ||
-        rule.behavior() !=
-            composer::EnglishInputExceptions::Entry::AUTO_ASCII ||
-        !composer::EnglishInputExceptions::IsValidEntry(rule) ||
-        index.Find(rule.input()) != &rule) {
-      continue;
-    }
+  for (const auto* matched : FindContextRules(request.config(), preedit)) {
+    const auto& rule = *matched;
     const absl::string_view word = rule.input();
     size_t at = preedit.find(word);
     while (at != std::string::npos) {

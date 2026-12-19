@@ -31,6 +31,12 @@
                         <action selector="registerWordClicked:" target="-2" id="33"/>
                     </connections>
                 </menuItem>
+                <menuItem title="English Spelling Dictionary..." id="34">
+                    <modifierMask key="keyEquivalentModifierMask"/>
+                    <connections>
+                        <action selector="englishSpellingClicked:" target="-2" id="35"/>
+                    </connections>
+                </menuItem>
                 <menuItem title="Dictionary Tool..." id="18">
                     <connections>
                         <action selector="dictionaryToolClicked:" target="-2" id="20"/>
