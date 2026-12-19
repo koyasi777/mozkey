@@ -35,7 +35,9 @@ as a proof that a malicious or compromised process cannot access the Internet.
    cannot query sockets, or the real inference probe fails. The JSON report is
    saved beside the package audit. It contains only PID, executable names and
    IP endpoint information, **not** prompts, user text or model outputs.
-4. `.github/workflows/macos_secure_offline.yml` runs 1 and 2 on PR/push.
+4. `.github/workflows/macos_secure_offline.yml` runs 1 and 2 on macOS for
+   pushes to `main`, manual runs, and pull requests. The job is skipped
+   when all changed paths in a pull request are Windows-specific.
    Existing `macos_zenz_formal_package_dual_native.yml` and
    `macos_zenz_installable_candidate.yml` execute 3 through the package
    verifier; they do **not** install the candidate as a real IME.
