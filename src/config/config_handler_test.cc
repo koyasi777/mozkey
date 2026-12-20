@@ -195,6 +195,22 @@ TEST_F(ConfigHandlerTest, DisplayRefreshIgnoresOnlyGeneratedMetadata) {
   EXPECT_TRUE(ConfigHandler::RequiresDisplayRefresh(requested, committed));
 }
 
+TEST_F(ConfigHandlerTest, CommitOnCandidateShortcutRoundTrip) {
+  TempDirectory temp_dir = testing::MakeTempDirectoryOrDie();
+  ConfigHandler::SetConfigFileNameForTesting(
+      FileUtil::JoinPath(temp_dir.path(), "candidate_shortcut.db"));
+  ConfigHandler::Reload();
+  Config config = ConfigHandler::GetCopiedConfig();
+  EXPECT_FALSE(config.commit_on_candidate_shortcut());
+  for (bool enabled : {true, false}) {
+    config.set_commit_on_candidate_shortcut(enabled);
+    ConfigHandler::SetConfig(config);
+    ConfigHandler::Reload();
+    EXPECT_EQ(ConfigHandler::GetCopiedConfig().commit_on_candidate_shortcut(),
+              enabled);
+  }
+}
+
 TEST_F(ConfigHandlerTest, PreserveLearningOnCommitUndoRoundTrip) {
   TempDirectory temp_dir = testing::MakeTempDirectoryOrDie();
   const std::string config_file =

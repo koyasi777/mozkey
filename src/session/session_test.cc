@@ -19323,6 +19323,360 @@ TEST_F(SessionTest, ContinuousViewportSelectsDisplayedShortcut) {
   EXPECT_PREEDIT("candidate2", command);
 }
 
+// Use real key dispatch, candidate navigation and submission. Only the
+// underlying converter is mocked so the readings and rankings are stable.
+class ShortcutCommitTest : public SessionTest {
+ protected:
+  void SetUp() override {
+    SessionTest::SetUp();
+    session_ = std::make_unique<Session>(engine_);
+    InitSessionToPrecomposition(session_.get());
+    config::ConfigHandler::GetDefaultConfig(&config_);
+    config_.set_session_keymap(config::Config::MSIME);
+    config_.set_use_live_conversion(false);
+    config_.set_show_candidate_window_on_initial_conversion(true);
+    config_.set_selection_shortcut(config::Config::SHORTCUT_123456789);
+    config_.set_commit_on_candidate_shortcut(true);
+    commands::Capability capability;
+    capability.set_text_deletion(commands::Capability::DELETE_PRECEDING_TEXT);
+    session_->set_client_capability(capability);
+    ON_CALL(*converter_, FocusSegmentValue(_, _, _)).WillByDefault(Return(true));
+    ON_CALL(*converter_, CommitSegmentValue(_, _, _)).WillByDefault(Return(true));
+  }
+
+  void ApplyConfig() {
+    session_->SetConfig(config_);
+    session_->SetKeyMapManager(std::make_shared<keymap::KeyMapManager>(config_));
+  }
+
+  void Start(int count, int rows = 2) {
+    ApplyConfig();
+    constexpr const char* keys[] = {"あ", "い", "う", "え"};
+    constexpr const char* values[] = {"亜", "胃", "宇", "絵"};
+    Segments segments;
+    for (int i = 0; i < count; ++i) {
+      Segment* segment = segments.add_segment();
+      segment->set_key(keys[i]);
+      AddCandidate(keys[i], keys[i], segment);
+      AddCandidate(keys[i], values[i], segment);
+      for (int j = 2; j < rows; ++j) {
+        AddCandidate(keys[i], "row" + std::to_string(j), segment);
+      }
+    }
+    InsertCharacterChars(absl::string_view("aiue").substr(0, count),
+                         session_.get(), &command_);
+    EXPECT_CALL(*converter_, StartConversion(_, _))
+        .WillOnce(DoAll(SetArgPointee<1>(segments), Return(true)));
+    ASSERT_TRUE(
+        SendSpecialKey(commands::KeyEvent::SPACE, session_.get(), &command_));
+    ASSERT_TRUE(command_.output().has_candidate_window());
+    EXPECT_CALL(*converter_, StartPrediction(_, _)).Times(0);
+    EXPECT_CALL(*converter_, StartPredictionWithPreviousSuggestion(_, _, _))
+        .Times(0);
+  }
+
+  void FocusRight() {
+    command_.Clear();
+    ASSERT_TRUE(session_->SegmentFocusRight(&command_));
+    // Segment movement hides the window. Reopen it at row zero.
+    command_.Clear();
+    ASSERT_TRUE(session_->ConvertNext(&command_));
+    command_.Clear();
+    ASSERT_TRUE(session_->ConvertPrev(&command_));
+    ASSERT_TRUE(command_.output().has_candidate_window());
+  }
+
+  void ExpectPartial(std::vector<size_t> expected) {
+    EXPECT_CALL(*converter_, CommitSegments(_, _))
+        .WillOnce(Invoke([expected](Segments* segments,
+                                    absl::Span<const size_t> ids) {
+          EXPECT_EQ(std::vector<size_t>(ids.begin(), ids.end()), expected);
+          if (ids.size() >= segments->conversion_segments_size()) return false;
+          const size_t first = segments->history_segments_size();
+          for (size_t i = 0; i < ids.size(); ++i) {
+            Segment* segment = segments->mutable_segment(first + i);
+            segment->move_candidate(static_cast<int>(ids[i]), 0);
+            segment->set_segment_type(Segment::SUBMITTED);
+          }
+          return true;
+        }));
+  }
+
+  void ExpectNext(absl::string_view reading) {
+    EXPECT_EQ(session_->context().state(), ImeContext::CONVERSION);
+    EXPECT_EQ(session_->context().composer().GetQueryForConversion(), reading);
+    EXPECT_PREEDIT(reading, command_);
+    const commands::Output& out = command_.output();
+    ASSERT_GT(out.preedit().segment_size(), 0);
+    EXPECT_EQ(out.preedit().segment(0).annotation(),
+              commands::Preedit::Segment::HIGHLIGHT);
+    ASSERT_TRUE(out.has_candidate_window());
+    ASSERT_GT(out.candidate_window().candidate_size(), 0);
+    EXPECT_EQ(out.candidate_window().focused_index(), 0);
+    EXPECT_EQ(out.candidate_window().candidate(0).value(),
+              out.preedit().segment(0).value());
+  }
+
+  MockEngine engine_;
+  std::shared_ptr<MockConverter> converter_ = CreateEngineConverterMock(&engine_);
+  std::unique_ptr<Session> session_;
+  config::Config config_;
+  commands::Command command_;
+};
+
+TEST_F(ShortcutCommitTest, SingleSegmentAndUndoPreservingLearning) {
+  config_.set_preserve_learning_on_commit_undo(true);
+  ASSERT_NO_FATAL_FAILURE(Start(1));
+  EXPECT_CALL(*converter_, CommitSegmentValue(_, 0, 1)).WillOnce(Return(true));
+  EXPECT_CALL(*converter_, FinishConversion(_, _)).Times(1);
+  EXPECT_CALL(*converter_, CommitSegments(_, _)).Times(0);
+  ASSERT_TRUE(SendKey("2", session_.get(), &command_));
+  EXPECT_RESULT_AND_KEY("亜", "あ", command_);
+  EXPECT_FALSE(command_.output().has_preedit());
+  EXPECT_FALSE(command_.output().has_candidate_window());
+  EXPECT_EQ(session_->context().state(), ImeContext::PRECOMPOSITION);
+  EXPECT_CALL(*converter_, RevertConversion(_)).Times(0);
+  EXPECT_CALL(*converter_, DiscardConversionRevertState(_)).Times(1);
+  command_.Clear();
+  ASSERT_TRUE(session_->Undo(&command_));
+  EXPECT_EQ(command_.output().deletion_range().length(), 1);
+  ExpectNext("あ");
+}
+
+TEST_F(ShortcutCommitTest, MiddleSegmentAndUndo) {
+  ASSERT_NO_FATAL_FAILURE(Start(4));
+  ASSERT_NO_FATAL_FAILURE(FocusRight());
+  ExpectPartial({0, 1});
+  EXPECT_CALL(*converter_, FinishConversion(_, _)).Times(0);
+  ASSERT_TRUE(SendKey("2", session_.get(), &command_));
+  EXPECT_RESULT_AND_KEY("あ胃", "あい", command_);
+  ExpectNext("うえ");
+  EXPECT_CALL(*converter_, RevertConversion(_)).Times(1);
+  command_.Clear();
+  ASSERT_TRUE(session_->Undo(&command_));
+  EXPECT_EQ(command_.output().deletion_range().offset(), -2);
+  EXPECT_EQ(command_.output().deletion_range().length(), 2);
+  EXPECT_PREEDIT("あいうえ", command_);
+  EXPECT_EQ(command_.output().preedit().highlighted_position(), 1);
+  ASSERT_TRUE(command_.output().has_candidate_window());
+  EXPECT_EQ(command_.output().candidate_window().focused_index(), 0);
+}
+
+TEST_F(ShortcutCommitTest, LastSegmentCommitsAll) {
+  ASSERT_NO_FATAL_FAILURE(Start(3));
+  ASSERT_NO_FATAL_FAILURE(FocusRight());
+  ASSERT_NO_FATAL_FAILURE(FocusRight());
+  EXPECT_CALL(*converter_, CommitSegments(_, _)).Times(0);
+  EXPECT_CALL(*converter_, FinishConversion(_, _)).Times(1);
+  ASSERT_TRUE(SendKey("2", session_.get(), &command_));
+  EXPECT_RESULT_AND_KEY("あい宇", "あいう", command_);
+  EXPECT_FALSE(command_.output().has_preedit());
+  EXPECT_EQ(session_->context().state(), ImeContext::PRECOMPOSITION);
+}
+
+TEST_F(ShortcutCommitTest, ConsecutiveLettersSameRowAndMultipleUndo) {
+  config_.set_selection_shortcut(config::Config::SHORTCUT_ASDFGHJKL);
+  ASSERT_NO_FATAL_FAILURE(Start(3));
+  EXPECT_CALL(*converter_, FinishConversion(_, _)).Times(0);
+  ExpectPartial({0});
+  ASSERT_TRUE(SendKey("a", session_.get(), &command_));
+  EXPECT_RESULT("あ", command_);
+  ExpectNext("いう");
+  ExpectPartial({1});
+  ASSERT_TRUE(SendKey("CAPS S", session_.get(), &command_));
+  EXPECT_RESULT("胃", command_);
+  ExpectNext("う");
+  EXPECT_CALL(*converter_, RevertConversion(_)).Times(2);
+  for (const char* reading : {"いう", "あいう"}) {
+    command_.Clear();
+    ASSERT_TRUE(session_->Undo(&command_));
+    EXPECT_EQ(command_.output().deletion_range().offset(), -1);
+    EXPECT_EQ(command_.output().deletion_range().length(), 1);
+    ExpectNext(reading);
+  }
+}
+
+TEST_F(ShortcutCommitTest, InvalidRowPreservesPreviousCommitAndUndo) {
+  ASSERT_NO_FATAL_FAILURE(Start(2));
+  ExpectPartial({1});
+  EXPECT_CALL(*converter_, FinishConversion(_, _)).Times(0);
+  ASSERT_TRUE(SendKey("2", session_.get(), &command_));
+  EXPECT_RESULT("亜", command_);
+  SessionTestPeer peer(*session_);
+  ASSERT_EQ(peer.undo_contexts_().size(), 1);
+  ASSERT_TRUE(SendKey("9", session_.get(), &command_));
+  EXPECT_TRUE(command_.output().consumed());
+  EXPECT_FALSE(command_.output().has_result());
+  ExpectNext("い");
+  EXPECT_EQ(peer.undo_contexts_().size(), 1);
+  command_.Clear();
+  ASSERT_TRUE(session_->Undo(&command_));
+  EXPECT_EQ(command_.output().deletion_range().length(), 1);
+  ExpectNext("あい");
+}
+
+TEST_F(ShortcutCommitTest, DisabledOnlySelects) {
+  config_.set_commit_on_candidate_shortcut(false);
+  ASSERT_NO_FATAL_FAILURE(Start(2));
+  EXPECT_CALL(*converter_, CommitSegments(_, _)).Times(0);
+  EXPECT_CALL(*converter_, FinishConversion(_, _)).Times(0);
+  ASSERT_TRUE(SendKey("2", session_.get(), &command_));
+  EXPECT_PREEDIT("亜い", command_);
+  EXPECT_FALSE(command_.output().has_result());
+  EXPECT_TRUE(SessionTestPeer(*session_).undo_contexts_().empty());
+}
+
+TEST_F(ShortcutCommitTest, ScrolledViewportAndUndo) {
+  ASSERT_NO_FATAL_FAILURE(Start(2, 12));
+  for (int i = 0; i < 9; ++i) {
+    ASSERT_TRUE(
+        SendSpecialKey(commands::KeyEvent::SPACE, session_.get(), &command_));
+    EXPECT_FALSE(command_.output().has_result());
+  }
+  ASSERT_EQ(command_.output().candidate_window().candidate_size(), 9);
+  EXPECT_EQ(command_.output().candidate_window().candidate(0).value(), "row2");
+  ExpectPartial({2});
+  ASSERT_TRUE(SendKey("1", session_.get(), &command_));
+  EXPECT_RESULT("row2", command_);
+  ExpectNext("い");
+  command_.Clear();
+  ASSERT_TRUE(session_->Undo(&command_));
+  ASSERT_EQ(command_.output().candidate_window().candidate_size(), 9);
+  EXPECT_EQ(command_.output().candidate_window().focused_index(), 9);
+  EXPECT_EQ(command_.output().candidate_window().candidate(0).value(), "row2");
+}
+
+TEST_F(ShortcutCommitTest, ShortFixedPage) {
+  config_.mutable_candidate_window_presentation()->set_fixed_pages(true);
+  ASSERT_NO_FATAL_FAILURE(Start(2, 12));
+  command_.Clear();
+  ASSERT_TRUE(session_->ConvertNextPage(&command_));
+  ASSERT_EQ(command_.output().candidate_window().candidate_size(), 3);
+  ASSERT_TRUE(SendKey("4", session_.get(), &command_));
+  EXPECT_FALSE(command_.output().has_result());
+  EXPECT_PREEDIT("row9い", command_);
+  ExpectPartial({10});
+  ASSERT_TRUE(SendKey("2", session_.get(), &command_));
+  EXPECT_RESULT("row10", command_);
+  ExpectNext("い");
+}
+
+TEST_F(ShortcutCommitTest, AppOwnedPageProbeAndCommit) {
+  ASSERT_NO_FATAL_FAILURE(Start(2, 12));
+  for (int i = 0; i < 9; ++i) {
+    ASSERT_TRUE(
+        SendSpecialKey(commands::KeyEvent::SPACE, session_.get(), &command_));
+  }
+  ASSERT_TRUE(SetSendKeyCommand("1", &command_));
+  command_.mutable_input()->set_type(commands::Input::TEST_SEND_KEY);
+  command_.mutable_input()->mutable_context()->set_app_owned_candidate_page_size(
+      9);
+  ASSERT_TRUE(session_->TestSendKey(&command_));
+  EXPECT_PREEDIT("row9い", command_);
+  EXPECT_FALSE(command_.output().has_result());
+  EXPECT_TRUE(SessionTestPeer(*session_).undo_contexts_().empty());
+  // Row four is visible in Mozkey's sliding list, but not on the last
+  // three-row application page. It must not commit or insert a digit.
+  ASSERT_TRUE(SetSendKeyCommand("4", &command_));
+  command_.mutable_input()->mutable_context()->set_app_owned_candidate_page_size(
+      9);
+  ASSERT_TRUE(session_->SendKey(&command_));
+  EXPECT_FALSE(command_.output().has_result());
+  EXPECT_PREEDIT("row9い", command_);
+  EXPECT_TRUE(SessionTestPeer(*session_).undo_contexts_().empty());
+  ExpectPartial({9});
+  ASSERT_TRUE(SetSendKeyCommand("1", &command_));
+  command_.mutable_input()->mutable_context()->set_app_owned_candidate_page_size(
+      9);
+  ASSERT_TRUE(session_->SendKey(&command_));
+  EXPECT_RESULT("row9", command_);
+  ExpectNext("い");
+}
+
+TEST_F(ShortcutCommitTest, PredictionRemainsSelectionOnly) {
+  ApplyConfig();
+  Segments suggestions;
+  Segment* segment = suggestions.add_segment();
+  segment->set_key("あ");
+  AddCandidate("あ", "亜", segment);
+  AddCandidate("あおぞら", "青空", segment);
+  EXPECT_CALL(*converter_, StartPrediction(_, _))
+      .WillRepeatedly(DoAll(SetArgPointee<1>(suggestions), Return(true)));
+  ASSERT_TRUE(SendKey("a", session_.get(), &command_));
+  ASSERT_GE(command_.output().candidate_window().candidate_size(), 2);
+  const int id = command_.output().candidate_window().candidate(0).id();
+  SetSendCommandCommand(commands::SessionCommand::SELECT_CANDIDATE, &command_);
+  command_.mutable_input()->mutable_command()->set_id(id);
+  ASSERT_TRUE(session_->SendCommand(&command_));
+  ASSERT_TRUE(session_->context().converter().CheckState(
+      engine::EngineConverterInterface::PREDICTION));
+  EXPECT_CALL(*converter_, FinishConversion(_, _)).Times(0);
+  ASSERT_TRUE(SendKey("2", session_.get(), &command_));
+  EXPECT_FALSE(command_.output().has_result());
+  EXPECT_EQ(command_.output().candidate_window().focused_index(), 1);
+}
+
+TEST_F(ShortcutCommitTest, CommandCandidateNeverExecutesOnShortcut) {
+  ApplyConfig();
+  Segments segments;
+  Segment* segment = segments.add_segment();
+  segment->set_key("あ");
+  AddCandidate("あ", "亜", segment);
+  auto* action = AddCandidate("あ", "toggle", segment);
+  action->attributes |= converter::Attribute::COMMAND_CANDIDATE;
+  action->command = converter::Candidate::ENABLE_LIVE_CONVERSION;
+  Segment* next = segments.add_segment();
+  next->set_key("い");
+  AddCandidate("い", "い", next);
+  AddCandidate("い", "胃", next);
+  InsertCharacterChars("ai", session_.get(), &command_);
+  EXPECT_CALL(*converter_, StartConversion(_, _))
+      .WillOnce(DoAll(SetArgPointee<1>(segments), Return(true)));
+  ASSERT_TRUE(
+      SendSpecialKey(commands::KeyEvent::SPACE, session_.get(), &command_));
+  ASSERT_TRUE(SendKey("2", session_.get(), &command_));
+  EXPECT_FALSE(command_.output().has_result());
+  EXPECT_EQ(session_->context().state(), ImeContext::CONVERSION);
+  EXPECT_TRUE(command_.output().has_candidate_window());
+  EXPECT_TRUE(SessionTestPeer(*session_).undo_contexts_().empty());
+
+  // SegmentFix moves the chosen command to row zero of the previous segment.
+  EXPECT_CALL(*converter_, CommitSegmentValue(_, 0, 1))
+      .WillOnce(Invoke([](Segments* segments, size_t, int) {
+        segments->mutable_conversion_segment(0)->move_candidate(1, 0);
+        return true;
+      }));
+  ASSERT_NO_FATAL_FAILURE(FocusRight());
+  ASSERT_TRUE(SendKey("2", session_.get(), &command_));
+  EXPECT_FALSE(command_.output().has_result());
+  EXPECT_EQ(session_->context().state(), ImeContext::CONVERSION);
+  EXPECT_PREEDIT("toggle胃", command_);
+  EXPECT_TRUE(SessionTestPeer(*session_).undo_contexts_().empty());
+}
+
+TEST_F(ShortcutCommitTest, PartialThenFullFinishesOnceWithSubmittedHistory) {
+  ASSERT_NO_FATAL_FAILURE(Start(2));
+  ExpectPartial({1});
+  ASSERT_TRUE(SendKey("2", session_.get(), &command_));
+  ExpectNext("い");
+  EXPECT_CALL(*converter_, CommitSegmentValue(_, 0, 1))
+      .WillOnce(Invoke([](Segments* segments, size_t, int) {
+        segments->mutable_conversion_segment(0)->move_candidate(1, 0);
+        return true;
+      }));
+  EXPECT_CALL(*converter_, FinishConversion(_, _))
+      .WillOnce(Invoke([](const ConversionRequest&, Segments* segments) {
+        ASSERT_EQ(segments->history_segments_size(), 1);
+        ASSERT_EQ(segments->conversion_segments_size(), 1);
+        EXPECT_EQ(segments->segment(0).segment_type(), Segment::SUBMITTED);
+        EXPECT_EQ(segments->segment(0).candidate(0).value, "亜");
+        EXPECT_EQ(segments->conversion_segment(0).candidate(0).value, "胃");
+      }));
+  ASSERT_TRUE(SendKey("2", session_.get(), &command_));
+  EXPECT_RESULT("胃", command_);
+  EXPECT_FALSE(command_.output().has_preedit());
+}
+
 TEST_F(SessionTest, ShortcutWithCapsLockIssue5655743) {
   config::Config config;
   config.set_selection_shortcut(config::Config::SHORTCUT_ASDFGHJKL);

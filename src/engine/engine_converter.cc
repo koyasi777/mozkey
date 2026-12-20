@@ -1983,34 +1983,43 @@ void EngineConverter::CandidateMoveToPageIndex(const size_t index) {
   SegmentFocus();
 }
 
-bool EngineConverter::CandidateMoveToShortcut(const char shortcut,
+std::optional<size_t> EngineConverter::CandidateShortcutIndex(
+    char shortcut) const {
+  if (!candidate_list_visible_) {
+    return std::nullopt;
+  }
+  const size_t row = GetCandidateShortcuts(selection_shortcut_).find(shortcut);
+  if (row == absl::string_view::npos) {
+    return std::nullopt;
+  }
+  return row;
+}
+
+bool EngineConverter::CanCommitShortcutSelection(
+    size_t app_owned_page_size) const {
+  // App-owned pages expose individual transliterations, not their parent.
+  if (!CheckState(CONVERSION) || candidate_list_.size() == 0 ||
+      (app_owned_page_size == 0 &&
+       candidate_list_.focused_candidate().HasSubcandidateList())) {
+    return false;
+  }
+  // A command in an earlier segment must not run as a side effect either.
+  const size_t end = segment_index_ + GetSegmentSpan(segment_index_);
+  return end <= segments_.conversion_segments_size() &&
+         !FindCommandCandidate(0, end).has_value();
+}
+
+bool EngineConverter::CandidateMoveToShortcut(char shortcut,
                                                size_t app_owned_page_size) {
   DCHECK(CheckState(PREDICTION | CONVERSION));
-
-  if (!candidate_list_visible_) {
-    MOZC_VLOG(1) << "Candidate list is not displayed.";
+  const auto index = CandidateShortcutIndex(shortcut);
+  if (!index.has_value()) {
     return false;
   }
-
-  const absl::string_view shortcuts(GetCandidateShortcuts(selection_shortcut_));
-  if (shortcuts.empty()) {
-    MOZC_VLOG(1) << "No shortcuts";
-    return false;
-  }
-
-  // Check if the input character is in the shortcut.
-  // TODO(komatsu): Support non ASCII characters such as Unicode and
-  // special keys.
-  const absl::string_view::size_type index = shortcuts.find(shortcut);
-  if (index == absl::string_view::npos) {
-    MOZC_VLOG(1) << "shortcut is not a member of shortcuts.";
-    return false;
-  }
-
-  const bool moved =
-      app_owned_page_size == 0
-          ? candidate_list_.MoveToVisibleIndex(index)
-          : candidate_list_.MoveToFlattenedPageIndex(index, app_owned_page_size);
+  const bool moved = app_owned_page_size == 0
+                         ? candidate_list_.MoveToVisibleIndex(*index)
+                         : candidate_list_.MoveToFlattenedPageIndex(
+                               *index, app_owned_page_size);
   if (!moved) {
     MOZC_VLOG(1) << "shortcut is out of the range.";
     return false;
@@ -2471,37 +2480,43 @@ size_t EngineConverter::GetConsumedPreeditSize(const size_t index,
   return result;
 }
 
-bool EngineConverter::MaybePerformCommandCandidate(const size_t index,
-                                                   const size_t size) {
-  // If a candidate has the command attribute, Cancel is performed
-  // instead of Commit after executing the specified action.
-  for (size_t i = index; i < size; ++i) {
-    const int id = GetCandidateIndexForConverter(i);
-    const converter::Candidate& candidate =
-        segments_.conversion_segment(i).candidate(id);
+std::optional<converter::Candidate::Command>
+EngineConverter::FindCommandCandidate(size_t begin, size_t end) const {
+  for (size_t i = begin; i < end; ++i) {
+    const auto& candidate = GetSelectedCandidate(i);
     if (candidate.attributes & converter::Attribute::COMMAND_CANDIDATE) {
-      switch (candidate.command) {
-        case converter::Candidate::DEFAULT_COMMAND:
-          // Do nothing
-          break;
-        case converter::Candidate::ENABLE_INCOGNITO_MODE:
-        case converter::Candidate::DISABLE_INCOGNITO_MODE:
-        case converter::Candidate::ENABLE_PRESENTATION_MODE:
-        case converter::Candidate::DISABLE_PRESENTATION_MODE:
-        case converter::Candidate::ENABLE_LIVE_CONVERSION:
-        case converter::Candidate::DISABLE_LIVE_CONVERSION:
-        case converter::Candidate::ENABLE_ZENZ_LIVE_CORRECTION:
-        case converter::Candidate::DISABLE_ZENZ_LIVE_CORRECTION:
-          updated_command_ = candidate.command;
-          break;
-        default:
-          LOG(WARNING) << "Unknown command: " << candidate.command;
-          break;
-      }
-      return true;
+      return candidate.command;
     }
   }
-  return false;
+  return std::nullopt;
+}
+
+bool EngineConverter::MaybePerformCommandCandidate(const size_t index,
+                                                   const size_t size) {
+  const auto command = FindCommandCandidate(index, size);
+  if (!command.has_value()) {
+    return false;
+  }
+  // Cancel instead of committing text, even for a no-op command.
+  switch (*command) {
+    case converter::Candidate::DEFAULT_COMMAND:
+      // Do nothing
+      break;
+    case converter::Candidate::ENABLE_INCOGNITO_MODE:
+    case converter::Candidate::DISABLE_INCOGNITO_MODE:
+    case converter::Candidate::ENABLE_PRESENTATION_MODE:
+    case converter::Candidate::DISABLE_PRESENTATION_MODE:
+    case converter::Candidate::ENABLE_LIVE_CONVERSION:
+    case converter::Candidate::DISABLE_LIVE_CONVERSION:
+    case converter::Candidate::ENABLE_ZENZ_LIVE_CORRECTION:
+    case converter::Candidate::DISABLE_ZENZ_LIVE_CORRECTION:
+      updated_command_ = *command;
+      break;
+    default:
+      LOG(WARNING) << "Unknown command: " << *command;
+      break;
+  }
+  return true;
 }
 
 bool EngineConverter::UpdateResult(size_t index, size_t size,

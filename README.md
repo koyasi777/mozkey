@@ -1020,6 +1020,12 @@ ZenzConversion + Ctrl Delete -> BlockVisibleZenzCorrection
 
 どちらの方式でも、数字・英字ショートカットは表示中の行に対応し、ページ移動と先頭・末尾間の循環移動を利用できます。Windows TSF でアプリケーション自身が候補 UI を管理する場合は、従来どおりアプリ側の固定ページに基づいて選択します。候補の順位付けや学習に変更はありません。
 
+### 候補選択ショートカットで部分確定する
+
+「一般」→「候補選択ショートカットで部分確定する」を有効にすると、通常変換の候補一覧で数字（1〜9）または英字（A S D F G H J K L）を押したとき、選んだ文節までをまとめて確定します。残りの先頭文節には次の候補一覧が開き、続けて選択できます。最終文節では変換が終了します。例えば「私は｜今日｜学校に｜行きます」の「今日」で「京」を選ぶと「私は京」が確定し、「学校に」が次の選択対象になります。
+
+初期設定は無効（候補の選択のみ）です。キーの種類は「候補選択ショートカット」で指定します。有効時に該当する行がないショートカットを押しても確定しません。スペース・上下キー、マウス、サジェスト、予測変換の操作は従来どおりです。
+
 ### 候補を先頭に固定（Windows / macOS）
 
 通常変換中の候補を右クリックし、**「先頭に固定」**を選ぶと、その読みの第1候補として優先できます。固定した候補はその場で先頭へ移動し、候補の補助表示に **「固」** が付きます。固定済みの候補では右クリックメニューが **「固定を解除」** に切り替わります。解除直後はマークを更新し、通常の候補順位には次回の変換から戻ります。
@@ -2687,6 +2693,12 @@ Open **Input Appearance → Candidate window → Candidate presentation → Navi
 - **Fixed pages** replaces the list at each page boundary. The footer shows the current page and total pages. With 20 candidates and nine rows, the last page shows only candidates 19 and 20 and reads `3/3`. The saved margin is available again when switching back to continuous scrolling.
 
 Both modes retain visible-row shortcuts, explicit page commands and wraparound. Application-owned Windows TSF candidate UIs keep their own fixed-page shortcut mapping. Ranking and learning are unchanged.
+
+### Commit with candidate shortcut
+
+Enable this option in General to commit from the first segment through the selected segment when you use a number (1–9) or letter (A S D F G H J K L) in the normal conversion list. The list opens for the next segment, so you can continue selecting candidates. Selecting the final segment finishes conversion.
+
+This option defaults to Disabled (selection only). Candidate selection shortcut controls which keys are assigned. With the option enabled, a shortcut for a missing row leaves the conversion intact. Space, arrow keys, mouse clicks, suggestions and predictions retain their usual behavior.
 
 ### Pin a conversion candidate to the top (Windows / macOS)
 

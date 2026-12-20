@@ -672,6 +672,7 @@ class Session {
       const EngineInterface& engine) const;
 
   void PushUndoContext();
+  void PushUndoSnapshot(std::unique_ptr<ImeContext> snapshot);
   void PushDirectCommitUndoContext();
   void PopUndoContext();
   bool ShouldRevertConverterOnUndo() const;
@@ -768,9 +769,10 @@ class Session {
   // The internal implementation of both SelectCandidate and HighlightCandidate.
   bool SelectCandidateInternal(mozc::commands::Command* command);
 
-  // If the command is a shortcut to select a candidate from a list,
-  // Process it and return true, otherwise return false.
-  bool MaybeSelectCandidate(mozc::commands::Command* command);
+  // A handled shortcut writes its final output, including any commit.
+  bool MaybeSelectCandidate(mozc::commands::Command* command,
+                            bool allow_commit);
+  bool FinishCandidateCommit(mozc::commands::Command* command);
 
   // Live conversion.
   bool MaybeStartLiveConversion(mozc::commands::Command* command);

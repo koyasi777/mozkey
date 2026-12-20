@@ -544,6 +544,16 @@ class EngineConverterInterface {
       results->clear();
     }
   }
+
+  // Return the assigned row even on a short page. A hidden list or an
+  // unassigned key must be handled as ordinary text input.
+  virtual std::optional<size_t> CandidateShortcutIndex(char shortcut) const {
+    return std::nullopt;
+  }
+  // A group header and a command must never be submitted as text.
+  virtual bool CanCommitShortcutSelection(size_t app_owned_page_size) const {
+    return false;
+  }
 };
 
 }  // namespace engine

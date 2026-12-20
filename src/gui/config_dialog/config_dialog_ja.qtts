@@ -12,6 +12,22 @@
         <translation>入力中の文字列や直前の文章をもとに、「写真を撮る」「休暇を取る」のように文脈に合う表記や文節の区切りを優先します。ライブ変換のオン・オフにかかわらず使え、Zenz ライブ補正とも併用できます。自動変換が有効な場合は使用できません。</translation>
     </message>
     <message>
+        <source>Commit with candidate shortcut</source>
+        <translation>候補選択ショートカットで部分確定する</translation>
+    </message>
+    <message>
+        <source>When you select a conversion candidate with a number or letter key, commit all segments through that segment.</source>
+        <translation>数字キーまたは英字キーで変換候補を選択したとき、その文節までを確定します。</translation>
+    </message>
+    <message>
+        <source>Disabled</source>
+        <translation>無効</translation>
+    </message>
+    <message>
+        <source>Enabled</source>
+        <translation>有効</translation>
+    </message>
+    <message>
         <source>Logical layout (romaji)</source>
         <translation>論理配列（ローマ字）</translation>
     </message>

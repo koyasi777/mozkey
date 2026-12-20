@@ -2073,8 +2073,12 @@ std::unique_ptr<ImeContext> Session::CreateContext(
 }
 
 void Session::PushUndoContext() {
+  PushUndoSnapshot(std::make_unique<ImeContext>(*context_));
+}
+
+void Session::PushUndoSnapshot(std::unique_ptr<ImeContext> snapshot) {
   UndoEntry entry;
-  entry.context = std::make_unique<ImeContext>(*context_);
+  entry.context = std::move(snapshot);
 
   // A pending live-conversion preedit is partly owned by Session rather than
   // ImeContext: the converted stable prefix and the raw suffix are composed at
@@ -2083,7 +2087,7 @@ void Session::PushUndoContext() {
   // stored; PopUndoContext() issues a fresh generation to keep old callbacks
   // stale.
   if (live_conversion_pending_ &&
-      context_->state() == ImeContext::COMPOSITION) {
+      entry.context->state() == ImeContext::COMPOSITION) {
     PendingLiveConversionUndoState state;
     state.pending_key = pending_live_conversion_key_;
     state.pending_input = pending_live_conversion_input_;
@@ -4610,8 +4614,7 @@ bool Session::CommitCandidate(commands::Command* command) {
   }
 
   if (context_->state() & ImeContext::CONVERSION) {
-    // There is a focused candidate so just select a candidate based on
-    // input message and commit first segment.
+    // Commit through the focused segment using the selected candidate.
     context_->mutable_converter()->CandidateMoveToId(input.command().id(),
                                                      context_->composer());
     CommitHeadToFocusedSegmentsInternal(command->input().context());
@@ -4633,6 +4636,10 @@ bool Session::CommitCandidate(commands::Command* command) {
     }
   }
 
+  return FinishCandidateCommit(command);
+}
+
+bool Session::FinishCandidateCommit(commands::Command* command) {
   if (!context_->converter().IsActive()) {
     // If the converter is not active (ie. the segment size was one.),
     // the state should be switched to precomposition.
@@ -4660,7 +4667,8 @@ bool Session::HighlightCandidate(commands::Command* command) {
   return true;
 }
 
-bool Session::MaybeSelectCandidate(commands::Command* command) {
+bool Session::MaybeSelectCandidate(commands::Command* command,
+                                   bool allow_commit) {
   if (context_->state() != ImeContext::CONVERSION) {
     return false;
   }
@@ -4678,12 +4686,44 @@ bool Session::MaybeSelectCandidate(commands::Command* command) {
   KeyEventUtil::NormalizeModifiers(command->input().key(),
                                    &normalized_keyevent);
 
-  // Check if the input character is in the shortcut.
-  // TODO(komatsu): Support non ASCII characters such as Unicode and
-  // special keys.
   const char shortcut = static_cast<char>(normalized_keyevent.key_code());
-  return context_->mutable_converter()->CandidateMoveToShortcut(
-      shortcut, command->input().context().app_owned_candidate_page_size());
+  const size_t page_size =
+      command->input().context().app_owned_candidate_page_size();
+  auto* converter = context_->mutable_converter();
+  const bool commit =
+      allow_commit && context_->GetConfig().commit_on_candidate_shortcut() &&
+      converter->CheckState(EngineConverterInterface::CONVERSION);
+
+  // Selection mutates the focused candidate and may move the viewport.
+  // Take a snapshot only for bound keys, and publish it only after success.
+  std::unique_ptr<ImeContext> before;
+  if (commit) {
+    if (normalized_keyevent.key_code() > 0x7f ||
+        !converter->CandidateShortcutIndex(shortcut).has_value()) {
+      return false;
+    }
+    before = std::make_unique<ImeContext>(*context_);
+  }
+  const bool selected = converter->CandidateMoveToShortcut(shortcut, page_size);
+  if (selected) {
+    ClearPendingRerankedPreeditCommitAfterConvertCancel();
+  } else if (!commit) {
+    return false;
+  }
+  // Consume an assigned but empty row without committing or recording Undo.
+  if (!selected || !commit ||
+      !converter->CanCommitShortcutSelection(page_size)) {
+    Output(command);
+    return true;
+  }
+
+  PushUndoSnapshot(std::move(before));
+  CommitHeadToFocusedSegmentsInternal(command->input().context());
+  if (converter->CheckState(EngineConverterInterface::CONVERSION)) {
+    // The converter has already rebuilt the list for the next segment.
+    converter->SetCandidateListVisible(true);
+  }
+  return FinishCandidateCommit(command);
 }
 
 void Session::CancelPendingLiveConversion() {
@@ -9599,9 +9639,10 @@ bool Session::InsertCharacter(commands::Command* command) {
   }
 
   // Handle shortcut keys selecting a candidate from a list.
-  if (MaybeSelectCandidate(command)) {
-    ClearPendingRerankedPreeditCommitAfterConvertCancel();
-    Output(command);
+  const bool allow_shortcut_commit =
+      !was_live_conversion && !was_pending_live_conversion &&
+      !was_deferred_zenz_live_presentation && !had_visible_zenz_correction;
+  if (MaybeSelectCandidate(command, allow_shortcut_commit)) {
     return true;
   }
 
@@ -10254,21 +10295,7 @@ bool Session::CommitSegment(commands::Command* command) {
     DCHECK_GT(context_->composer().GetLength(), 0);
   }
 
-  if (!context_->converter().IsActive()) {
-    // If the converter is not active (ie. the segment size was one.),
-    // the state should be switched to precomposition.
-    SetSessionState(ImeContext::PRECOMPOSITION, context_.get());
-
-    // Get suggestion if zero_query_suggestion is set.
-    // zero_query_suggestion is usually set where the client is a mobile.
-    if (context_->GetRequest().zero_query_suggestion()) {
-      Suggest(command->input());
-    }
-  }
-  Output(command);
-  // Copy the previous output for Undo.
-  *context_->mutable_output() = command->output();
-  return true;
+  return FinishCandidateCommit(command);
 }
 
 void Session::CommitHeadToFocusedSegmentsInternal(
