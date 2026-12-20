@@ -261,7 +261,7 @@ std::optional<uint32_t> ParseKeymapDelay(absl::string_view command) {
 // Default live conversion debounce delay. The user-visible value is stored in
 // Config::live_conversion_delay_msec.
 constexpr uint32_t kDefaultLiveConversionDelayMillisec = 228;
-constexpr uint32_t kMaxLiveConversionDelayMillisec = 1000;
+constexpr uint32_t kMaxLiveConversionDelayMillisec = 3000;
 
 // Default minimum composition length before live conversion is allowed.
 // Single-character input is often a particle such as 「に」「を」「が」,

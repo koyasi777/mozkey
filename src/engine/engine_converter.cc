@@ -2771,7 +2771,8 @@ void EngineConverter::FillCandidateWindow(
   }
 
   // Store footer.
-  output::FillFooter(candidate_window->category(), candidate_window);
+  output::FillFooter(candidate_window->category(), candidate_window,
+                     candidate_list_.fixed_pages());
 }
 
 void EngineConverter::FillAllCandidateWords(
@@ -2845,6 +2846,9 @@ void EngineConverter::SetConfig(std::shared_ptr<const config::Config> config) {
   updated_command_ = converter::Candidate::DEFAULT_COMMAND;
   selection_shortcut_ = config_->selection_shortcut();
   use_cascading_window_ = config_->use_cascading_window();
+  const auto& presentation = config_->candidate_window_presentation();
+  candidate_list_.SetScrolling(presentation.fixed_pages(),
+                               presentation.scroll_margin());
 }
 
 void EngineConverter::OnStartComposition(const commands::Context& context) {

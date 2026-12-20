@@ -66,22 +66,47 @@ void CandidateList::set_page_size(size_t page_size) {
   EnsureFocusVisible();
 }
 
-void CandidateList::EnsureFocusVisible() {
+void CandidateList::SetScrolling(bool fixed_pages, size_t scroll_margin) {
+  scroll_margin = std::min<size_t>(scroll_margin, 4);
+  if (fixed_pages_ == fixed_pages && scroll_margin_ == scroll_margin) {
+    return;
+  }
+  fixed_pages_ = fixed_pages;
+  scroll_margin_ = scroll_margin;
+  EnsureFocusVisible();
+  for (Candidate& item : candidates_) {
+    if (item.HasSubcandidateList()) {
+      item.mutable_subcandidate_list()->SetScrolling(fixed_pages, scroll_margin);
+    }
+  }
+}
+
+void CandidateList::EnsureFocusVisible(Movement movement) {
+  if (fixed_pages_) {
+    first_visible_index_ = GetPageRange(focused_index_).first;
+    return;
+  }
   if (size() == 0) {
     first_visible_index_ = 0;
     return;
   }
   const size_t count = std::min(size(), page_size_);
-  const size_t min_begin =
-      focused_index_ >= count ? focused_index_ - count + 1 : 0;
-  const size_t max_begin = std::min(focused_index_, size() - count);
-  first_visible_index_ =
-      std::clamp(first_visible_index_, min_begin, max_begin);
+  // Reserve rows only in the direction of a sequential step. Page commands,
+  // shortcuts and restored rows keep their own anchors. A short viewport
+  // must still have a stable focus row when reversing direction.
+  const size_t margin = std::min(scroll_margin_, (count - 1) / 2);
+  const size_t before = movement == Movement::kPrev ? margin : 0;
+  const size_t after = movement == Movement::kNext ? margin : 0;
+  const size_t last_row = count - 1 - after;
+  const size_t min_begin = focused_index_ - std::min(focused_index_, last_row);
+  const size_t max_begin = focused_index_ - std::min(focused_index_, before);
+  first_visible_index_ = std::min(
+      size() - count, std::clamp(first_visible_index_, min_begin, max_begin));
 }
 
-void CandidateList::SetFocusedIndex(size_t index) {
+void CandidateList::SetFocusedIndex(size_t index, Movement movement) {
   focused_index_ = index;
-  EnsureFocusVisible();
+  EnsureFocusVisible(movement);
 }
 
 void CandidateList::SetFocusedVisibleRow(size_t row) {
@@ -143,7 +168,9 @@ void CandidateList::AddCandidateWithAttributes(const int id,
 }
 
 CandidateList* CandidateList::AddSubCandidateList() {
-  return candidates_.emplace_back().mutable_subcandidate_list();
+  CandidateList* child = candidates_.emplace_back().mutable_subcandidate_list();
+  child->SetScrolling(fixed_pages_, scroll_margin_);
+  return child;
 }
 
 int CandidateList::focused_id() const {
@@ -187,7 +214,7 @@ bool CandidateList::MoveNext() {
       return false;
     }
   } else {
-    SetFocusedIndex(focused_index_ + 1);
+    SetFocusedIndex(focused_index_ + 1, Movement::kNext);
   }
 
   // If the new current candidate points to subcandidate list, the
@@ -215,7 +242,7 @@ bool CandidateList::MovePrev() {
       return false;
     }
   } else {
-    SetFocusedIndex(focused_index_ - 1);
+    SetFocusedIndex(focused_index_ - 1, Movement::kPrev);
   }
 
   // If the new current candidate points to subcandidate list, the

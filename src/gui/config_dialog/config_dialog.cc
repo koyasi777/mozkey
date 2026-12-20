@@ -453,7 +453,6 @@ ConfigDialog::ConfigDialog()
   pendingRomanDimnessSpinBox->setSingleStep(1);
   pendingRomanDimnessSpinBox->setSuffix(QString::fromUtf8(" %"));
 
-  liveConversionDelaySpinBox->setRange(0, 1000);
   liveConversionDelaySpinBox->setSingleStep(1);
   liveConversionDelaySpinBox->setSuffix(QString::fromUtf8(" ms"));
   liveConversionDelaySpinBox->setSpecialValueText(QString::fromUtf8("即時"));
@@ -1295,8 +1294,6 @@ constexpr uint32_t kDefaultPendingRomanDimnessPercent = 85;
 constexpr uint32_t kMinPendingRomanDimnessPercent = 0;
 constexpr uint32_t kMaxPendingRomanDimnessPercent = 100;
 
-constexpr uint32_t kDefaultLiveConversionDelayMsec = 228;
-constexpr uint32_t kMaxLiveConversionDelayMsec = 1000;
 constexpr uint32_t kDefaultLiveConversionMinKeyLength = 2;
 constexpr uint32_t kMinLiveConversionMinKeyLength = 1;
 constexpr uint32_t kMaxLiveConversionMinKeyLength = 20;
@@ -1484,6 +1481,15 @@ CandidatePresentation ReadCandidatePresentation(const QObject* parent,
                                                 const QString& prefix) {
   namespace appearance = renderer::candidate_appearance;
   CandidatePresentation result;
+  if (const auto* mode = parent->findChild<QComboBox*>(prefix + "PagingComboBox")) {
+    if (mode->currentData().toBool()) result.set_fixed_pages(true);
+  }
+  if (const auto* margin = parent->findChild<QSpinBox*>(prefix + "ScrollMarginSpinBox")) {
+    const uint32_t rows = static_cast<uint32_t>(margin->value());
+    if (rows != CandidatePresentation::default_instance().scroll_margin()) {
+      result.set_scroll_margin(rows);
+    }
+  }
   if (const auto* spin = parent->findChild<QSpinBox*>(prefix + "SpacingAdjustmentSpinBox")) {
     const int value = appearance::ClampSpacingAdjustment(spin->value());
     if (value != 0) result.set_spacing_adjustment(value);
@@ -1531,6 +1537,11 @@ void UpdateCandidatePresentationControls(QObject* parent, const QString& prefix)
 void LoadCandidatePresentation(QObject* parent, const QString& prefix,
                                const CandidatePresentation& options) {
   namespace appearance = renderer::candidate_appearance;
+  SetComboCurrentData(parent->findChild<QComboBox*>(prefix + "PagingComboBox"),
+                      options.fixed_pages() ? 1 : 0);
+  if (auto* margin = parent->findChild<QSpinBox*>(prefix + "ScrollMarginSpinBox")) {
+    margin->setValue(std::min<uint32_t>(options.scroll_margin(), 4));
+  }
   if (auto* spin = parent->findChild<QSpinBox*>(prefix + "SpacingAdjustmentSpinBox")) {
     spin->setValue(appearance::ClampSpacingAdjustment(options.spacing_adjustment()));
   }
@@ -1560,6 +1571,8 @@ void SaveCandidatePresentation(const CandidatePresentation& pending,
   output->clear_spacing_adjustment();
   output->clear_selection_style();
   output->clear_selection_color();
+  output->clear_fixed_pages();
+  output->clear_scroll_margin();
   output->MergeFrom(pending);
 }
 #endif  // _WIN32 || __APPLE__
@@ -4177,7 +4190,8 @@ void PaintRefinedCandidatePreview(
   const int edge = suggestion ? appearance::kCompactBodyEdgePadding
                               : appearance::kBodyEdgePadding;
 #endif
-  const QString index = QStringLiteral("1/6");
+  const QString index = presentation.fixed_pages() ? QStringLiteral("1/2")
+                                                   : QStringLiteral("1/6");
   const int border = appearance::CandidateChromeSafeInset(corner, 1);
   const int base_padding = std::max({0, style.row_rect_padding(),
       suggestion ? 0 : appearance::kHorizontalConversionPadding});
@@ -6597,6 +6611,45 @@ void ConfigDialog::InitializeRendererAppearanceControls() {
       presentation_layout->addWidget(new QLabel(
           StatusUiText("Selection style", "選択スタイル"), presentation_box), 1, 0);
       presentation_layout->addWidget(selection, 1, 1, 1, 2);
+      if (index == 0) {
+        auto* paging = new QComboBox(presentation_box);
+        paging->setObjectName(prefix + "PagingComboBox");
+        paging->addItem(StatusUiText("Continuous scrolling", "連続スクロール"), 0);
+        paging->addItem(StatusUiText("Fixed pages", "固定ページ"), 1);
+        paging->setToolTip(StatusUiText(
+            "The footer shows the candidate number or, for fixed pages, the page number.",
+            "下部に、連続スクロールでは候補番号、固定ページではページ番号を表示します。"));
+        auto* paging_label = new QLabel(
+            StatusUiText("Navigation", "候補の移動方式"), presentation_box);
+        paging_label->setBuddy(paging);
+        presentation_layout->addWidget(paging_label, 2, 0);
+        presentation_layout->addWidget(paging, 2, 1, 1, 2);
+
+        auto* margin = new QSpinBox(presentation_box);
+        margin->setObjectName(prefix + "ScrollMarginSpinBox");
+        margin->setRange(0, 4);
+        margin->setValue(CandidatePresentation::default_instance().scroll_margin());
+        margin->setToolTip(StatusUiText(
+            "Keep this many rows ahead of the selection when moving up or down. "
+            "At 0, scrolling starts only when the selection crosses the edge.",
+            "上下に移動するとき、進む方向に指定した行数の候補を先に表示します。"
+            "0 行では、選択が表示範囲を越えるとスクロールします。"));
+        auto* margin_label = new QLabel(
+            StatusUiText("Scroll margin (rows)", "スクロールマージン（行）"),
+            presentation_box);
+        margin_label->setBuddy(margin);
+        presentation_layout->addWidget(margin_label, 3, 0);
+        presentation_layout->addWidget(margin, 3, 1, 1, 2);
+        QObject::connect(paging, QOverload<int>::of(&QComboBox::currentIndexChanged),
+                         this, [this, paging, margin_label, margin](int) {
+          const bool enabled = !paging->currentData().toBool();
+          margin_label->setEnabled(enabled);
+          margin->setEnabled(enabled);
+          EnableApplyButton();
+        });
+        QObject::connect(margin, QOverload<int>::of(&QSpinBox::valueChanged),
+                         this, [this](int) { EnableApplyButton(); });
+      }
       presentation_layout->setColumnStretch(1, 1);
       editor_layout->addWidget(presentation_box);
       auto* color_theme = findChild<QComboBox*>(prefix + "ColorThemeComboBox");
@@ -6915,15 +6968,8 @@ void ConfigDialog::ConvertFromProto(const config::Config &config) {
   SET_CHECKBOX(showCandidateWindowOnInitialConversionCheckBox,
                show_candidate_window_on_initial_conversion);
 
-  const uint32_t live_conversion_delay_msec =
-      config.has_live_conversion_delay_msec()
-          ? config.live_conversion_delay_msec()
-          : kDefaultLiveConversionDelayMsec;
-  liveConversionDelaySpinBox->setValue(
-      static_cast<int>(
-          std::clamp(live_conversion_delay_msec,
-                     0u,
-                     kMaxLiveConversionDelayMsec)));
+  liveConversionDelaySpinBox->setValue(static_cast<int>(std::min<uint32_t>(
+      config.live_conversion_delay_msec(), liveConversionDelaySpinBox->maximum())));
 
   const uint32_t live_conversion_min_key_length =
       config.has_live_conversion_min_key_length()

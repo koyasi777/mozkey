@@ -4801,6 +4801,53 @@ TEST_F(EngineConverterTest, ContinuousViewportAfterPredictionExpansion) {
   EXPECT_EQ(window.candidate(5).value(), "expanded13");
 }
 
+TEST_F(EngineConverterTest, CandidateScrollingConfigAndFixedPageClone) {
+  auto mock_converter = std::make_shared<MockConverter>();
+  config_->mutable_candidate_window_presentation()->set_scroll_margin(2);
+  config_->set_selection_shortcut(Config::SHORTCUT_123456789);
+  EngineConverter converter(mock_converter, request_, config_);
+  Segments segments;
+  Segment* segment = segments.add_segment();
+  segment->set_key("こう");
+  for (int i = 0; i < 12; ++i) {
+    auto* candidate = segment->add_candidate();
+    candidate->key = "こう";
+    candidate->value = "candidate" + std::to_string(i);
+  }
+  EXPECT_CALL(*mock_converter, StartConversion(_, _))
+      .WillOnce(DoAll(SetArgPointee<1>(segments), Return(true)));
+  composer_->InsertCharacterPreedit("こう");
+  ASSERT_TRUE(converter.Convert(*composer_));
+  for (int i = 0; i < 7; ++i) {
+    converter.CandidateNext(*composer_);
+  }
+  commands::Output sliding;
+  converter.FillOutput(*composer_, &sliding);
+  ASSERT_EQ(sliding.candidate_window().candidate_size(), 9);
+  EXPECT_EQ(sliding.candidate_window().candidate(0).index(), 1);
+  EXPECT_FALSE(sliding.candidate_window().footer().has_page_guide());
+
+  auto fixed = std::make_shared<Config>(*config_);
+  fixed->mutable_candidate_window_presentation()->set_fixed_pages(true);
+  converter.SetConfig(fixed);
+  EXPECT_EQ(GetCandidateList(converter).GetVisibleRange().first, 0);
+  converter.CandidateNext(*composer_);
+  converter.CandidateNext(*composer_);
+  std::unique_ptr<EngineConverter> clone(converter.Clone());
+  commands::Output result;
+  clone->FillOutput(*composer_, &result);
+  const auto& window = result.candidate_window();
+  ASSERT_EQ(window.candidate_size(), 3);
+  EXPECT_EQ(window.focused_index(), 9);
+  EXPECT_EQ(window.footer().page_guide(), "2/2");
+  EXPECT_EQ(window.candidate(0).index(), 9);
+  EXPECT_EQ(window.candidate(0).annotation().shortcut(), "1");
+  EXPECT_EQ(result.all_candidate_words().candidates_size(), 12);
+  EXPECT_FALSE(clone->CandidateMoveToShortcut('4'));
+  ASSERT_TRUE(clone->CandidateMoveToShortcut('3'));
+  EXPECT_EQ(GetCandidateList(*clone).focused_id(), 11);
+}
+
 TEST_F(EngineConverterTest, ContinuousViewportShortcutAndClone) {
   auto mock_converter = std::make_shared<MockConverter>();
   EngineConverter converter(mock_converter, request_, config_);

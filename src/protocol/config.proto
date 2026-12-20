@@ -862,6 +862,10 @@ message Config {
     optional SelectionStyle selection_style = 2 [default = SELECTION_ACCENT];
     // Absent: use the selected border color of the resolved theme. 0xRRGGBB.
     optional uint32 selection_color = 3;
+    // Used only by candidate_window_presentation for focused navigation.
+    // Unset uses a one-row margin. Explicit zero scrolls at the edge.
+    optional bool fixed_pages = 4 [default = false];
+    optional uint32 scroll_margin = 5 [default = 1];  // Rows, 0..4.
   }
   optional CandidatePresentation candidate_window_presentation = 1070;
   optional CandidatePresentation suggest_window_presentation = 1071;

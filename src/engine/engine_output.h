@@ -90,7 +90,8 @@ void FillSubLabel(commands::Footer* footer_proto);
 // Fill the footer contents of Candidates protobuf.  If category is
 // modified, true is returned.  Otherwise false is returned.
 bool FillFooter(commands::Category category,
-                commands::CandidateWindow* candidate_window_proto);
+                commands::CandidateWindow* candidate_window_proto,
+                bool fixed_pages = false);
 
 // Fill the Preedit protobuf with the contents of composer as a preedit.
 void FillPreedit(const composer::Composer& composer,
