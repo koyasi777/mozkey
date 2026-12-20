@@ -345,10 +345,7 @@ int GetCandidateArrayIndexByCandidateIndex(
   return candidate_window.candidate_size();
 }
 
-// Returns a text which includes the selected index number and
-// the number of the candidates. For example, "13/123" means
-// the selected index is "13" (in 1-origin) and the number of
-// candidates is "123"
+// Show the page guide when supplied, otherwise the one-based candidate index.
 // Returns an empty string if index string should not be displayed.
 std::string GetIndexGuideString(
     const commands::CandidateWindow& candidate_window) {
@@ -357,6 +354,9 @@ std::string GetIndexGuideString(
     return "";
   }
 
+  if (candidate_window.footer().has_page_guide()) {
+    return candidate_window.footer().page_guide() + " ";
+  }
   const int focused_index = candidate_window.focused_index();
   const int total_items = candidate_window.size();
 

@@ -840,6 +840,33 @@ TEST(EngineOutputTest, FillShortcuts) {
             kDigits.substr(2, 1));
 }
 
+TEST(EngineOutputTest, FixedPageGuideUsesCapacityAndAbsoluteFocus) {
+  commands::CandidateWindow window;
+  window.set_page_size(9);
+  window.set_size(20);
+  for (int i = 0; i < 20; ++i) {
+    window.set_focused_index(i);
+    window.clear_footer();
+    ASSERT_TRUE(output::FillFooter(commands::CONVERSION, &window, true));
+    EXPECT_EQ(window.footer().page_guide(),
+              i < 9 ? "1/3" : (i < 18 ? "2/3" : "3/3"));
+    EXPECT_EQ(window.focused_index(), i);
+  }
+  window.set_size(18);
+  window.set_focused_index(17);
+  ASSERT_TRUE(output::FillFooter(commands::PREDICTION, &window, true));
+  EXPECT_EQ(window.footer().page_guide(), "2/2");
+  ASSERT_TRUE(output::FillFooter(commands::PREDICTION, &window));
+  EXPECT_FALSE(window.footer().has_page_guide());
+  window.clear_footer();
+  ASSERT_TRUE(output::FillFooter(commands::SUGGESTION, &window, true));
+  EXPECT_FALSE(window.footer().has_page_guide());
+  EXPECT_FALSE(window.footer().index_visible());
+  window.set_page_size(0);
+  ASSERT_TRUE(output::FillFooter(commands::CONVERSION, &window, true));
+  EXPECT_FALSE(window.footer().has_page_guide());
+}
+
 TEST(EngineOutputTest, FillFooter) {
   commands::CandidateWindow candidate_window;
   EXPECT_TRUE(output::FillFooter(commands::SUGGESTION, &candidate_window));

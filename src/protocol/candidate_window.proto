@@ -175,6 +175,9 @@ message Footer {
   // Message modestly shown.  It is used for displaying the version on
   // dev-channel now.
   optional string sub_label = 4;
+  // Current/total pages in fixed-page mode. Otherwise render the candidate
+  // index as usual. This never changes the absolute indices used for input.
+  optional string page_guide = 5;
 }
 
 message CandidateWord {
