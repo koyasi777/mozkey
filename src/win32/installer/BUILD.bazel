@@ -78,6 +78,14 @@ selects.config_setting_group(
     ],
 )
 
+# Private x64 development packages only. The default installer does not
+# depend on the locally staged Nano worker or model.
+config_setting(
+    name = "with_mitsume_nano",
+    constraint_values = ["@platforms//cpu:x86_64"],
+    define_values = {"mozkey_mitsume_nano": "1"},
+)
+
 genrule(
     name = "installer",
     srcs = [
@@ -101,6 +109,21 @@ genrule(
         "@qt_win//:bin/Qt6Core.dll",
         "@wix//:wix.exe",
     ] + select({
+        ":with_mitsume_nano": [
+            "mitsume/licenses/ggml-LICENSE.txt",
+            "mitsume/licenses/mitsume-LICENSE.txt",
+            # A pre-v2 reading worker cannot answer direct scoring requests.
+            "mitsume/mozkey_mitsume_worker_v2.exe",
+            "mitsume/nano/LICENSE",
+            "mitsume/nano/README.md",
+            "mitsume/nano/config.json",
+            "mitsume/nano/english.dat",
+            "mitsume/nano/lexicon.dict",
+            "mitsume/nano/model.safetensors",
+            "mitsume/nano/vocab.json",
+        ],
+        "//conditions:default": [],
+    }) + select({
         ":build_arm64_binaries": [
             "//win32/tip:mozc_tip64arm",
             "//win32/tip:mozc_tip64x",
@@ -131,6 +154,9 @@ genrule(
         "--branding=" + BRANDING,
         "--vs_install_dir=\"%BAZEL_VC%\"",
     ]) + select({
+        ":with_mitsume_nano": " --mitsume_worker=$(location :mitsume/mozkey_mitsume_worker_v2.exe)",
+        "//conditions:default": "",
+    }) + select({
         ":build_arm64_binaries": " " + " ".join([
             "--mozc_tip64arm=$(location //win32/tip:mozc_tip64arm)",
             "--mozc_tip64x=$(location //win32/tip:mozc_tip64x)",

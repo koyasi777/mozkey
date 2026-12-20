@@ -811,6 +811,113 @@ TEST_F(UserSegmentHistoryRewriterTest, SequenceTest) {
   Clock::SetClockForUnitTest(nullptr);
 }
 
+TEST_F(UserSegmentHistoryRewriterTest, HistoryScopeFollowsMatchingNeighbors) {
+  using converter::RankingConstraint;
+  auto rewriter = CreateUserSegmentHistoryRewriter();
+  const ConversionRequest request = CreateConversionRequest();
+  for (size_t target : {0, 1}) {
+    SCOPED_TRACE(target);
+    rewriter->Clear();
+    Segments segments;
+    InitSegments(&segments, 2);
+    auto* chosen = segments.mutable_segment(target);
+    chosen->move_candidate(2, 0);
+    chosen->mutable_candidate(0)->attributes |= converter::Attribute::RERANKED;
+    chosen->set_segment_type(Segment::FIXED_VALUE);
+    rewriter->Finish(request, segments);
+
+    for (bool same_neighbor : {true, false}) {
+      SCOPED_TRACE(same_neighbor);
+      InitSegments(&segments, 2);
+      if (!same_neighbor) {
+        segments.mutable_segment(1 - target)->mutable_candidate(0)->value =
+            "different";
+      }
+      ASSERT_TRUE(rewriter->Rewrite(request, &segments));
+      const auto& winner = segments.segment(target).candidate(0);
+      EXPECT_EQ(winner.value, "candidate2");
+      EXPECT_TRUE(winner.attributes &
+                  converter::Attribute::USER_SEGMENT_HISTORY_REWRITER);
+      EXPECT_EQ(winner.ranking_constraints,
+                same_neighbor ? RankingConstraint::HISTORY_PLACEMENT
+                              : RankingConstraint::GENERAL_HISTORY);
+    }
+  }
+}
+
+TEST_F(UserSegmentHistoryRewriterTest, NumericNeighborNeedsTheOuterWord) {
+  using converter::RankingConstraint;
+  auto rewriter = CreateUserSegmentHistoryRewriter();
+  const ConversionRequest request = CreateConversionRequest();
+  for (const size_t target : {0, 2}) {
+    SCOPED_TRACE(target);
+    rewriter->Clear();
+    Segments segments;
+    const auto init = [&](const char* noun, const char* number) {
+      InitSegments(&segments, 3);
+      segments.mutable_segment(2 - target)->mutable_candidate(0)->value = noun;
+      segments.mutable_segment(1)->mutable_candidate(0)->value = number;
+    };
+    init("車", "1");
+    auto* chosen = segments.mutable_segment(target);
+    chosen->move_candidate(2, 0);
+    chosen->mutable_candidate(0)->attributes |= converter::Attribute::RERANKED;
+    chosen->set_segment_type(Segment::FIXED_VALUE);
+    rewriter->Finish(request, segments);
+
+    const auto check = [&](const char* noun, const char* number, bool protect) {
+      SCOPED_TRACE(noun);
+      SCOPED_TRACE(number);
+      init(noun, number);
+      ASSERT_TRUE(rewriter->Rewrite(request, &segments));
+      const auto& winner = segments.segment(target).candidate(0);
+      // Even a generic match retains its original Mozc rank.
+      EXPECT_EQ(winner.value, "candidate2");
+      EXPECT_EQ(winner.ranking_constraints,
+                protect ? RankingConstraint::HISTORY_PLACEMENT
+                        : RankingConstraint::GENERAL_HISTORY);
+    };
+    check("車", "1", true);
+    check("車", "１", true);
+    check("スマートフォン", "1", false);
+    check("スマートフォン", "2", false);
+    check("車", "2", false);
+  }
+}
+
+TEST_F(UserSegmentHistoryRewriterTest, ContentHistoryRetainsContextScope) {
+  using converter::RankingConstraint;
+  auto rewriter = CreateUserSegmentHistoryRewriter();
+  rewriter->Clear();
+  const ConversionRequest request = CreateConversionRequest();
+  Segments segments;
+  InitSegments(&segments, 2);
+  Segment* chosen = segments.mutable_segment(1);
+  AppendCandidateSuffix(chosen, 2, "を", 1, 1);
+  chosen->mutable_candidate(0)->value += "を";
+  chosen->mutable_candidate(0)->lid = 1;
+  chosen->move_candidate(2, 0);
+  chosen->mutable_candidate(0)->attributes |= converter::Attribute::RERANKED;
+  chosen->set_segment_type(Segment::FIXED_VALUE);
+  rewriter->Finish(request, segments);
+
+  for (bool same_neighbor : {true, false}) {
+    InitSegments(&segments, 2);
+    Segment* target = segments.mutable_segment(1);
+    AppendCandidateSuffix(target, 2, "が", 1, 1);
+    target->mutable_candidate(0)->value += "が";
+    target->mutable_candidate(0)->lid = 1;
+    if (!same_neighbor) {
+      segments.mutable_segment(0)->mutable_candidate(0)->value = "different";
+    }
+    ASSERT_TRUE(rewriter->Rewrite(request, &segments));
+    EXPECT_EQ(target->candidate(0).value, "candidate2が");
+    EXPECT_EQ(target->candidate(0).ranking_constraints,
+              same_neighbor ? RankingConstraint::HISTORY_PLACEMENT
+                            : RankingConstraint::GENERAL_HISTORY);
+  }
+}
+
 TEST_F(UserSegmentHistoryRewriterTest, DupTest) {
   Segments segments;
   std::unique_ptr<UserSegmentHistoryRewriter> rewriter(
@@ -847,6 +954,14 @@ TEST_F(UserSegmentHistoryRewriterTest, DupTest) {
     // 3,4,0,1,2,5
     EXPECT_EQ(segments.segment(0).candidate(0).value, "candidate3");
     EXPECT_EQ(segments.segment(0).candidate(1).value, "candidate4");
+    // Both choices came from actual history operations. The original
+    // USER_SEGMENT_HISTORY_REWRITER attribute only identifies the winner.
+    EXPECT_TRUE(segments.segment(0).candidate(0).ranking_constraints &
+                converter::RankingConstraint::HISTORY_PLACEMENT);
+    EXPECT_TRUE(segments.segment(0).candidate(1).ranking_constraints &
+                converter::RankingConstraint::HISTORY_PLACEMENT);
+    EXPECT_FALSE(segments.segment(0).candidate(2).ranking_constraints &
+                 converter::RankingConstraint::HISTORY_PLACEMENT);
     segments.mutable_segment(0)->move_candidate(4, 0);
     segments.mutable_segment(0)->mutable_candidate(0)->attributes |=
         converter::Attribute::RERANKED;

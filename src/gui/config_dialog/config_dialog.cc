@@ -53,6 +53,7 @@
 #include <QJsonParseError>
 #include <QSaveFile>
 #include <QFileDialog>
+#include <QFileInfo>
 #include <QFontDatabase>
 #include <QFont>
 #include <QCheckBox>
@@ -6937,6 +6938,18 @@ void ConfigDialog::ConvertFromProto(const config::Config &config) {
   SET_CHECKBOX(showLiveConversionRubyWindow,
                show_live_conversion_ruby_window);
 
+#ifdef _WIN32
+  SET_CHECKBOX(mitsumeRankingCheckBox, use_mitsume_unified_ranking);
+  // A normal package has no Nano payload. Keep an existing opt-in reversible
+  // even if the separately installed assets have since disappeared.
+  const QString directory = QCoreApplication::applicationDirPath();
+  mitsumeRankingCheckBox->setVisible(
+      config.use_mitsume_unified_ranking() ||
+      (QFileInfo::exists(directory + "/mozkey_mitsume_worker.exe") &&
+       QFileInfo::exists(directory + "/mitsume/nano/model.safetensors")));
+#else
+  mitsumeRankingCheckBox->hide();
+#endif
   SET_CHECKBOX(zenzLiveCorrectionCheckBox, use_zenz_live_correction);
   SET_CHECKBOX(zenzStrictReadingPreservationCheckBox,
                use_zenz_strict_reading_preservation);
@@ -7346,6 +7359,13 @@ void ConfigDialog::ConvertToProto(config::Config *config) const {
   GET_CHECKBOX(showLiveConversionRubyWindow,
                show_live_conversion_ruby_window);
 
+#ifdef _WIN32
+  if (mitsumeRankingCheckBox->isChecked()) {
+    config->set_use_mitsume_unified_ranking(true);
+  } else {
+    config->clear_use_mitsume_unified_ranking();
+  }
+#endif
   GET_CHECKBOX(zenzLiveCorrectionCheckBox, use_zenz_live_correction);
   GET_CHECKBOX(zenzStrictReadingPreservationCheckBox,
                use_zenz_strict_reading_preservation);
@@ -9908,6 +9928,7 @@ void ConfigDialog::SelectZenzRightContextSetting(int state) {
 void ConfigDialog::SelectAutoConversionSetting(int state) {
   const bool enabled = static_cast<bool>(state);
 
+  mitsumeRankingCheckBox->setEnabled(!enabled);
   kutenCheckBox->setEnabled(enabled);
   toutenCheckBox->setEnabled(enabled);
   questionMarkCheckBox->setEnabled(enabled);

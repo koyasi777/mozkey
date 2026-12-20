@@ -68,6 +68,10 @@
 #include "session/session.h"
 #include "session/zenz_context_request.h"
 
+#ifdef _WIN32
+#include "mitsume/nano_win.h"
+#endif
+
 #ifndef MOZC_DISABLE_SESSION_WATCHDOG
 #include "base/process.h"
 #include "session/session_watch_dog.h"
@@ -203,6 +207,9 @@ SessionHandler::SessionHandler(std::unique_ptr<EngineInterface> engine)
   // Allow [2..128] sessions.
   max_session_size_ = std::clamp(absl::GetFlag(FLAGS_max_session_size), 2, 128);
   session_map_ = std::make_unique<SessionMap>(max_session_size_);
+#ifdef _WIN32
+  mitsume_worker_ = mitsume::MakeNanoWorker();
+#endif
 
   if (!engine_) {
     return;
@@ -239,6 +246,9 @@ void SessionHandler::UpdateSessions(
   const bool is_config_updated = current_config != config_;
   if (!is_config_updated && !request && !force) {
     return;
+  }
+  if (mitsume_worker_) {
+    mitsume_worker_->Reset();
   }
   const bool is_key_manager_updated =
       is_config_updated &&
@@ -308,18 +318,21 @@ bool SessionHandler::ReloadAndWait(commands::Command* command) {
 }
 
 bool SessionHandler::ClearUserHistory(commands::Command* command) {
+  if (mitsume_worker_) mitsume_worker_->Reset();
   MOZC_VLOG(1) << "Clearing user history";
   engine_->ClearUserHistory();
   return true;
 }
 
 bool SessionHandler::ClearUserPrediction(commands::Command* command) {
+  if (mitsume_worker_) mitsume_worker_->Reset();
   MOZC_VLOG(1) << "Clearing user prediction";
   engine_->ClearUserPrediction();
   return true;
 }
 
 bool SessionHandler::ClearUnusedUserPrediction(commands::Command* command) {
+  if (mitsume_worker_) mitsume_worker_->Reset();
   MOZC_VLOG(1) << "Clearing unused user prediction";
   engine_->ClearUnusedUserPrediction();
   return true;
@@ -553,7 +566,7 @@ bool SessionHandler::EvalCommand(commands::Command* command) {
 
 std::unique_ptr<session::Session> SessionHandler::NewSession() {
   // Session doesn't take the ownership of engine.
-  return std::make_unique<session::Session>(*engine_);
+  return std::make_unique<session::Session>(*engine_, mitsume_worker_);
 }
 
 void SessionHandler::MaybeUpdateConfig(commands::Command* command) {

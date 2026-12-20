@@ -207,6 +207,11 @@ def run_wix4(args) -> None:
       '-out', args.output,
       '-src', args.wxs_path,
   ]
+  if args.mitsume_worker:
+    if branding != 'Mozc' or arch != 'x64' or args.enable_win_universal_installer:
+      raise ValueError('Mitsume Nano requires a Mozc x64 installer')
+    mitsume_dir = pathlib.Path(args.mitsume_worker).resolve().parent
+    commands += ['-define', f'MitsumeDir={mitsume_dir}']
   if args.mozc_tip64arm and args.mozc_tip64x:
     mozc_tip64arm = pathlib.Path(args.mozc_tip64arm).resolve()
     mozc_tip64x = pathlib.Path(args.mozc_tip64x).resolve()
@@ -233,6 +238,7 @@ def main():
   parser.add_argument('--mozc_tip64arm', type=str)
   parser.add_argument('--mozc_tip64x', type=str)
   parser.add_argument('--custom_action', type=str)
+  parser.add_argument('--mitsume_worker', type=str)
   parser.add_argument('--zenz_scorer', type=str)
   parser.add_argument('--zenz_llama_server', type=str)
   parser.add_argument('--zenz_model', type=str)

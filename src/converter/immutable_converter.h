@@ -60,9 +60,13 @@ class ImmutableConverter : public ImmutableConverterInterface {
   ImmutableConverter& operator=(const ImmutableConverter&) = delete;
   ~ImmutableConverter() override = default;
 
-  // Accepts the internal lattice structure for debugging.
+  // Populate the caller-owned lattice for this conversion.
   [[nodiscard]] bool Convert(const ConversionOptions& options,
-                             Segments* segments, Lattice* lattice) const;
+                             Segments* segments, Lattice* lattice) const override;
+
+  [[nodiscard]] bool RestoreWithBoundaries(
+      const ConversionOptions& options, Lattice& lattice,
+      Segments& fixed) const override;
 
   [[nodiscard]] bool Convert(const ConversionOptions& options,
                              Segments* segments) const override;

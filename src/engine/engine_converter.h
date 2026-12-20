@@ -79,6 +79,9 @@ class EngineConverter : public EngineConverterInterface {
 
   // Sends a conversion request to the converter.
   // Brings base class overloads into scope to avoid name hiding.
+  std::shared_ptr<MitsumeRanking> PrepareMitsume(
+      const composer::Composer& composer,
+      const commands::Context& context) const override;
   using EngineConverterInterface::Convert;
   bool Convert(const composer::Composer& composer,
                const commands::Context& context,

@@ -47,6 +47,9 @@ class StrictMockConverter : public ConverterInterface {
   StrictMockConverter() = default;
   ~StrictMockConverter() override = default;
 
+  MOCK_METHOD(std::unique_ptr<ConversionAlternatives>, StartConversionWithAlternatives,
+              (const ConversionRequest& request, Segments* segments),
+              (const, override));
   MOCK_METHOD(bool, StartConversion,
               (const ConversionRequest& request, Segments* segments),
               (const, override));
