@@ -292,6 +292,9 @@ class EngineConverter : public EngineConverterInterface {
   void CandidateMoveToId(int id, const composer::Composer& composer) override;
   // Moves the focus to the index from the beginning of the current page.
   void CandidateMoveToPageIndex(size_t index) override;
+  std::optional<size_t> CandidateShortcutIndex(char shortcut) const override;
+  bool CanCommitShortcutSelection(size_t app_owned_page_size) const override;
+
   // Moves the focus to the candidate represented by the shortcut.  If
   // the shortcut is not bound with any candidate, false is returned.
   bool CandidateMoveToShortcut(char shortcut,
@@ -378,6 +381,10 @@ class EngineConverter : public EngineConverterInterface {
   // Gets consumed size of the preedit characters.
   // c.f. CommitSuggestionInternal
   size_t GetConsumedPreeditSize(size_t index, size_t size) const;
+
+  // Inspect [begin, end) without executing the selected command.
+  std::optional<converter::Candidate::Command> FindCommandCandidate(
+      size_t begin, size_t end) const;
 
   // Performs the command if the command candidate is selected.  True
   // is returned if a command is performed.

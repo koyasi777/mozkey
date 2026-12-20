@@ -292,6 +292,9 @@ message Config {
   optional SelectionShortcut selection_shortcut = 52
       [default = SHORTCUT_123456789];
 
+  // Commit through the focused segment on a normal conversion shortcut.
+  optional bool commit_on_candidate_shortcut = 1072 [default = false];
+
   // character form (Halfwidth/Fullwidth
   enum CharacterForm {
     HALF_WIDTH = 0;

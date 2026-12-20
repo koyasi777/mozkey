@@ -536,6 +536,16 @@ ConfigDialog::ConfigDialog()
   selectionShortcutModeComboBox->addItem(tr("No shortcut"));
   selectionShortcutModeComboBox->addItem(tr("1 -- 9"));
   selectionShortcutModeComboBox->addItem(tr("A -- L"));
+  commitOnShortcutLabel->setToolTip(commitOnShortcutComboBox->toolTip());
+  const auto update_shortcut_controls = [this](int index) {
+    const bool enabled = index > config::Config::NO_SHORTCUT;
+    commitOnShortcutLabel->setEnabled(enabled);
+    commitOnShortcutComboBox->setEnabled(enabled);
+  };
+  QObject::connect(selectionShortcutModeComboBox,
+                   QOverload<int>::of(&QComboBox::currentIndexChanged),
+                   this, update_shortcut_controls);
+  update_shortcut_controls(selectionShortcutModeComboBox->currentIndex());
 
   historyLearningLevelComboBox->addItem(tr("Yes"));
   historyLearningLevelComboBox->addItem(tr("Yes (don't record new data)"));
@@ -6916,6 +6926,8 @@ void ConfigDialog::ConvertFromProto(const config::Config &config) {
                space_character_form);
   SET_COMBOBOX(selectionShortcutModeComboBox, SelectionShortcut,
                selection_shortcut);
+  commitOnShortcutComboBox->setCurrentIndex(
+      config.commit_on_candidate_shortcut() ? 1 : 0);
   SET_COMBOBOX(numpadCharacterFormComboBox, NumpadCharacterForm,
                numpad_character_form);
   SET_COMBOBOX(keymapSettingComboBox, SessionKeymap, session_keymap);
@@ -7331,6 +7343,8 @@ void ConfigDialog::ConvertToProto(config::Config *config) const {
                space_character_form);
   GET_COMBOBOX(selectionShortcutModeComboBox, SelectionShortcut,
                selection_shortcut);
+  config->set_commit_on_candidate_shortcut(
+      commitOnShortcutComboBox->currentIndex() == 1);
   GET_COMBOBOX(numpadCharacterFormComboBox, NumpadCharacterForm,
                numpad_character_form);
   GET_COMBOBOX(keymapSettingComboBox, SessionKeymap, session_keymap);

@@ -4,6 +4,22 @@
 <context>
     <name>ConfigDialog</name>
     <message>
+        <source>Commit with candidate shortcut</source>
+        <translation>Commit with candidate shortcut</translation>
+    </message>
+    <message>
+        <source>When you select a conversion candidate with a number or letter key, commit all segments through that segment.</source>
+        <translation>When you select a conversion candidate with a number or letter key, commit all segments through that segment.</translation>
+    </message>
+    <message>
+        <source>Disabled</source>
+        <translation>Disabled</translation>
+    </message>
+    <message>
+        <source>Enabled</source>
+        <translation>Enabled</translation>
+    </message>
+    <message>
         <source>Logical layout (romaji)</source>
         <translation>Logical layout (romaji)</translation>
     </message>

@@ -4,6 +4,22 @@
 <context>
     <name>ConfigDialog</name>
     <message>
+        <source>Commit with candidate shortcut</source>
+        <translation>候補選択ショートカットで部分確定する</translation>
+    </message>
+    <message>
+        <source>When you select a conversion candidate with a number or letter key, commit all segments through that segment.</source>
+        <translation>数字キーまたは英字キーで変換候補を選択したとき、その文節までを確定します。</translation>
+    </message>
+    <message>
+        <source>Disabled</source>
+        <translation>無効</translation>
+    </message>
+    <message>
+        <source>Enabled</source>
+        <translation>有効</translation>
+    </message>
+    <message>
         <source>Logical layout (romaji)</source>
         <translation>論理配列（ローマ字）</translation>
     </message>
