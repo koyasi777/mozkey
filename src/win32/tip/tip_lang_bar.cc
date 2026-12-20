@@ -213,6 +213,8 @@ HRESULT TipLangBar::InitLangBar(TipLangBarCallback* text_service) {
         {kTipLangBarItemTypeSeparator, 0, 0, 0, 0},
         {kTipLangBarItemTypeDefault, TipLangBarCallback::kDictionary,
          IDS_DICTIONARY, IDI_DICTIONARY_NT, IDI_DICTIONARY},
+        {kTipLangBarItemTypeDefault, TipLangBarCallback::kEnglishSpelling,
+         IDS_ENGLISH_SPELLING, IDI_DICTIONARY_NT, IDI_DICTIONARY},
         {kTipLangBarItemTypeDefault, TipLangBarCallback::kWordRegister,
          IDS_WORD_REGISTER, IDI_DICTIONARY_NT, IDI_DICTIONARY},
         {kTipLangBarItemTypeDefault, TipLangBarCallback::kProperty,
@@ -246,6 +248,8 @@ HRESULT TipLangBar::InitLangBar(TipLangBarCallback* text_service) {
     const TipLangBarMenuItem kToolMenu[] = {
         {kTipLangBarItemTypeDefault, TipLangBarCallback::kDictionary,
          IDS_DICTIONARY, IDI_DICTIONARY_NT, IDI_DICTIONARY},
+        {kTipLangBarItemTypeDefault, TipLangBarCallback::kEnglishSpelling,
+         IDS_ENGLISH_SPELLING, IDI_DICTIONARY_NT, IDI_DICTIONARY},
         {kTipLangBarItemTypeDefault, TipLangBarCallback::kWordRegister,
          IDS_WORD_REGISTER, IDI_DICTIONARY_NT,
          IDI_DICTIONARY},  // Use Dictionary icon temporarily

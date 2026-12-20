@@ -281,6 +281,8 @@ std::string GetMozcToolCommand(TipLangBarCallback::ItemId menu_id) {
     case TipLangBarCallback::kDictionary:
       // Open the dictionary tool.
       return "dictionary_tool";
+    case TipLangBarCallback::kEnglishSpelling:
+      return "english_spelling_dictionary";
     case TipLangBarCallback::kWordRegister:
       // Open the word register dialog.
       return "word_register_dialog";
@@ -1069,6 +1071,7 @@ class TipTextServiceImpl
       }
       case TipLangBarCallback::kProperty:
       case TipLangBarCallback::kDictionary:
+      case TipLangBarCallback::kEnglishSpelling:
       case TipLangBarCallback::kWordRegister:
       case TipLangBarCallback::kAbout:
         return SpawnTool(GetMozcToolCommand(menu_id));

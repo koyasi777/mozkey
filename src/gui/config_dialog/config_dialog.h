@@ -139,7 +139,6 @@ class ConfigDialog : public QDialog, private Ui::ConfigDialog {
   std::unique_ptr<client::ClientInterface> client_;
   std::string custom_keymap_table_;
   std::string custom_roman_table_;
-  std::vector<config::Config::EnglishInputException> english_input_exceptions_;
   std::string roman_table_preset_id_;
   void RefreshLogicalLayoutUi();
   void SelectLogicalLayoutPreset(int index);

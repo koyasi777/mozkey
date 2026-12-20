@@ -460,6 +460,7 @@ STDMETHODIMP TipLangBarButton::OnClick(TfLBIClick click, POINT point,
   const auto is_context_independent = [](UINT id) {
     switch (id) {
       case TipLangBarCallback::kDictionary:
+      case TipLangBarCallback::kEnglishSpelling:
       case TipLangBarCallback::kWordRegister:
       case TipLangBarCallback::kProperty:
       case TipLangBarCallback::kAbout:

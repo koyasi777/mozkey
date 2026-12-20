@@ -91,6 +91,8 @@ bool LaunchMozcToolInternal(absl::string_view tool_name, absl::string_view error
     appName = @"ConfigDialog.app";
   } else if (tool_name == "dictionary_cost_inspector") {
     appName = @"DictionaryCostInspector.app";
+  } else if (tool_name == "english_spelling_dictionary") {
+    appName = @"EnglishSpellingDictionary.app";
   } else if (tool_name == "dictionary_tool") {
     appName = @"DictionaryTool.app";
   } else if (tool_name == "error_message_dialog") {
