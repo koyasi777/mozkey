@@ -72,6 +72,8 @@ enum ComposerKeySelection {
 // Since it is small (~40 bytes), passing and returning by value is preferred
 // to avoid reference lifetime issues.
 struct ConversionOptions {
+  bool operator==(const ConversionOptions&) const = default;
+
   RequestType request_type = RequestType::CONVERSION;
 
   // Which composer's method to use for conversion key; see the comment around

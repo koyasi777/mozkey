@@ -44,6 +44,7 @@
 #include "absl/types/span.h"
 #include "composer/table.h"
 #include "engine/engine_interface.h"
+#include "mitsume/worker.h"
 #include "protocol/commands.pb.h"
 #include "protocol/config.pb.h"
 #include "session/common.h"
@@ -147,6 +148,7 @@ class SessionHandler {
   SessionID CreateNewSessionID();
   bool DeleteSessionID(SessionID id);
 
+  std::shared_ptr<mitsume::Worker> mitsume_worker_;
   std::unique_ptr<SessionMap> session_map_;
 #ifndef MOZC_DISABLE_SESSION_WATCHDOG
   std::optional<SessionWatchDog> session_watch_dog_;

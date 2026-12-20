@@ -144,6 +144,11 @@ class RankingConstraint {
     // The candidate may be shown and learned, but must not remain at rank 0
     // after final ranking in normal conversion.
     NO_TOP = 1 << 0,
+    // A history placement backed by matching context, including runner-ups.
+    HISTORY_PLACEMENT = 1 << 1,
+    // A word preference or a match on the intervening number alone.
+    // Already reflected in the native order, open to contextual ranking.
+    GENERAL_HISTORY = 1 << 2,
   };
 };
 }  // namespace converter

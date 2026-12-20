@@ -3940,6 +3940,50 @@ std::vector<uint16_t> ImmutableConverter::MakeGroup(
   return group;
 }
 
+// Viterbi only borrows the path links and cumulative cost. In particular,
+// constrained_prev, lexical costs, and graph topology must remain intact.
+bool ImmutableConverter::RestoreWithBoundaries(
+    const ConversionOptions& options, Lattice& lattice, Segments& fixed) const {
+  if (options.request_type != RequestType::CONVERSION ||
+      fixed.conversion_segments_size() == 0 || fixed.resized() ||
+      fixed.segments_size() >= 256) {
+    return false;
+  }
+  std::string key = fixed.history_key();
+  for (const auto& segment : fixed.conversion_segments()) {
+    if (segment.key().empty() ||
+        segment.segment_type() != Segment::FIXED_BOUNDARY) return false;
+    key.append(segment.key());
+  }
+  if (lattice.key() != key) return false;
+
+  struct SavedPath {
+    Node* node;
+    Node* prev;
+    Node* next;
+    int cost;
+  };
+  std::vector<SavedPath> saved;
+  auto reset = [&](Node* node) {
+    saved.push_back({node, node->prev, node->next, node->cost});
+    node->prev = nullptr;
+    node->next = nullptr;
+    node->cost = 0;
+  };
+  reset(lattice.bos_node());
+  for (size_t i = 0; i <= key.size(); ++i) {
+    for (Node* node : lattice.begin_nodes(i)) reset(node);
+  }
+  const bool ok = Viterbi(options, fixed, &lattice) &&
+                  MakeSegments(options, lattice, &fixed);
+  for (const auto& path : saved) {
+    path.node->prev = path.prev;
+    path.node->next = path.next;
+    path.node->cost = path.cost;
+  }
+  return ok;
+}
+
 bool ImmutableConverter::Convert(const ConversionOptions& options,
                                  Segments* segments, Lattice* lattice) const {
   const bool is_prediction = (options.request_type == RequestType::PREDICTION ||

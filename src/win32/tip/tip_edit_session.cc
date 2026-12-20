@@ -308,7 +308,23 @@ class AsyncSessionCommandEditSessionImpl final
     if (private_context == nullptr) {
       return E_FAIL;
     }
-    if (!private_context->GetClient()->SendCommand(session_command_, &output)) {
+    // The timer can fire after focus changed. Give the server a fresh
+    // revision and privacy veto without acquiring any more document text.
+    commands::Context callback_context;
+    if (session_command_.type() == SessionCommand::APPLY_LIVE_CONVERSION) {
+      if (auto* thread = text_service_->GetThreadContext()) {
+        callback_context.set_revision(thread->GetFocusRevision());
+        if (thread->GetInputModeManager()->IsPrivateInput()) {
+          callback_context.set_is_private_input(true);
+        }
+      }
+    }
+    if (!private_context->GetClient()->SendCommandWithContext(
+            session_command_,
+            callback_context.has_revision()
+                ? callback_context
+                : commands::Context::default_instance(),
+            &output)) {
       return E_FAIL;
     }
 

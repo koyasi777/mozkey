@@ -44,12 +44,15 @@
 #include "composer/composer.h"
 #include "converter/converter_interface.h"
 #include "converter/segments.h"
+#include "mitsume/evidence.h"
 #include "protocol/commands.pb.h"
 #include "protocol/config.pb.h"
 #include "transliteration/transliteration.h"
 
 namespace mozc {
 namespace engine {
+
+class MitsumeRanking;
 
 struct ConversionPreferences {
   bool use_history;
@@ -77,6 +80,11 @@ struct ConversionPreferences {
   // Live conversion must not select an exact CANDIDATE_ONLY English spelling.
   // Ordinary explicit conversion and suggestion do not set this option.
   bool prevent_candidate_only_english_auto_selection = false;
+
+  // Session hands off the prepared conversion only once, before publishing
+  // the first result. Never put it in persistent preferences or Undo state.
+  std::shared_ptr<MitsumeRanking> mitsume_ranking;
+  std::shared_ptr<const mitsume::Evidence> mitsume_evidence;
 };
 
 // Class handling ConverterInterface with a session state.  This class
@@ -105,6 +113,12 @@ class EngineConverterInterface {
   // Return the default conversion preferences to be used for custom
   // conversion.
   virtual const ConversionPreferences& conversion_preferences() const = 0;
+
+  // Optional speculative conversion for direct scoring. Disabled by default.
+  virtual std::shared_ptr<MitsumeRanking> PrepareMitsume(
+      const composer::Composer& composer, const commands::Context& context) const {
+    return nullptr;
+  }
 
   // Sends a conversion request to the converter.
   virtual bool Convert(const composer::Composer& composer,

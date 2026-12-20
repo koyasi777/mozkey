@@ -239,7 +239,9 @@ mozc_cc_library(
         "//converter:converter_interface",
         "//engine:engine_converter_interface",
         "//engine:engine_interface",
+        "//engine:mitsume_ranking",
         "//engine:pinned_candidate_store",
+        "//mitsume:worker",
         "//protocol:commands_cc_proto",
         "//protocol:config_cc_proto",
         "//transliteration",
@@ -484,6 +486,7 @@ mozc_cc_test(
         "//engine:engine_mock",
         "//engine:mock_data_engine_factory",
         "//engine:modules",
+        "//mitsume:worker",
         "//protocol:candidate_window_cc_proto",
         "//protocol:commands_cc_proto",
         "//protocol:config_cc_proto",
@@ -562,6 +565,7 @@ mozc_cc_library(
         "//engine",
         "//engine:engine_interface",
         "//engine:supplemental_model_interface",
+        "//mitsume:worker",
         "//protocol:commands_cc_proto",
         "//protocol:config_cc_proto",
         "//protocol:dictionary_cost_limits",
@@ -575,7 +579,9 @@ mozc_cc_library(
         "@com_google_absl//absl/strings",
         "@com_google_absl//absl/time",
         "@com_google_absl//absl/types:span",
-    ] + mozc_select_enable_session_watchdog([
+    ] + mozc_select(
+        windows = ["//mitsume:nano_win"],
+    ) + mozc_select_enable_session_watchdog([
         "//base:process",
         ":session_watch_dog",
     ]),

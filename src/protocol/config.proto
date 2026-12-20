@@ -430,6 +430,10 @@ message Config {
   optional bool show_candidate_window_on_initial_conversion = 72
       [default = false];
 
+  // Never interpret an old experimental switch as consent for this feature.
+  reserved 1411, 1412, 1413;
+  optional bool use_mitsume_unified_ranking = 1414 [default = false];
+
   // Use asynchronous zenz live correction after normal live conversion.
   // Mozkey enables this by default in ConfigHandler.
   optional bool use_zenz_live_correction = 1003 [default = false];

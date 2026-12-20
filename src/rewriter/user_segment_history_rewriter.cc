@@ -410,6 +410,12 @@ bool UserSegmentHistoryRewriter::SortCandidates(
             : NormalizeValue(candidate->value);
     if (seen.insert(seen_key).second) {
       segment->move_candidate(old_position, next_pos);
+      // Mark the actual destination, even when it stayed in place or was
+      // materialized from a meta candidate. Never weaken an existing guard.
+      segment->mutable_candidate(next_pos)->ranking_constraints |=
+          sorted_scores[n].has_context
+              ? converter::RankingConstraint::HISTORY_PLACEMENT
+              : converter::RankingConstraint::GENERAL_HISTORY;
       ++next_pos;
     }
   }
@@ -457,43 +463,41 @@ UserSegmentHistoryRewriter::Score UserSegmentHistoryRewriter::GetScore(
 
   Score score = {0, 0};
   FeatureKey fkey(segments, *pos_matcher_, segment_index);
-  score.Update(Fetch(fkey.LeftRight(all_key, all_value), trigram_weight));
-  score.Update(Fetch(fkey.LeftLeft(all_key, all_value), trigram_weight));
-  score.Update(Fetch(fkey.RightRight(all_key, all_value), trigram_weight));
-  score.Update(Fetch(fkey.Left(all_key, all_value), bigram_weight));
-  score.Update(Fetch(fkey.Right(all_key, all_value), bigram_weight));
-  score.Update(Fetch(fkey.Single(all_key, all_value), single_weight));
-  score.Update(
-      Fetch(fkey.LeftNumber(content_key, content_value), bigram_number_weight));
-  score.Update(Fetch(fkey.RightNumber(content_key, content_value),
-                     bigram_number_weight));
+  // In noun | number | counter, the number alone cannot identify the
+  // counted noun. Keep both exact-number and number-class hits in the
+  // native score. A matching longer feature still protects the choice.
+  const std::string left_number = fkey.LeftNumber(content_key, content_value);
+  const std::string right_number = fkey.RightNumber(content_key, content_value);
+  Score general = {0, 0};
+  Score& left = segment_index >= 2 && !left_number.empty() ? general : score;
+  Score& right =
+      segment_index + 2 < segments.segments_size() && !right_number.empty()
+          ? general
+          : score;
 
-  const bool is_replaceable = Replaceable(request, top_candidate, candidate);
-  if (!context_sensitive && is_replaceable) {
+  const auto add_context = [&](absl::string_view key, absl::string_view value,
+                               uint32_t divisor) {
+    score.Update(Fetch(fkey.LeftRight(key, value), trigram_weight / divisor));
+    score.Update(Fetch(fkey.LeftLeft(key, value), trigram_weight / divisor));
+    score.Update(Fetch(fkey.RightRight(key, value), trigram_weight / divisor));
+    left.Update(Fetch(fkey.Left(key, value), bigram_weight / divisor));
+    right.Update(Fetch(fkey.Right(key, value), bigram_weight / divisor));
+    score.Update(Fetch(fkey.Single(key, value), single_weight / divisor));
+  };
+  add_context(all_key, all_value, 1);
+  left.Update(Fetch(left_number, bigram_number_weight));
+  right.Update(Fetch(right_number, bigram_number_weight));
+
+  const bool replaceable = Replaceable(request, top_candidate, candidate);
+  if (replaceable) {
+    add_context(content_key, content_value, 2);
+  }
+  // Each maximum (weight and time) is unchanged. Only the distinction
+  // between a specific context and a general preference affects ranking.
+  score.has_context = score.score != 0;
+  score.Update(general);
+  if (!context_sensitive && replaceable) {
     score.Update(Fetch(fkey.Current(all_key, all_value), unigram_weight));
-  }
-
-  if (!is_replaceable) {
-    return score;
-  }
-
-  score.Update(
-      Fetch(fkey.LeftRight(content_key, content_value), trigram_weight / 2));
-  score.Update(
-      Fetch(fkey.LeftLeft(content_key, content_value), trigram_weight / 2));
-  score.Update(
-      Fetch(fkey.RightRight(content_key, content_value), trigram_weight / 2));
-  score.Update(Fetch(fkey.Left(content_key, content_value), bigram_weight / 2));
-  score.Update(
-      Fetch(fkey.Right(content_key, content_value), bigram_weight / 2));
-  score.Update(
-      Fetch(fkey.Single(content_key, content_value), single_weight / 2));
-  score.Update(Fetch(fkey.LeftNumber(content_key, content_value),
-                     bigram_number_weight / 2));
-  score.Update(Fetch(fkey.RightNumber(content_key, content_value),
-                     bigram_number_weight / 2));
-
-  if (!context_sensitive) {
     score.Update(
         Fetch(fkey.Current(content_key, content_value), unigram_weight / 2));
   }

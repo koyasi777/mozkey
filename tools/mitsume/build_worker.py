@@ -1,0 +1,110 @@
+# Copyright 2026 Mozkey contributors
+# SPDX-License-Identifier: BSD-3-Clause
+
+"""Build and test the direct-scoring Worker from local, pinned Git objects."""
+
+import argparse
+import hashlib
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import tempfile
+import zipfile
+
+ENGINE = "0aa24b877a9fb38aed7cc577715f8633f8ad75d5"
+GGML = "4b326040f9303c302abf1ab9703261be2286b167"
+NANO = "5a215cb9b37b307a8c61a879e15b4e9a82296b9a"
+NANO_FILES = {
+    "config.json": "4eb058ebef9c0089b3802c73b163e7cd06eeaf9b7590e7e19475766f7349f2ca",
+    "vocab.json": "14cc2904402d95ee037070133d0964663d34145d189dbc9997950d4d8c577bb7",
+    "model.safetensors": "1033a6026f485999dbfff62eac9aed7956bcdbcb2ab6f8a6eace09eb7d6f9a79",
+    "LICENSE": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+    "README.md": "e889ca0ba8041fbd4e793daf3e0df22d2e2ca567331f41ede82f16fb4b4458dd",
+}
+TOOLS = Path(__file__).resolve().parent
+WORKER = "mozkey_mitsume_worker"
+
+
+def export(repo, revision, dest):
+    # Ignore local edits, generated files and checkout-specific line endings.
+    with tempfile.TemporaryFile() as archive:
+        subprocess.run(
+            ["git", "--no-replace-objects", "-c", "core.autocrlf=false",
+             "archive", "--format=zip", revision],
+            cwd=repo, stdout=archive, check=True,
+        )
+        with zipfile.ZipFile(archive) as files:
+            files.extractall(dest)
+
+
+def prepare(engine, nano, root):
+    print(f"engine={ENGINE} ggml={GGML} nano={NANO}", flush=True)
+    model = root / "nano"
+    model.mkdir()
+    for name, expected in NANO_FILES.items():
+        path = model / name
+        shutil.copyfile(nano / name, path)
+        if hashlib.sha256(path.read_bytes()).hexdigest() != expected:
+            raise ValueError(f"Unexpected Nano file: {name}")
+
+    source = root / "src"
+    export(engine, ENGINE, source)
+    export(engine / "third_party/ggml", GGML, source / "third_party/ggml")
+    # The adapter uses private types in mitsume-ggml. Keep it in the same module.
+    crate = source / "crates/mitsume-ggml/src"
+    with (crate / "lib.rs").open("ab") as lib:
+        lib.write(b"\n" + (TOOLS / "direct.rs").read_bytes())
+    shutil.copyfile(TOOLS / f"{WORKER}.rs", crate / "bin" / f"{WORKER}.rs")
+
+
+def build(root):
+    target = root / "target"
+    env = os.environ.copy()
+    for key in ("RUSTFLAGS", "CARGO_ENCODED_RUSTFLAGS", "RUSTC_WRAPPER",
+                "RUSTC_WORKSPACE_WRAPPER", "CARGO_BUILD_RUSTC_WRAPPER",
+                "CARGO_BUILD_RUSTC_WORKSPACE_WRAPPER", "CARGO_BUILD_TARGET"):
+        env.pop(key, None)
+    env.update(CARGO_TARGET_DIR=str(target), MOZKEY_NANO_DIR=str(root / "nano"),
+               MITSUME_GGML_METAL="0", MITSUME_GGML_CUDA="0", MITSUME_GGML_VULKAN="0")
+    flags = ["--offline", "--locked", "--release", "-p", "mitsume-ggml",
+             "--bin", WORKER]
+    binary = WORKER
+    if os.name == "nt":
+        triple = "x86_64-pc-windows-msvc"
+        flags.extend(["--target", triple])
+        # Link the Windows system library without patching upstream build.rs.
+        env["CARGO_ENCODED_RUSTFLAGS"] = "-Clink-arg=advapi32.lib"
+        target /= triple
+        binary += ".exe"
+
+    def run(*args):
+        subprocess.run(args, cwd=root / "src", env=env, check=True)
+
+    run("rustc", "-Vv")
+    run("cargo", "--version")
+    run("cmake", "--version")
+    run("cargo", "build", *flags)
+    run("cargo", "test", *flags, "--", "--include-ignored")
+    return target / "release" / binary
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--engine", type=Path, required=True)
+    parser.add_argument("--nano", type=Path, required=True)
+    parser.add_argument("--output", type=Path, required=True)
+    args = parser.parse_args()
+    if args.output.exists():
+        parser.error("Choose a new output path")
+    with tempfile.TemporaryDirectory(prefix="mw_") as tmp:
+        root = Path(tmp).resolve()
+        prepare(args.engine, args.nano, root)
+        binary = build(root)
+        with binary.open("rb") as src, args.output.open("xb") as dst:
+            shutil.copyfileobj(src, dst)
+        shutil.copymode(binary, args.output)
+
+
+if __name__ == "__main__":
+    main()
