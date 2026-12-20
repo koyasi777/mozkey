@@ -634,6 +634,29 @@ Windows / macOS では、通常の Mozc ライブ変換結果の各文節を細�
 
 この一般設定はライブ変換がOFFの場合だけ適用されます。Space以外のキーに通常変換を割り当てている場合も、keymapで`Convert`に解決された初回の変換操作で同じように適用されます。ライブ変換がONの場合は、通常のライブ変換から候補選択への移行を優先します。ただし、**「郵便番号変換」ONかつ単独の7桁（またはハイフン付き7桁）の郵便番号を明示変換する場合**は、この一般設定とは独立して初回の候補ウィンドウを表示する特例があります。一般設定を無効化すると、郵便番号以外のライブ変換OFF時の表示タイミングを従来どおりに戻せます。
 
+### Mitsume による文脈判断（Windows x64 開発版）
+
+**Mitsume Nano 同梱の開発版で利用できます。** 標準の MSI にはモデルと採点用のプログラムを同梱していません。初期設定はオフです。「入力補助」の「Mitsume で Mozc の文脈判断を強化する」で有効にできます。
+
+たとえば「とる」には「写真を撮る」「休暇を取る」のような使い分けがあります。Mitsume は Mozc が用意した候補を文全体の表記と直前の文脈から評価します。「ここではねる」のように「ここで｜跳ねる」と「ここでは｜寝る」の両方が候補にあるときは、文節の区切りも選択の対象になります。
+
+```mermaid
+flowchart TD
+    M["Mozc が変換候補を作る"]
+    M -->|"候補と左文脈"| R["Mitsume が端末内で採点"]
+    M -->|"無効・応答未着など"| B["Mozc の初回変換結果"]
+    R -->|"有効な得点を反映"| B
+    B -->|"ライブ補正時"| Z["Zenz が補正を提案"]
+    B --> C["候補の選択と確定"]
+    Z --> C
+```
+
+手動変換とライブ変換の両方で使えます。最初の変換に採点が間に合わないときは、すぐに Mozc の通常変換を使います。遅れて届いた得点で操作中の候補が入れ替わることはありません。自動変換が有効な間は Mitsume を使いません。
+
+Zenz ライブ補正は個別に設定できます。両方を有効にすると、Mitsume の評価を反映した初回変換結果も Zenz の補正対象になります。確定時の学習には従来の Mozc の仕組みを使います。
+
+[候補の選び方、学習履歴の扱い、非同期処理の設計](docs/design_doc/mitsume_unified_ranking.md)
+
 ### Zenz ライブ補正
 
 ライブ変換と Zenz ライブ補正の両方を有効にすると、通常は Mozc のライブ変換結果を表示したうえで、ローカルの Zenz runtime に非同期で補正を依頼します。
@@ -1331,8 +1354,9 @@ daily local 辞書は主に以下を元に生成できます。
 
 ### 開発者向けドキュメント
 
-ソースからのビルド、Zenz runtime の同梱、インストーラーの検証は、以下の文書を参照してください。
+変換の設計、ソースからのビルド、Zenz runtime の同梱、インストーラーの検証は、以下の文書を参照してください。
 
+- [Mitsume の統合ランキングと文節境界の復元](docs/design_doc/mitsume_unified_ranking.md)
 - [Windows ビルド手順](docs/build_mozc_in_windows.md)
 - [macOS Universal Zenz runtime / PKG ビルド手順](src/mac/installer/zenz_runtime/README.md)
 - [macOS インストーラーの検証手順](src/mac/MOZKEY_MACOS_INSTALL_TESTING.md)
@@ -1992,6 +2016,29 @@ With **live conversion ON**, the numeric literal remains the first candidate for
 Disabling **Postal code conversion** disables the hyphenless address alias and its special numeric-first ranking. To avoid interpreting parts of ASCII-alphanumeric identifiers as postal codes, the alias is suppressed in inputs such as `ID1000000`, `1000000ABC`, and `1231000000`. This boundary check covers ASCII letters and digits; it is not a general identifier parser for all punctuation or Unicode alphanumeric forms. This `ConvertNext` behavior describes ordinary Mozc live conversion. The separate Zenz-to-Mozc revert behavior may check for physical Space, so remapping `ConvertNext` to another key does not guarantee identical behavior while a Zenz correction is visible.
 
 The separate setting to show the candidate window on the first conversion normally applies when live conversion is OFF. Standalone postal codes are an exception: when live conversion and postal code conversion are ON, an explicit first conversion can open the candidate window independently of that setting.
+
+### Contextual ranking with Mitsume (Windows x64 development builds)
+
+**Requires a development build that bundles Mitsume Nano.** The standard MSI omits the model and scoring worker. The feature is off by default. To enable it, select “Use Mitsume to improve how Mozc interprets context” in the input assistance settings.
+
+For example, とる can mean taking a photo (写真を撮る) or taking time off (休暇を取る). Mitsume scores the full text of each Mozc candidate in its preceding context. When Mozc offers both ここで｜跳ねる (jump here) and ここでは｜寝る (sleep here) for ここではねる, the choice also determines the segment boundaries.
+
+```mermaid
+flowchart TD
+    M["Mozc generates candidates"]
+    M -->|"Candidates and left context"| R["Mitsume scores locally"]
+    M -->|"Disabled or no score in time"| B["Initial Mozc result"]
+    R -->|"Valid scores"| B
+    B -->|"Live correction enabled"| Z["Zenz proposes a correction"]
+    B --> C["Select and commit"]
+    Z --> C
+```
+
+Mitsume works with manual and live conversion. If scores are unavailable at the first conversion, Mozc proceeds immediately. Late scores never reorder an open candidate list. Automatic conversion disables Mitsume.
+
+Zenz live correction has its own setting. With both features enabled, Zenz can refine the initial result ranked by Mitsume. Mozc handles learning when you commit a selection.
+
+[Ranking, history protection, and asynchronous processing (Japanese)](docs/design_doc/mitsume_unified_ranking.md)
 
 ### Zenz live correction
 
@@ -3128,8 +3175,9 @@ See:
 
 ### Developer documentation
 
-For source builds, Zenz runtime packaging, and installer validation, consult:
+For conversion design, source builds, Zenz runtime packaging, and installer validation, consult:
 
+- [Mitsume ranking and segment restoration (Japanese)](docs/design_doc/mitsume_unified_ranking.md)
 - [Windows build instructions](docs/build_mozc_in_windows.md)
 - [macOS Universal Zenz runtime / PKG build guide](src/mac/installer/zenz_runtime/README.md)
 - [macOS installer regression test guide](src/mac/MOZKEY_MACOS_INSTALL_TESTING.md)

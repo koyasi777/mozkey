@@ -86,6 +86,9 @@ class Converter final : public ConverterInterface {
   [[nodiscard]]
   bool StartConversion(const ConversionRequest& request,
                        Segments* segments) const override;
+  [[nodiscard]] std::unique_ptr<ConversionAlternatives>
+  StartConversionWithAlternatives(const ConversionRequest& request,
+                                  Segments* segments) const override;
   [[nodiscard]]
   bool StartReverseConversion(Segments* segments,
                               absl::string_view key) const override;
@@ -229,6 +232,7 @@ class Converter final : public ConverterInterface {
 
  private:
   friend class ConverterTestPeer;
+  class Alternatives;
 
   // Complete Left id/Right id if they are not defined.
   // Some users don't push conversion button but directly
@@ -300,6 +304,10 @@ class Converter final : public ConverterInterface {
       const ConversionRequest& request,
       const prediction::Result& default_result,
       absl::Span<const prediction::Result> results, Segments* segments) const;
+
+  // Common to ordinary conversion and paths from a retained lattice.
+  void ApplyPredictionAndRewriters(const ConversionRequest& request,
+                                   Segments* segments) const;
 
   // Applies prediction-layer outputs (e.g., user history prediction and
   // supplemental model post-correction) to conversion segments to minimize the

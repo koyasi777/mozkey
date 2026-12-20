@@ -73,6 +73,7 @@
 #include "engine/engine_mock.h"
 #include "engine/mock_data_engine_factory.h"
 #include "engine/modules.h"
+#include "mitsume/worker.h"
 #include "protocol/candidate_window.pb.h"
 #include "protocol/commands.pb.h"
 #include "protocol/config.pb.h"
@@ -1087,6 +1088,58 @@ class SessionTest : public testing::TestWithTempUserProfile {
     ASSERT_EQ(command->output().preedit().segment_size(), 2);
     ASSERT_TRUE(EnsurePreedit("亜井", *command));
     ASSERT_TRUE(Mock::VerifyAndClearExpectations(converter));
+  }
+
+  class TestPaths final : public ConversionAlternatives {
+   public:
+    Segment choices;
+    void Enumerate(Segment& paths) const override { paths = choices; }
+    bool MayResize(const ConversionRequest&, const Segments&) const override {
+      return false;
+    }
+    bool Restore(const ConversionRequest&, Segments&) override { return false; }
+  };
+
+  std::shared_ptr<MockConverter> CreateMitsumeConverter(MockEngine* engine) {
+    auto mock = CreateEngineConverterMock(engine);
+    EXPECT_CALL(*mock, StartConversionWithAlternatives(_, _))
+        .WillRepeatedly([this](const ConversionRequest& request, Segments* out) {
+          auto paths = std::make_unique<TestPaths>();
+          const std::string key(request.key());
+          auto* s = out->add_segment();
+          s->set_key(key);
+          const auto add = [&](const std::string& value) {
+            auto* c = AddCandidate(key, value, s);
+            c->content_key = key;
+            c->content_value = value;
+            auto* path = paths->choices.add_candidate();
+            *path = *c;
+          };
+          if (key == "あい") {
+            add("愛");
+            add("藍");
+          } else if (key == "きかん") {
+            add("期間");
+            add("機関");
+          } else {
+            add("橋");
+            add("箸");
+          }
+          FillT13Ns(request, out);
+          return paths;
+        });
+    return mock;
+  }
+
+  void ExpectHashiConversion(MockConverter& converter, const Session& session) {
+    Segments segments;
+    auto* seg = segments.add_segment();
+    seg->set_key("はし");
+    AddCandidate("はし", "橋", seg)->content_value = "橋";
+    AddCandidate("はし", "箸", seg)->content_value = "箸";
+    FillT13Ns(CreateConversionRequest(session), &segments);
+    EXPECT_CALL(converter, StartConversion(_, _))
+        .WillOnce(DoAll(SetArgPointee<1>(segments), Return(true)));
   }
 
   void FillT13Ns(const ConversionRequest& request, Segments* segments) {
@@ -14089,6 +14142,688 @@ TEST_F(SessionTest, Conversion) {
   EXPECT_EQ(key, "あいうえお");
 }
 
+class FakeMitsumeWorker final : public mitsume::Worker {
+ public:
+  Ticket Submit(mitsume::Query query) override {
+    last = std::move(query);
+    return active = ++submits;
+  }
+  std::shared_ptr<const mitsume::Evidence> Take(Ticket ticket) override {
+    ++takes;
+    EXPECT_EQ(active, ticket);
+    active = 0;
+    if (!ready) return nullptr;
+    const std::string best = last.reading == "あい" ? "藍" :
+                             last.left == "食事に使う" ? "箸" : "橋";
+    auto scores = std::make_shared<mitsume::Evidence>();
+    scores->reading = last.reading;
+    scores->surfaces = last.surfaces;
+    for (const auto& s : last.surfaces) {
+      scores->scores.push_back(s == best ? 0.0 : -5.0);
+    }
+    return scores;
+  }
+  void Discard(Ticket ticket) override {
+    if (ticket == active) active = 0;
+  }
+  void Reset() override { active = 0; }
+  mitsume::Query last;
+  Ticket active = 0;
+  Ticket submits = 0;
+  int takes = 0;
+  bool ready = true;
+};
+
+config::Config MitsumeConfig(bool live = false) {
+  config::Config config;
+  config::ConfigHandler::GetDefaultConfig(&config);
+  EXPECT_FALSE(config.use_mitsume_unified_ranking());
+  config.set_use_mitsume_unified_ranking(true);
+  config.set_use_live_conversion(live);
+  config.set_use_auto_conversion(false);
+  config.set_live_conversion_min_key_length(2);
+  config.set_use_zenz_live_correction(false);
+  config.set_use_history_suggest(false);
+  config.set_use_dictionary_suggest(false);
+  config.set_use_realtime_conversion(false);
+  config.set_preedit_method(config::Config::ROMAN);
+  config.set_show_candidate_window_on_initial_conversion(true);
+  config.clear_overlay_keymaps();
+  config.set_session_keymap(config::Config::MSIME);
+  return config;
+}
+
+commands::Context MitsumeContext() {
+  commands::Context ctx;
+  ctx.set_preceding_text("食事に使う");
+  ctx.set_revision(17);
+  return ctx;
+}
+
+bool MitsumeSpace(const commands::Context& ctx, Session* session,
+                  commands::Command* command) {
+  command->Clear();
+  auto* input = command->mutable_input();
+  input->set_type(commands::Input::SEND_KEY);
+  *input->mutable_context() = ctx;
+  input->mutable_key()->set_special_key(commands::KeyEvent::SPACE);
+  return session->SendKey(command);
+}
+
+TEST_F(SessionTest, MitsumeQuantityWaitsForKanaAndRespectsPrivateInput) {
+  for (bool private_input : {false, true}) {
+    MockEngine engine;
+    auto converter = CreateMitsumeConverter(&engine);
+    auto worker = std::make_shared<FakeMitsumeWorker>();
+    worker->ready = false;
+    Session session(engine, worker);
+    InitSessionToPrecomposition(&session);
+    auto config = MitsumeConfig();
+    session.SetConfig(config);
+    session.SetKeyMapManager(std::make_shared<keymap::KeyMapManager>(config));
+    auto ctx = MitsumeContext();
+    ctx.set_is_private_input(private_input);
+    commands::Command command;
+    InsertCharacterCharsWithContext("kuruma1", ctx, &session, &command);
+    EXPECT_EQ(worker->active, 0);
+    InsertCharacterCharsWithContext("dai", ctx, &session, &command);
+    if (private_input) {
+      EXPECT_EQ(worker->submits, 0);
+    } else {
+      ASSERT_NE(worker->active, 0);
+      EXPECT_EQ(worker->last.reading, "くるま1だい");
+      InsertCharacterCharsWithContext("2ko", ctx, &session, &command);
+      EXPECT_EQ(worker->active, 0);
+    }
+  }
+}
+
+TEST_F(SessionTest, MitsumeUsesConversionReadingForTrailingRomanN) {
+  for (const auto* keys : {"kikan", "kikann"}) {
+    SCOPED_TRACE(keys);
+    MockEngine engine;
+    auto converter = CreateMitsumeConverter(&engine);
+    auto worker = std::make_shared<FakeMitsumeWorker>();
+    worker->ready = false;
+    Session session(engine, worker);
+    InitSessionToPrecomposition(&session);
+    auto config = MitsumeConfig();
+    session.SetConfig(config);
+    session.SetKeyMapManager(std::make_shared<keymap::KeyMapManager>(config));
+    auto ctx = MitsumeContext();
+    ctx.set_preceding_text("研究を行う公的");
+    commands::Command command;
+    InsertCharacterCharsWithContext(keys, ctx, &session, &command);
+    ASSERT_NE(worker->active, 0);
+    EXPECT_EQ(worker->last.reading, "きかん");
+    const auto submits = worker->submits;
+    Segments segments;
+    auto* seg = segments.add_segment();
+    seg->set_key("きかん");
+    AddCandidate("きかん", "期間", seg);
+    AddCandidate("きかん", "機関", seg);
+    EXPECT_CALL(*converter, StartConversion(_, _))
+        .WillOnce(DoAll(SetArgPointee<1>(segments), Return(true)));
+    ASSERT_TRUE(MitsumeSpace(ctx, &session, &command));
+    EXPECT_EQ(worker->submits, submits);
+    EXPECT_EQ(worker->takes, 1);
+    EXPECT_SINGLE_SEGMENT("期間", command);
+  }
+}
+
+TEST_F(SessionTest, MitsumeReplacesNBeforeVowelAndRejectsIncompleteTail) {
+  MockEngine engine;
+  auto converter = CreateMitsumeConverter(&engine);
+  auto worker = std::make_shared<FakeMitsumeWorker>();
+  Session session(engine, worker);
+  InitSessionToPrecomposition(&session);
+  auto config = MitsumeConfig();
+  session.SetConfig(config);
+  session.SetKeyMapManager(std::make_shared<keymap::KeyMapManager>(config));
+  auto ctx = MitsumeContext();
+  commands::Command command;
+  InsertCharacterCharsWithContext("kan", ctx, &session, &command);
+  ASSERT_EQ(worker->last.reading, "かん");
+  const auto first = worker->active;
+  ASSERT_NE(first, 0);
+  InsertCharacterCharsWithContext("a", ctx, &session, &command);
+  ASSERT_EQ(worker->last.reading, "かな");
+  ASSERT_NE(worker->active, first);
+  ASSERT_NE(worker->active, 0);
+  const auto submits = worker->submits;
+  InsertCharacterCharsWithContext("sh", ctx, &session, &command);
+  EXPECT_EQ(worker->active, 0);
+  EXPECT_EQ(worker->submits, submits);
+  EXPECT_EQ(worker->takes, 0);
+}
+
+TEST_F(SessionTest, MitsumeManualOrderAndExplicitCommitUseTheSameCandidate) {
+  for (bool meal : {false, true}) {
+    SCOPED_TRACE(meal);
+    MockEngine engine;
+    auto converter = CreateMitsumeConverter(&engine);
+    auto worker = std::make_shared<FakeMitsumeWorker>();
+    Session session(engine, worker);
+    InitSessionToPrecomposition(&session);
+    auto config = MitsumeConfig();
+    // A dormant live-only setting must not disable manual conversion.
+    config.set_use_zenz_live_correction(true);
+    session.SetConfig(config);
+    session.SetKeyMapManager(std::make_shared<keymap::KeyMapManager>(config));
+    auto ctx = MitsumeContext();
+    if (!meal) ctx.set_preceding_text("川に架かる");
+    commands::Command command;
+    InsertCharacterCharsWithContext("hashi", ctx, &session, &command);
+    ASSERT_EQ(worker->last.reading, "はし");
+    EXPECT_EQ(worker->last.left, ctx.preceding_text());
+    const auto submits = worker->submits;
+    EXPECT_CALL(*converter, StartConversion(_, _)).Times(0);
+    ASSERT_TRUE(MitsumeSpace(ctx, &session, &command));
+    EXPECT_SINGLE_SEGMENT((meal ? "箸" : "橋"), command);
+    ASSERT_TRUE(command.output().has_candidate_window());
+    EXPECT_EQ(command.output().candidate_window().focused_index(), 0);
+    ASSERT_TRUE(MitsumeSpace(ctx, &session, &command));
+    const std::string chosen = meal ? "橋" : "箸";
+    EXPECT_SINGLE_SEGMENT(chosen, command);
+    EXPECT_EQ(command.output().candidate_window().focused_index(), 1);
+    EXPECT_CALL(*converter, CommitSegmentValue(_, 0, 1))
+        .WillOnce([&](Segments* segments, size_t, int index) {
+          EXPECT_EQ(segments->conversion_segment(0).candidate(index).value,
+                    chosen);
+          return true;
+        });
+    command.Clear();
+    ASSERT_TRUE(SendSpecialKey(commands::KeyEvent::ENTER, &session, &command));
+    EXPECT_EQ(command.output().result().value(), chosen);
+    EXPECT_EQ(worker->submits, submits);
+    EXPECT_EQ(worker->takes, 1);
+  }
+}
+
+TEST_F(SessionTest, MitsumeManualConversionRespectsInitiallyHiddenWindow) {
+  MockEngine engine;
+  auto converter = CreateMitsumeConverter(&engine);
+  auto worker = std::make_shared<FakeMitsumeWorker>();
+  Session session(engine, worker);
+  InitSessionToPrecomposition(&session);
+  auto config = MitsumeConfig();
+  config.set_show_candidate_window_on_initial_conversion(false);
+  session.SetConfig(config);
+  session.SetKeyMapManager(std::make_shared<keymap::KeyMapManager>(config));
+  auto ctx = MitsumeContext();
+  commands::Command command;
+  InsertCharacterCharsWithContext("hashi", ctx, &session, &command);
+  EXPECT_CALL(*converter, StartConversion(_, _)).Times(0);
+  ASSERT_TRUE(MitsumeSpace(ctx, &session, &command));
+  EXPECT_SINGLE_SEGMENT("箸", command);
+  EXPECT_FALSE(command.output().has_candidate_window());
+  ASSERT_TRUE(MitsumeSpace(ctx, &session, &command));
+  EXPECT_SINGLE_SEGMENT("箸", command);
+  ASSERT_TRUE(command.output().has_candidate_window());
+  EXPECT_EQ(command.output().candidate_window().focused_index(), 0);
+  ASSERT_TRUE(MitsumeSpace(ctx, &session, &command));
+  EXPECT_SINGLE_SEGMENT("橋", command);
+  EXPECT_EQ(worker->takes, 1);
+}
+
+TEST_F(SessionTest, MitsumeNoSubmissionForDisabledOrProtectedInput) {
+  for (int scenario = 0; scenario < 10; ++scenario) {
+    SCOPED_TRACE(scenario);
+    MockEngine engine;
+    auto converter = CreateMitsumeConverter(&engine);
+    EXPECT_CALL(*converter, StartConversionWithAlternatives(_, _)).Times(0);
+    auto worker = std::make_shared<FakeMitsumeWorker>();
+    Session session(engine, worker);
+    InitSessionToPrecomposition(&session);
+    auto config = MitsumeConfig();
+    auto ctx = MitsumeContext();
+    switch (scenario) {
+      case 0:
+        config.set_use_mitsume_unified_ranking(false);
+        break;
+      case 1:
+        config.set_incognito_mode(true);
+        break;
+      case 2:
+        config.set_history_learning_level(config::Config::NO_HISTORY);
+        break;
+      case 3:
+        ctx.set_is_private_input(true);
+        break;
+      case 4:
+        ctx.set_input_field_type(commands::Context::PASSWORD);
+        break;
+      case 5:
+        ctx.set_input_field_type(commands::Context::TEL);
+        break;
+      case 6:
+        ctx.clear_revision();
+        break;
+      case 7:
+        config.set_presentation_mode(true);
+        break;
+      case 8:
+        config.set_use_auto_conversion(true);
+        break;
+      case 9:
+        ctx.set_zenz_preceding_text("");
+        ctx.set_zenz_following_text("");
+        break;
+    }
+    session.SetConfig(config);
+    session.SetKeyMapManager(std::make_shared<keymap::KeyMapManager>(config));
+    commands::Command command;
+    InsertCharacterCharsWithContext("hashi", ctx, &session, &command);
+    EXPECT_EQ(worker->submits, 0);
+  }
+}
+
+TEST_F(SessionTest, MitsumeClickAndUndoUseOriginalIdWithCaretInComposition) {
+  for (bool preserve : {true, false}) {
+    SCOPED_TRACE(preserve);
+    MockEngine engine;
+    auto converter = CreateMitsumeConverter(&engine);
+    auto worker = std::make_shared<FakeMitsumeWorker>();
+    Session session(engine, worker);
+    InitSessionToPrecomposition(&session);
+    auto config = MitsumeConfig();
+    config.set_preserve_learning_on_commit_undo(preserve);
+    session.SetConfig(config);
+    session.SetKeyMapManager(std::make_shared<keymap::KeyMapManager>(config));
+    commands::Capability capability;
+    capability.set_text_deletion(commands::Capability::DELETE_PRECEDING_TEXT);
+    session.set_client_capability(capability);
+    auto ctx = MitsumeContext();
+    const std::string left = ctx.preceding_text();
+    commands::Command command;
+    for (const char key : std::string("hashi")) {
+      InsertCharacterCharsWithContext(std::string(1, key), ctx, &session,
+                                      &command);
+      ctx.set_preceding_text(
+          left + session.context().composer().GetStringForPreedit());
+    }
+    ASSERT_EQ(worker->last.reading, "はし");
+    EXPECT_EQ(worker->last.left, left);
+    EXPECT_CALL(*converter, StartConversion(_, _)).Times(0);
+    ASSERT_TRUE(MitsumeSpace(ctx, &session, &command));
+    EXPECT_SINGLE_SEGMENT("箸", command);
+    ASSERT_GE(command.output().candidate_window().candidate_size(), 2);
+    const auto clicked = command.output().candidate_window().candidate(1);
+    ASSERT_EQ(clicked.value(), "橋");
+    ASSERT_TRUE(clicked.has_id());
+    EXPECT_CALL(*converter, CommitSegmentValue(_, 0, clicked.id()))
+        .WillOnce(Return(true));
+    EXPECT_CALL(*converter, FinishConversion(_, _)).Times(1);
+    command.Clear();
+    SetSendCommandCommand(commands::SessionCommand::SUBMIT_CANDIDATE, &command);
+    command.mutable_input()->mutable_command()->set_id(clicked.id());
+    ASSERT_TRUE(session.SendCommand(&command));
+    EXPECT_RESULT("橋", command);
+    EXPECT_CALL(*converter, RevertConversion(_)).Times(preserve ? 0 : 1);
+    command.Clear();
+    SetSendCommandCommand(commands::SessionCommand::UNDO, &command);
+    ASSERT_TRUE(session.SendCommand(&command));
+    ASSERT_TRUE(command.output().has_deletion_range());
+    EXPECT_EQ(command.output().deletion_range().length(), 1);
+    EXPECT_EQ(worker->takes, 1);
+  }
+}
+
+TEST_F(SessionTest, MitsumeImmediateLiveDoesNotWaitOrRequeryOnSpace) {
+  for (bool ready : {true, false}) {
+    SCOPED_TRACE(ready);
+    MockEngine engine;
+    auto converter = CreateMitsumeConverter(&engine);
+    auto worker = std::make_shared<FakeMitsumeWorker>();
+    worker->ready = ready;
+    Session session(engine, worker);
+    InitSessionToPrecomposition(&session);
+    auto config = MitsumeConfig(true);
+    config.set_live_conversion_delay_msec(0);
+    session.SetConfig(config);
+    session.SetKeyMapManager(std::make_shared<keymap::KeyMapManager>(config));
+    auto ctx = MitsumeContext();
+    commands::Command command;
+    Segments segments;
+    auto* seg = segments.add_segment();
+    seg->set_key("あい");
+    AddCandidate("あい", "愛", seg);
+    AddCandidate("あい", "藍", seg);
+    if (!ready) {
+      EXPECT_CALL(*converter, StartConversion(_, _))
+          .WillOnce(DoAll(SetArgPointee<1>(segments), Return(true)));
+    }
+    InsertCharacterCharsWithContext("ai", ctx, &session, &command);
+    const auto submits = worker->submits;
+    EXPECT_SINGLE_SEGMENT((ready ? "藍" : "愛"), command);
+    worker->ready = true;
+    ASSERT_TRUE(MitsumeSpace(ctx, &session, &command));
+    EXPECT_SINGLE_SEGMENT((ready ? "藍" : "愛"), command);
+    EXPECT_EQ(worker->takes, 1);
+    EXPECT_EQ(worker->submits, submits);
+  }
+}
+
+TEST_F(SessionTest, MitsumeStaleContextAndLateResultNeverChangeTheList) {
+  for (int scenario = 0; scenario < 4; ++scenario) {
+    SCOPED_TRACE(scenario);
+    MockEngine engine;
+    auto converter = CreateMitsumeConverter(&engine);
+    auto worker = std::make_shared<FakeMitsumeWorker>();
+    Session session(engine, worker);
+    InitSessionToPrecomposition(&session);
+    auto config = MitsumeConfig();
+    session.SetConfig(config);
+    session.SetKeyMapManager(std::make_shared<keymap::KeyMapManager>(config));
+    auto ctx = MitsumeContext();
+    commands::Command command;
+    InsertCharacterCharsWithContext("hashi", ctx, &session, &command);
+    ASSERT_NE(worker->active, 0);
+    const auto submits = worker->submits;
+    switch (scenario) {
+      case 0:
+        ctx.set_revision(18);
+        break;
+      case 1:
+        ctx.set_preceding_text("川に架かる");
+        break;
+      case 2:
+        ctx.set_is_private_input(true);
+        break;
+      case 3:
+        worker->ready = false;
+        break;
+    }
+    ExpectHashiConversion(*converter, session);
+    ASSERT_TRUE(MitsumeSpace(ctx, &session, &command));
+    EXPECT_SINGLE_SEGMENT("橋", command);
+    worker->ready = true;
+    EXPECT_EQ(worker->active, 0);
+    ASSERT_TRUE(MitsumeSpace(ctx, &session, &command));
+    EXPECT_SINGLE_SEGMENT("箸", command);
+    EXPECT_EQ(worker->takes, scenario == 3 ? 1 : 0);
+    EXPECT_EQ(worker->submits, submits);
+  }
+}
+
+TEST_F(SessionTest, MitsumeMatchesLiveDisplayBeforeContinuedInput) {
+  for (int scenario = 0; scenario < 6; ++scenario) {
+    SCOPED_TRACE(scenario);
+    MockEngine engine;
+    auto converter = CreateMitsumeConverter(&engine);
+    auto worker = std::make_shared<FakeMitsumeWorker>();
+    Session session(engine, worker);
+    InitSessionToPrecomposition(&session);
+    auto config = MitsumeConfig(true);
+    config.set_live_conversion_delay_msec(228);
+    session.SetConfig(config);
+    session.SetKeyMapManager(std::make_shared<keymap::KeyMapManager>(config));
+    auto ctx = MitsumeContext();
+    const std::string left = ctx.preceding_text();
+    commands::Command command;
+    InsertCharacterCharsWithContext("hashi", ctx, &session, &command);
+    ASSERT_TRUE(command.output().has_callback());
+    const auto delayed = command.output().callback().session_command();
+    EXPECT_CALL(*converter, StartConversion(_, _)).Times(0);
+    command.Clear();
+    command.mutable_input()->set_type(commands::Input::SEND_COMMAND);
+    *command.mutable_input()->mutable_command() = delayed;
+    command.mutable_input()->mutable_context()->set_revision(ctx.revision());
+    ASSERT_TRUE(session.SendCommand(&command));
+    EXPECT_SINGLE_SEGMENT("箸", command);
+    const auto submits = worker->submits;
+    ctx.set_preceding_text(left + "箸");
+    if (scenario == 1 || scenario == 2) {
+      InsertCharacterCharsWithContext("w", ctx, &session, &command);
+      std::string shown;
+      for (const auto& seg : command.output().preedit().segment()) {
+        shown += seg.value();
+      }
+      ASSERT_TRUE(shown.starts_with("箸"));
+      ASSERT_NE(shown, "箸");
+      ctx.set_preceding_text(left + (scenario == 1 ? shown : "箸"));
+    }
+    if (scenario == 3) ctx.set_preceding_text("別の文脈箸");
+    if (scenario == 4) ctx.set_revision(19);
+    if (scenario == 5) ctx.set_is_private_input(true);
+    InsertCharacterCharsWithContext(scenario == 0 ? "a" : "o", ctx,
+                                    &session, &command);
+    if (scenario < 2) {
+      EXPECT_EQ(worker->submits, submits + 1);
+      EXPECT_EQ(worker->last.reading, scenario == 0 ? "はしあ" : "はしを");
+      EXPECT_EQ(worker->last.left, left);
+    } else {
+      EXPECT_EQ(worker->submits, submits);
+    }
+  }
+}
+
+TEST_F(SessionTest, MitsumeMatchesOnlyAnchoredFullTsfWindows) {
+  struct Example {
+    std::string frozen;
+    std::string visible;
+    bool expect_query;
+  };
+  const std::string tail = "あいうえおかきくけこさしすせそたちつて";
+  const std::vector<Example> cases = {
+      {std::string(20, ' '), std::string(19, ' '), true},
+      {"前" + tail, tail, true},
+      {"前" + tail, "違" + tail.substr(3), false},
+      {"前" + tail, tail.substr(3), false},
+      {"前" + tail, "前" + tail.substr(0, 54), false},
+      {"前😀" + tail.substr(6), "😀" + tail.substr(6), true},
+      {"前😀" + tail.substr(3), "😀" + tail.substr(3), false},
+  };
+  for (const auto& example : cases) {
+    SCOPED_TRACE(example.frozen);
+    MockEngine engine;
+    auto converter = CreateMitsumeConverter(&engine);
+    auto worker = std::make_shared<FakeMitsumeWorker>();
+    Session session(engine, worker);
+    InitSessionToPrecomposition(&session);
+    auto config = MitsumeConfig(true);
+    config.set_live_conversion_delay_msec(228);
+    session.SetConfig(config);
+    session.SetKeyMapManager(std::make_shared<keymap::KeyMapManager>(config));
+    auto ctx = MitsumeContext();
+    ctx.set_preceding_text(example.frozen);
+    commands::Command command;
+    InsertCharacterCharsWithContext("a", ctx, &session, &command);
+    ASSERT_NE(worker->active, 0);
+    const auto left = worker->last.left;
+    const auto submits = worker->submits;
+    ctx.set_preceding_text(example.visible + "あ");
+    InsertCharacterCharsWithContext("i", ctx, &session, &command);
+    EXPECT_EQ(worker->submits, submits + (example.expect_query ? 1 : 0));
+    if (example.expect_query) {
+      EXPECT_EQ(worker->last.reading, "あい");
+      EXPECT_EQ(worker->last.left, left);
+    } else {
+      EXPECT_EQ(worker->active, 0);
+    }
+  }
+}
+
+TEST_F(SessionTest, MitsumeIgnoresObsoleteZenzTimers) {
+  MockEngine engine;
+  auto converter = CreateMitsumeConverter(&engine);
+  auto worker = std::make_shared<FakeMitsumeWorker>();
+  Session session(engine, worker);
+  InitSessionToPrecomposition(&session);
+  auto config = MitsumeConfig(true);
+  config.set_live_conversion_delay_msec(228);
+  session.SetConfig(config);
+  session.SetKeyMapManager(std::make_shared<keymap::KeyMapManager>(config));
+
+  const auto ctx = MitsumeContext();
+  commands::Command command;
+  InsertCharacterCharsWithContext("hashi", ctx, &session, &command);
+  ASSERT_TRUE(command.output().has_callback());
+  const auto live = command.output().callback().session_command();
+  const auto ticket = worker->active;
+  ASSERT_NE(ticket, 0);
+  auto fire = [&](const commands::SessionCommand& callback) {
+    command.Clear();
+    auto* input = command.mutable_input();
+    input->set_type(commands::Input::SEND_COMMAND);
+    *input->mutable_command() = callback;
+    input->mutable_context()->set_revision(ctx.revision());
+    return session.SendCommand(&command);
+  };
+  commands::SessionCommand stale;
+  stale.set_type(commands::SessionCommand::APPLY_ZENZ_LIVE_CORRECTION);
+  stale.set_live_conversion_generation(1);
+  stale.set_live_conversion_key("あい");
+  ASSERT_TRUE(fire(stale));
+  ASSERT_EQ(worker->active, ticket);
+  ASSERT_TRUE(fire(live));
+  EXPECT_SINGLE_SEGMENT("箸", command);
+  ASSERT_TRUE(fire(stale));
+  ASSERT_TRUE(MitsumeSpace(ctx, &session, &command));
+  EXPECT_SINGLE_SEGMENT("箸", command);
+  ASSERT_TRUE(command.output().has_candidate_window());
+  EXPECT_EQ(command.output().candidate_window().focused_index(), 0);
+  EXPECT_EQ(worker->takes, 1);
+}
+
+TEST_F(SessionTest, MitsumeUsesVisiblePreeditDuringZenzContinuation) {
+  for (bool deferred : {true, false}) {
+    SCOPED_TRACE(deferred);
+    MockEngine engine;
+    auto converter = CreateMitsumeConverter(&engine);
+    auto worker = std::make_shared<FakeMitsumeWorker>();
+    Session session(engine, worker);
+    InitSessionToPrecomposition(&session);
+    auto config = MitsumeConfig(true);
+    config.set_live_conversion_delay_msec(228);
+    config.set_use_zenz_live_correction(true);
+    config.set_use_zenz_synthetic_candidate(true);
+    config.set_zenz_live_correction_min_key_length(2);
+    config.set_zenz_live_correction_delay_msec(1000);
+    config.set_defer_live_conversion_display_until_zenz_result(deferred);
+    session.SetConfig(config);
+    session.SetKeyMapManager(std::make_shared<keymap::KeyMapManager>(config));
+    SessionTestPeer peer(session);
+    auto ctx = MitsumeContext();
+    const std::string left = ctx.preceding_text();
+    commands::Command command;
+    InsertCharacterCharsWithContext("ai", ctx, &session, &command);
+    ASSERT_TRUE(command.output().has_callback());
+    const auto delayed = command.output().callback().session_command();
+    command.Clear();
+    command.mutable_input()->set_type(commands::Input::SEND_COMMAND);
+    *command.mutable_input()->mutable_command() = delayed;
+    command.mutable_input()->mutable_context()->set_revision(ctx.revision());
+    ASSERT_TRUE(session.SendCommand(&command));
+    ASSERT_TRUE(command.output().zenz_live_correction_pending());
+    if (!deferred) {
+      ZenzLiveResponse response;
+      response.ok = true;
+      response.value = "亜衣";
+      command.Clear();
+      ASSERT_TRUE(peer.ApplyZenzLiveCorrectionResult(response, &command));
+      ASSERT_TRUE(command.output().zenz_live_correction_applied());
+    }
+
+    // TSF may return the visible composition as part of preceding_text.
+    std::string shown;
+    for (const auto& seg : command.output().preedit().segment()) {
+      shown += seg.value();
+    }
+    ASSERT_EQ(shown, deferred ? "あい" : "亜衣");
+    const auto submits = worker->submits;
+    ctx.set_preceding_text(left + shown);
+    InsertCharacterCharsWithContext("a", ctx, &session, &command);
+    EXPECT_EQ(worker->submits, submits + 1);
+    EXPECT_EQ(worker->last.reading, "あいあ");
+    EXPECT_EQ(worker->last.left, left);
+  }
+}
+
+TEST_F(SessionTest, MitsumePreservesDeferredZenzSpaceReveal) {
+  for (bool ready : {true, false}) {
+    SCOPED_TRACE(ready);
+    MockEngine engine;
+    auto converter = CreateMitsumeConverter(&engine);
+    auto worker = std::make_shared<FakeMitsumeWorker>();
+    worker->ready = ready;
+    Session session(engine, worker);
+    InitSessionToPrecomposition(&session);
+    auto config = MitsumeConfig(true);
+    config.set_live_conversion_delay_msec(0);
+    config.set_use_zenz_live_correction(true);
+    config.set_zenz_live_correction_min_key_length(2);
+    config.set_zenz_live_correction_delay_msec(1000);
+    config.set_defer_live_conversion_display_until_zenz_result(true);
+    session.SetConfig(config);
+    session.SetKeyMapManager(std::make_shared<keymap::KeyMapManager>(config));
+    if (!ready) {
+      Segments segments;
+      auto* seg = segments.add_segment();
+      seg->set_key("あい");
+      AddCandidate("あい", "愛", seg);
+      AddCandidate("あい", "藍", seg);
+      EXPECT_CALL(*converter, StartConversion(_, _))
+          .WillOnce(DoAll(SetArgPointee<1>(segments), Return(true)));
+    }
+    const auto ctx = MitsumeContext();
+    commands::Command command;
+    InsertCharacterCharsWithContext("ai", ctx, &session, &command);
+    ASSERT_TRUE(command.output().zenz_live_correction_pending());
+    EXPECT_PREEDIT("あい", command);
+    ASSERT_TRUE(MitsumeSpace(ctx, &session, &command));
+    EXPECT_SINGLE_SEGMENT((ready ? "藍" : "愛"), command);
+    EXPECT_FALSE(command.output().has_candidate_window());
+    EXPECT_FALSE(command.output().zenz_live_correction_pending());
+    EXPECT_EQ(worker->takes, 1);
+  }
+}
+
+TEST_F(SessionTest, MitsumeDelayedLiveFirstSpaceOpensSecondMoves) {
+  for (int delay : {35, 70, 228}) {
+    for (bool ready : {true, false}) {
+      SCOPED_TRACE(delay);
+      SCOPED_TRACE(ready);
+      MockEngine engine;
+      auto converter = CreateMitsumeConverter(&engine);
+      auto worker = std::make_shared<FakeMitsumeWorker>();
+      worker->ready = ready;
+      Session session(engine, worker);
+      InitSessionToPrecomposition(&session);
+      auto config = MitsumeConfig(true);
+      config.set_live_conversion_delay_msec(delay);
+      session.SetConfig(config);
+      session.SetKeyMapManager(std::make_shared<keymap::KeyMapManager>(config));
+      auto ctx = MitsumeContext();
+      commands::Command command;
+      InsertCharacterCharsWithContext("hashi", ctx, &session, &command);
+      ASSERT_EQ(worker->last.reading, "はし");
+      const auto submits = worker->submits;
+      ASSERT_TRUE(command.output().has_callback());
+      const auto delayed = command.output().callback().session_command();
+      ASSERT_EQ(delayed.type(),
+                commands::SessionCommand::APPLY_LIVE_CONVERSION);
+      if (!ready) ExpectHashiConversion(*converter, session);
+      command.Clear();
+      command.mutable_input()->set_type(commands::Input::SEND_COMMAND);
+      *command.mutable_input()->mutable_command() = delayed;
+      command.mutable_input()->mutable_context()->set_revision(ctx.revision());
+      ASSERT_TRUE(session.SendCommand(&command));
+      EXPECT_SINGLE_SEGMENT((ready ? "箸" : "橋"), command);
+      worker->ready = true;
+      ASSERT_TRUE(MitsumeSpace(ctx, &session, &command));
+      EXPECT_SINGLE_SEGMENT((ready ? "箸" : "橋"), command);
+      ASSERT_TRUE(command.output().has_candidate_window());
+      EXPECT_EQ(command.output().candidate_window().focused_index(), 0);
+      ASSERT_TRUE(MitsumeSpace(ctx, &session, &command));
+      EXPECT_SINGLE_SEGMENT((ready ? "橋" : "箸"), command);
+      EXPECT_EQ(command.output().candidate_window().focused_index(), 1);
+      EXPECT_EQ(worker->takes, 1);
+      EXPECT_EQ(worker->submits, submits);
+    }
+  }
+}
+
 TEST_F(SessionTest,
        InitialConversionCanOpenCandidateWindowWithoutMovingCandidate) {
   MockEngine engine;
@@ -21687,6 +22422,74 @@ TEST_F(SessionTest, ActualManualZenzAfterExplicitNormalConversionStaysNormal) {
 // Replay the actual delayed SessionCommand after a mocked Zenz response has
 // already become visible, then after the user physically reverts to Mozc.
 // The callback must never replace the user's newer presentation.
+TEST_F(SessionTest, MitsumeThenZenzRevertsToRankedLiveResult) {
+  for (const bool deferred : {false, true}) {
+    SCOPED_TRACE(deferred ? "deferred enabled" : "deferred disabled");
+    MockEngine engine;
+    auto converter = CreateMitsumeConverter(&engine);
+    auto worker = std::make_shared<FakeMitsumeWorker>();
+    Session session(engine, worker);
+    InitSessionToPrecomposition(&session);
+    auto config = MitsumeConfig(true);
+    config.set_use_live_conversion(true);
+    config.set_live_conversion_delay_msec(0);
+    config.set_live_conversion_min_key_length(2);
+    config.set_use_zenz_live_correction(true);
+    config.set_use_zenz_synthetic_candidate(true);
+    config.set_zenz_live_correction_min_key_length(2);
+    config.set_zenz_live_correction_delay_msec(1000);
+    config.set_defer_live_conversion_display_until_zenz_result(deferred);
+    config.set_session_keymap(config::Config::CUSTOM);
+    config.set_custom_keymap_table(
+        "status\tkey\tcommand\n"
+        "ZenzConversion\tSpace\tRevertZenzToMozc\n"
+        "Conversion\tEnter\tCommit\n");
+    session.SetConfig(config);
+    session.SetKeyMapManager(std::make_shared<keymap::KeyMapManager>(config));
+    SessionTestPeer peer(session);
+
+    EXPECT_CALL(*converter, StartConversion(_, _)).Times(0);
+    commands::Command command;
+    const auto ctx = MitsumeContext();
+    InsertCharacterCharsWithContext("ai", ctx, &session, &command);
+    ASSERT_EQ(worker->takes, 1);
+    ASSERT_TRUE(peer.live_conversion_active_());
+    ASSERT_TRUE(command.output().zenz_live_correction_pending());
+    ASSERT_TRUE(command.output().has_callback());
+    const commands::SessionCommand stale_callback =
+        command.output().callback().session_command();
+    ASSERT_EQ(stale_callback.type(),
+              commands::SessionCommand::APPLY_ZENZ_LIVE_CORRECTION);
+    if (!deferred) {
+      EXPECT_PREEDIT("藍", command);
+    }
+
+    ZenzLiveResponse response;
+    response.ok = true;
+    response.value = "亜衣";
+    command.Clear();
+    ASSERT_TRUE(peer.ApplyZenzLiveCorrectionResult(response, &command));
+    ASSERT_TRUE(command.output().zenz_live_correction_applied());
+    EXPECT_PREEDIT("亜衣", command);
+
+    // Old Zenz callback after result adoption: preserve the Zenz overlay.
+    command.Clear();
+    command.mutable_input()->set_type(commands::Input::SEND_COMMAND);
+    *command.mutable_input()->mutable_command() = stale_callback;
+    ASSERT_TRUE(session.SendCommand(&command));
+    EXPECT_TRUE(command.output().consumed());
+    EXPECT_TRUE(command.output().zenz_live_correction_applied());
+    EXPECT_PREEDIT("亜衣", command);
+
+    ASSERT_TRUE(SendKey("Space", &session, &command));
+    ASSERT_TRUE(peer.live_conversion_active_());
+    EXPECT_PREEDIT("藍", command);
+    EXPECT_FALSE(command.output().zenz_live_correction_applied());
+
+    EXPECT_EQ(worker->takes, 1);
+  }
+}
+
 TEST_F(SessionTest, ActualLiveStaleZenzCallbackAfterVisibleReplyAndRevert) {
   for (const bool deferred : {false, true}) {
     SCOPED_TRACE(deferred ? "deferred enabled" : "deferred disabled");

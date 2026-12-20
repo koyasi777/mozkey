@@ -91,6 +91,8 @@ class UserSegmentHistoryRewriter : public RewriterInterface {
     }
 
     uint32_t score, last_access_time;
+    // Independent of the numeric weights and the most recent lookup.
+    bool has_context = false;
   };
 
   struct ScoreCandidate : public Score {

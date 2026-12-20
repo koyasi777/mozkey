@@ -4,6 +4,14 @@
 <context>
     <name>ConfigDialog</name>
     <message>
+        <source>Use Mitsume to improve how Mozc interprets context</source>
+        <translation>Use Mitsume to improve how Mozc interprets context</translation>
+    </message>
+    <message>
+        <source>Use the local model to choose spellings and segment boundaries based on what you are typing and the preceding text. Works with or without live conversion and can be combined with Zenz live correction. Unavailable with automatic conversion.</source>
+        <translation>Use the local model to choose spellings and segment boundaries based on what you are typing and the preceding text. Works with or without live conversion and can be combined with Zenz live correction. Unavailable with automatic conversion.</translation>
+    </message>
+    <message>
         <source>Logical layout (romaji)</source>
         <translation>Logical layout (romaji)</translation>
     </message>

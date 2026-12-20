@@ -1,0 +1,58 @@
+load("//:build_defs.bzl", "mozc_cc_library", "mozc_cc_test")
+
+package(default_visibility = [
+    "//engine:__pkg__",
+    "//session:__pkg__",
+])
+
+mozc_cc_library(
+    name = "evidence",
+    srcs = ["evidence.cc"],
+    hdrs = ["evidence.h"],
+    deps = ["//base:util"],
+)
+
+mozc_cc_library(
+    name = "worker",
+    srcs = ["worker.cc"],
+    hdrs = ["worker.h"],
+    deps = [":evidence"],
+)
+
+mozc_cc_library(
+    name = "protocol",
+    srcs = ["protocol.cc"],
+    hdrs = ["protocol.h"],
+    deps = [
+        ":evidence",
+        ":worker",
+        "//base:util",
+        "@com_google_protobuf//:json",
+        "@com_google_protobuf//:protobuf",
+    ],
+)
+
+mozc_cc_library(
+    name = "nano_win",
+    srcs = ["nano_win.cc"],
+    hdrs = ["nano_win.h"],
+    linkopts = ["Bcrypt.lib"],
+    target_compatible_with = ["@platforms//os:windows"],
+    deps = [
+        ":protocol",
+        ":worker",
+        "//base:system_util",
+        "//base/win32:wide_char",
+    ],
+)
+
+mozc_cc_test(
+    name = "worker_test",
+    size = "small",
+    srcs = ["worker_test.cc"],
+    deps = [
+        ":protocol",
+        ":worker",
+        "//testing:gunit_main",
+    ],
+)

@@ -4,6 +4,14 @@
 <context>
     <name>ConfigDialog</name>
     <message>
+        <source>Use Mitsume to improve how Mozc interprets context</source>
+        <translation>Mitsume で Mozc の文脈判断を強化する</translation>
+    </message>
+    <message>
+        <source>Use the local model to choose spellings and segment boundaries based on what you are typing and the preceding text. Works with or without live conversion and can be combined with Zenz live correction. Unavailable with automatic conversion.</source>
+        <translation>入力中の文字列や直前の文章をもとに、「写真を撮る」「休暇を取る」のように文脈に合う表記や文節の区切りを優先します。ライブ変換のオン・オフにかかわらず使え、Zenz ライブ補正とも併用できます。自動変換が有効な場合は使用できません。</translation>
+    </message>
+    <message>
         <source>Logical layout (romaji)</source>
         <translation>論理配列（ローマ字）</translation>
     </message>

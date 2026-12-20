@@ -45,7 +45,9 @@
 #include "absl/time/time.h"
 #include "composer/composer.h"
 #include "composer/table.h"
+#include "engine/engine_converter_interface.h"
 #include "engine/engine_interface.h"
+#include "mitsume/worker.h"
 #include "protocol/commands.pb.h"
 #include "protocol/config.pb.h"
 #include "session/ime_context.h"
@@ -84,7 +86,9 @@ struct ZenzProjectedLearningSegment {
 
 class Session {
  public:
-  explicit Session(const EngineInterface& engine);
+  explicit Session(const EngineInterface& engine,
+                   std::shared_ptr<mitsume::Worker> worker = nullptr);
+  ~Session();
   Session(const Session&) = delete;
   Session& operator=(const Session&) = delete;
 
@@ -338,6 +342,24 @@ class Session {
   std::string pending_command_sequence_key_;
 
   std::unique_ptr<ImeContext> context_;
+
+  // Never cloned into an Undo context or a passive suggestion snapshot.
+  struct PendingMitsume {
+    mitsume::Worker::Ticket ticket;
+    mitsume::Query query;
+    std::shared_ptr<engine::MitsumeRanking> ranking;
+  };
+  std::shared_ptr<mitsume::Worker> mitsume_worker_;
+  std::optional<PendingMitsume> pending_mitsume_;
+  bool preceding_includes_preedit_ = false;
+  std::optional<mitsume::Query> MitsumeQuery(
+      const commands::Input& input) const;
+  void PrepareMitsume(const commands::Input& input);
+  void DiscardMitsume();
+  // Eligibility, not arrival time, determines the next Space action.
+  bool TakeMitsume(const commands::Input& input,
+                   engine::ConversionPreferences* preferences);
+  bool mitsume_preview_ = false;
 
   // Captured at session creation, independent of per-command capabilities
   // and ImeContext snapshots used by Undo.

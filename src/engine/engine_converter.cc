@@ -62,6 +62,7 @@
 #include "engine/contextual_candidate_reranker.h"
 #include "engine/engine_converter_interface.h"
 #include "engine/engine_output.h"
+#include "engine/mitsume_ranking.h"
 #include "engine/pinned_candidate_store.h"
 #include "protocol/candidate_window.pb.h"
 #include "protocol/commands.pb.h"
@@ -297,6 +298,47 @@ const ConversionPreferences& EngineConverter::conversion_preferences() const {
   return conversion_preferences_;
 }
 
+std::shared_ptr<MitsumeRanking> EngineConverter::PrepareMitsume(
+    const composer::Composer& composer, const commands::Context& context) const {
+  if (!config_->use_mitsume_unified_ranking() || config_->incognito_mode() ||
+      !conversion_preferences_.use_history || request_->is_incognito_mode() ||
+      context.is_private_input() ||
+      context.input_field_type() != commands::Context::NORMAL ||
+      composer.GetInputFieldType() != commands::Context::NORMAL ||
+      ExactCandidateOnlyRule(composer, *config_, *request_)) {
+    return nullptr;
+  }
+  ConversionRequest::Options options;
+  options.request_type = ConversionRequest::CONVERSION;
+  options.enable_user_history_for_conversion = true;
+  const auto request = ConversionRequestBuilder()
+                           .SetComposer(composer)
+                           .SetRequestView(*request_)
+                           .SetContextView(context)
+                           .SetConfigView(*config_)
+                           .SetOptions(options)
+                           .Build();
+  if (request.incognito_mode() || !mitsume::ValidReading(request.key()) ||
+      PinnedCandidateStore::Instance().Lookup(request.key()).has_value()) {
+    return nullptr;
+  }
+  // Keep provisional segments separate from suggestion, selection and Undo.
+  auto native = std::make_unique<Segments>();
+  for (const auto& segment : segments_.history_segments()) {
+    *native->add_segment() = segment;
+  }
+  native->set_revert_id(segments_.revert_id());
+  auto graph = converter_->StartConversionWithAlternatives(request, native.get());
+  if (!graph) return nullptr;
+  ContextualCandidateReranker().Rerank(native.get(), context.preceding_text());
+  if (config_->use_live_conversion() && request.options().use_zip_code_conversion) {
+    PreferStandalonePostalLiteral(composer, native.get());
+  }
+  return MitsumeRanking::Prepare(converter_, request, segments_,
+                                std::move(native),
+                                std::move(graph));
+}
+
 bool EngineConverter::Convert(const composer::Composer& composer,
                               const commands::Context& context,
                               const ConversionPreferences& preferences) {
@@ -326,41 +368,56 @@ bool EngineConverter::Convert(const composer::Composer& composer,
           .SetOptions(std::move(options))
           .Build();
 
-  if (!converter_->StartConversion(conversion_request, &segments_)) {
-    LOG(WARNING) << "StartConversion() failed";
-    ResetState();
-    return false;
-  }
+  // The first presentation is the only point at which a response can win.
+  // A stale/missing score, a changed pin or an invalid layout always runs
+  // the ordinary conversion path. There is no retry or wait on Space.
+  const bool prepared =
+      preferences.mitsume_ranking && preferences.mitsume_evidence &&
+      preferences.use_history && !preferences.ignore_zenz_feedback &&
+      effective_config->use_mitsume_unified_ranking() &&
+      !conversion_request.incognito_mode() && !context.is_private_input() &&
+      context.input_field_type() == commands::Context::NORMAL &&
+      composer.GetInputFieldType() == commands::Context::NORMAL &&
+      !PinnedCandidateStore::Instance().Lookup(conversion_request.key()) &&
+      preferences.mitsume_ranking->Finish(*converter_, conversion_request,
+                                         *preferences.mitsume_evidence, segments_);
+  if (!prepared) {
+    if (!converter_->StartConversion(conversion_request, &segments_)) {
+      LOG(WARNING) << "StartConversion() failed";
+      ResetState();
+      return false;
+    }
 
-  ContextualCandidateReranker contextual_candidate_reranker;
-  contextual_candidate_reranker.Rerank(&segments_, context.preceding_text());
-  if (preferences.prevent_candidate_only_english_auto_selection &&
-      !PreferJapaneseOverCandidateOnlyEnglish(
-          composer, *effective_config, *request_, &segments_)) {
-    ResetState();
-    return false;
-  }
-  // The numeric TOP1 override belongs to the ZIP feature. When that feature
-  // is disabled, retain the converter's original ranking even in live mode.
-  if (preferences.prefer_zipcode_literal_top &&
-      conversion_request.options().use_zip_code_conversion) {
-    PreferStandalonePostalLiteral(composer, &segments_);
-  }
+    ContextualCandidateReranker contextual_candidate_reranker;
+    contextual_candidate_reranker.Rerank(&segments_, context.preceding_text());
+    if (preferences.prevent_candidate_only_english_auto_selection &&
+        !PreferJapaneseOverCandidateOnlyEnglish(
+            composer, *effective_config, *request_, &segments_)) {
+      ResetState();
+      return false;
+    }
+    // The numeric TOP1 override belongs to the ZIP feature. When that feature
+    // is disabled, retain the converter's original ranking even in live mode.
+    if (preferences.prefer_zipcode_literal_top &&
+        conversion_request.options().use_zip_code_conversion) {
+      PreferStandalonePostalLiteral(composer, &segments_);
+    }
 
-  // Explicit user pin has higher priority than history, contextual reranking,
-  // and the normal one-segment ranking. Do not alter partial phrases or Zenz.
-  if (!effective_config->incognito_mode() &&
-      segments_.conversion_segments_size() == 1) {
-    Segment* segment = segments_.mutable_conversion_segment(0);
-    const auto pinned = PinnedCandidateStore::Instance().Lookup(segment->key());
-    if (pinned.has_value()) {
-      for (size_t i = 0; i < segment->candidates_size(); ++i) {
-        const converter::Candidate& candidate = segment->candidate(i);
-        if (candidate.key == segment->key() && candidate.value == *pinned &&
-            !(candidate.attributes & converter::Attribute::COMMAND_CANDIDATE) &&
-            candidate.effective_converted_segment_count() == 1) {
-          segment->move_candidate(i, 0);
-          break;
+    // Explicit user pin has higher priority than history, contextual reranking,
+    // and the normal one-segment ranking. Do not alter partial phrases or Zenz.
+    if (!effective_config->incognito_mode() &&
+        segments_.conversion_segments_size() == 1) {
+      Segment* segment = segments_.mutable_conversion_segment(0);
+      const auto pinned = PinnedCandidateStore::Instance().Lookup(segment->key());
+      if (pinned.has_value()) {
+        for (size_t i = 0; i < segment->candidates_size(); ++i) {
+          const converter::Candidate& candidate = segment->candidate(i);
+          if (candidate.key == segment->key() && candidate.value == *pinned &&
+              !(candidate.attributes & converter::Attribute::COMMAND_CANDIDATE) &&
+              candidate.effective_converted_segment_count() == 1) {
+            segment->move_candidate(i, 0);
+            break;
+          }
         }
       }
     }

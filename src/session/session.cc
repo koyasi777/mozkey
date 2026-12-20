@@ -47,6 +47,7 @@
 #include "absl/strings/numbers.h"
 #include "absl/strings/str_cat.h"
 #include "absl/strings/string_view.h"
+#include "absl/strings/strip.h"
 #include "absl/time/time.h"
 #include "base/clock.h"
 #include "base/util.h"
@@ -56,6 +57,7 @@
 #include "composer/table.h"
 #include "engine/engine_converter_interface.h"
 #include "engine/engine_interface.h"
+#include "engine/mitsume_ranking.h"
 #include "engine/pinned_candidate_store.h"
 #include "protocol/commands.pb.h"
 #include "protocol/config.pb.h"
@@ -2013,10 +2015,38 @@ void AccumulateCommandOutput(const commands::Output& step_output,
   }
 }
 
+// TipSurroundingText::Get asks TSF for the last 20 UTF-16 units before
+// the caret. As the preedit grows it can push part of the frozen prefix
+// out of that window. Never treat a short or unanchored suffix as proof.
+bool MatchesPreeditContext(absl::string_view frozen, absl::string_view current,
+                           absl::string_view display) {
+  if (display.empty()) return false;
+  absl::string_view visible = current;
+  if (!absl::ConsumeSuffix(&visible, display)) return false;
+  if (visible == frozen) return true;
+  constexpr size_t kTsfWindow = 20;
+  if (visible.empty() || !frozen.ends_with(visible) ||
+      current.size() > 3 * kTsfWindow || frozen.size() > 3 * kTsfWindow) {
+    return false;
+  }
+  const auto utf16_length = [](absl::string_view text) {
+    size_t units = 0;
+    for (char32_t c : Util::Utf8ToUtf32(text)) {
+      units += c > 0xffff ? 2 : 1;
+    }
+    return units;
+  };
+  return utf16_length(current) == kTsfWindow &&
+         utf16_length(frozen) <= kTsfWindow;
+}
+
 }  // namespace
 
-Session::Session(const EngineInterface& engine)
-    : context_(CreateContext(engine)) {}
+Session::Session(const EngineInterface& engine,
+                 std::shared_ptr<mitsume::Worker> worker)
+    : context_(CreateContext(engine)), mitsume_worker_(std::move(worker)) {}
+
+Session::~Session() { DiscardMitsume(); }
 
 std::unique_ptr<ImeContext> Session::CreateContext(
     const EngineInterface& engine) const {
@@ -2215,6 +2245,17 @@ bool Session::SendCommand(commands::Command* command) {
   TransformInput(command->mutable_input());
 
   const commands::SessionCommand& session_command = command->input().command();
+  // A Zenz timer can outlive its composition. Neither live timer is a user
+  // edit. Its own generation check decides whether it may change the display.
+  if (session_command.type() !=
+          commands::SessionCommand::APPLY_LIVE_CONVERSION &&
+      session_command.type() !=
+          commands::SessionCommand::APPLY_ZENZ_LIVE_CORRECTION &&
+      session_command.type() != commands::SessionCommand::GET_STATUS &&
+      session_command.type() != commands::SessionCommand::NONE) {
+    DiscardMitsume();
+    mitsume_preview_ = false;
+  }
   // SEND_COMMAND bypasses SendKey's generation invalidation. Candidate
   // selection/highlighting, cursor movement, and other client-side actions
   // must cancel a pending macro too, even when the reading stays unchanged.
@@ -2532,6 +2573,48 @@ bool Session::TestSendKey(commands::Command* command) {
 }
 
 bool Session::SendKey(commands::Command* command) {
+  const auto previous_ticket = pending_mitsume_ ? pending_mitsume_->ticket : 0;
+  // With a TSF caret inside the composition, preceding_text can end in
+  // the previous *display*, e.g. 車ｓｈ while the composer holds しゃｓｈ.
+  // Compare before editing. Only the frozen prefix can enter the query.
+  preceding_includes_preedit_ = false;
+  const auto& now = command->input().context();
+  const auto& cfg = context_->GetConfig();
+  const bool live = context_->state() == ImeContext::CONVERSION &&
+                    IsLiveCompositionConversion();
+  if (mitsume_worker_ && cfg.use_mitsume_unified_ranking() &&
+      (context_->state() == ImeContext::COMPOSITION || live) &&
+      now.has_preceding_text() && !now.is_private_input() &&
+      now.input_field_type() == commands::Context::NORMAL &&
+      context_->composer().GetCursor() == context_->composer().GetLength()) {
+    const auto& before = context_->client_context().preceding_text();
+    const auto& current = now.preceding_text();
+    if (current != before) {
+      if (live) {
+        absl::string_view shown = live_conversion_value_;
+        if (HasDeferredZenzLivePresentation()) {
+          shown = deferred_zenz_live_presentation_->visible_value;
+        } else if (HasVisibleZenzLiveCorrection()) {
+          shown = zenz_live_value_;
+        }
+        preceding_includes_preedit_ =
+            MatchesPreeditContext(before, current, shown);
+      } else if (live_conversion_pending_) {
+        commands::Command display;
+        if (OutputPendingLiveConversion(&display)) {
+          std::string shown;
+          for (const auto& segment : display.output().preedit().segment()) {
+            shown += segment.value();
+          }
+          preceding_includes_preedit_ =
+              MatchesPreeditContext(before, current, shown);
+        }
+      } else {
+        preceding_includes_preedit_ = MatchesPreeditContext(
+            before, current, context_->composer().GetStringForPreedit());
+      }
+    }
+  }
   // A new physical key always invalidates a suspended macro, including a
   // reconversion continuation that has not reached the TSF callback yet.
   ++command_sequence_generation_;
@@ -2568,6 +2651,12 @@ bool Session::SendKey(commands::Command* command) {
       break;
   }
 
+  // Only an actual new insertion can leave fresh work behind. Even an edit
+  // that restores the same reading must not resurrect the previous ticket.
+  if (pending_mitsume_ && (pending_mitsume_->ticket == previous_ticket ||
+                           context_->state() != ImeContext::COMPOSITION)) {
+    DiscardMitsume();
+  }
   if (context_->state() != ImeContext::CONVERSION) {
     live_conversion_active_ = false;
     live_conversion_from_composition_ = false;
@@ -3443,6 +3532,20 @@ bool Session::SendKeyConversionState(commands::Command* command) {
 
   const commands::KeyEvent& input_key = command->input().key();
 
+  // Both live preview and explicit conversion with the list hidden already
+  // show a result. Opening its list is distinct from moving to the next item.
+  if (std::exchange(mitsume_preview_, false) && !is_prediction &&
+      !zenz_visible && !HasDeferredZenzLivePresentation() &&
+      !specialized_override && command_sequence.size() == 1 &&
+      key_command == keymap::ConversionState::CONVERT_NEXT &&
+      IsPureSpaceKey(input_key)) {
+    if (live_keymap_active) ClearLiveConversionState();
+    context_->mutable_converter()->SetCandidateListVisible(true);
+    command->mutable_output()->set_consumed(true);
+    Output(command);
+    return true;
+  }
+
   ZenzDebugOutput(absl::StrCat(
       "[zenz-feedback] SendKeyConversionState"
       " key_command=", static_cast<int>(key_command),
@@ -3915,6 +4018,7 @@ bool Session::Revert(commands::Command* command) {
 }
 
 bool Session::ResetContext(commands::Command* command) {
+  DiscardMitsume();
   ConfirmPendingDirectCommitLearning(
       "reset_context_after_direct_commit_learning");
   ConfirmPendingZenzFeedback();
@@ -3938,6 +4042,7 @@ bool Session::ResetContext(commands::Command* command) {
 }
 
 void Session::SetTable(std::shared_ptr<const composer::Table> table) {
+  DiscardMitsume();
   if (!table) {
     return;
   }
@@ -3955,6 +4060,8 @@ void Session::SetConfigSnapshot(std::shared_ptr<const config::Config> config) {
 
 void Session::SetConfigInternal(std::shared_ptr<const config::Config> config,
                                 bool immutable_snapshot) {
+  DiscardMitsume();
+  mitsume_preview_ = false;
   DCHECK(config);
   ClearUndoContext();
   if (config->use_auto_conversion() || suppress_live_conversion_) {
@@ -3981,6 +4088,7 @@ void Session::SetConfigInternal(std::shared_ptr<const config::Config> config,
 }
 
 void Session::SetRequest(std::shared_ptr<const commands::Request> request) {
+  DiscardMitsume();
   DCHECK(request);
   ClearUndoContext();
   context_->SetRequest(std::move(request));
@@ -4591,6 +4699,7 @@ void Session::CancelPendingLiveConversion() {
 }
 
 void Session::ClearLiveConversionState() {
+  mitsume_preview_ = false;
   ++live_conversion_generation_;
 
   live_conversion_active_ = false;
@@ -4877,6 +4986,7 @@ bool Session::MaybeStartLiveConversionInternal(
   // Live presentation is not an explicit choice of a candidate-only spelling.
   // Keep Japanese conversion active and select a native Japanese result.
   live_preferences.prevent_candidate_only_english_auto_selection = true;
+  const bool mitsume_preview = TakeMitsume(command->input(), &live_preferences);
   // Use the same client context as ordinary conversion.  The compatibility
   // ConvertWithPreferences wrapper supplies an empty Context, which discards
   // preceding_text needed by the contextual particle reranker in live mode.
@@ -4902,6 +5012,7 @@ bool Session::MaybeStartLiveConversionInternal(
   // Preserve the composer input mode and chunk continuity for further typing.
   context_->set_state(ImeContext::CONVERSION);
   live_conversion_active_ = true;
+  mitsume_preview_ = mitsume_preview;
   live_conversion_from_composition_ = true;
 
   // Keep the candidate list visible internally so that the Windows renderer is
@@ -5030,6 +5141,9 @@ bool Session::MaybeStartLiveConversionInternal(
     return true;
   }
 
+  // The normal preedit and its segment provenance already include the
+  // consumed Mitsume result. Zenz works from this snapshot. A late worker
+  // response cannot replace the visible result or the reversion target.
   const bool zenz_scheduled =
       allow_zenz_live_correction && MaybeScheduleZenzLiveCorrection(command);
   if (zenz_scheduled && deferred_zenz_presentation.has_value()) {
@@ -5554,6 +5668,119 @@ void Session::AttachDelayedLiveConversionCallback(
 
   callback->set_delay_millisec(
     GetLiveConversionDelayMillisec(context_->GetConfig()));
+}
+
+std::optional<mitsume::Query> Session::MitsumeQuery(
+    const commands::Input& input) const {
+  const auto& cfg = context_->GetConfig();
+  const auto& local = input.config();
+  const auto& client = context_->client_context();
+  const auto& now = input.context();
+  const auto& composer = context_->composer();
+  if (!mitsume_worker_ || !cfg.use_mitsume_unified_ranking() ||
+      cfg.use_auto_conversion() ||
+      cfg.presentation_mode() || cfg.incognito_mode() ||
+      cfg.history_learning_level() != config::Config::DEFAULT_HISTORY ||
+      local.incognito_mode() || local.presentation_mode() ||
+      local.use_auto_conversion() ||
+      local.history_learning_level() != config::Config::DEFAULT_HISTORY ||
+      (local.has_use_mitsume_unified_ranking() &&
+       !local.use_mitsume_unified_ranking()) ||
+      (local.has_use_live_conversion() &&
+       local.use_live_conversion() != cfg.use_live_conversion()) ||
+      context_->GetRequest().is_incognito_mode() ||
+      context_->state() != ImeContext::COMPOSITION ||
+      !context_->converter().conversion_preferences().use_history ||
+      !client.has_revision() || !now.has_revision() ||
+      client.revision() != now.revision() || client.is_private_input() ||
+      now.is_private_input() ||
+      client.input_field_type() != commands::Context::NORMAL ||
+      now.input_field_type() != commands::Context::NORMAL ||
+      composer.GetInputFieldType() != commands::Context::NORMAL ||
+      !composer.source_text().empty() ||
+      !composer.GetHandwritingCompositions().empty() ||
+      composer.GetInputMode() != transliteration::HIRAGANA ||
+      composer.GetCursor() != composer.GetLength())
+    return std::nullopt;
+
+  // A validated timer callback carries the current focus revision only.
+  // Ordinary key events must also agree with the frozen composition context.
+  const bool delayed =
+      input.type() == commands::Input::SEND_COMMAND &&
+      input.command().type() == commands::SessionCommand::APPLY_LIVE_CONVERSION;
+  const auto unavailable = [](const commands::Context& ctx) {
+    return ctx.has_zenz_preceding_text() && ctx.zenz_preceding_text().empty() &&
+           ctx.has_zenz_following_text() && ctx.zenz_following_text().empty();
+  };
+  if (!client.has_preceding_text() || unavailable(client) || unavailable(now) ||
+      (!delayed && !now.has_preceding_text()) ||
+      (now.has_preceding_text() &&
+       now.preceding_text() != client.preceding_text() &&
+       (delayed || !preceding_includes_preedit_)))
+    return std::nullopt;
+  // Use the exact reading that conversion would consume now. Prediction
+  // trims a trailing Roman n even when conversion resolves it to ん.
+  // ValidReading rejects unresolved alphabetic tails. A following key
+  // replaces the ticket before any earlier interpretation can be used.
+  const std::string reading = composer.GetQueryForConversion();
+  if (!mitsume::ValidReading(reading) ||
+      !EvaluateZenzLiveKeyPrivacy(reading).allow)
+    return std::nullopt;
+  // Never request additional surrounding text. Honor the platform veto on
+  // fallback and use the shared privacy filter even with Zenz disabled.
+  ZenzContextAssemblyInput context;
+  context.preceding_text = client.preceding_text();
+  context.left_max_chars = mitsume::kMaxLeftContext;
+  return mitsume::Query{
+      reading, zenz_context_assembler_.Assemble(context).left.prompt_context, {}};
+}
+
+void Session::DiscardMitsume() {
+  if (!pending_mitsume_) return;
+  mitsume_worker_->Discard(pending_mitsume_->ticket);
+  pending_mitsume_.reset();
+}
+
+void Session::PrepareMitsume(const commands::Input& input) {
+  DiscardMitsume();
+  if (input.type() != commands::Input::SEND_KEY || !input.has_key() ||
+      IsPureSpaceKey(input.key()))
+    return;
+  auto query = MitsumeQuery(input);
+  if (!query) return;
+  // Prepare native paths while composing, before the live timer or Space.
+  // Only sanitized strings leave this thread. The graph, if needed, remains
+  // owned by this one pending generation, never by the worker.
+  auto ranking = context_->converter().PrepareMitsume(
+      context_->composer(), context_->client_context());
+  if (!ranking) return;
+  for (const auto& text : ranking->surfaces()) {
+    if (!EvaluateZenzLiveValuePrivacy(text).allow) return;
+  }
+  mitsume::Query batch = *query;
+  batch.surfaces = ranking->surfaces();
+  const auto ticket = mitsume_worker_->Submit(std::move(batch));
+  if (ticket) {
+    pending_mitsume_ =
+        PendingMitsume{ticket, std::move(*query), std::move(ranking)};
+  }
+}
+
+bool Session::TakeMitsume(const commands::Input& input,
+                          engine::ConversionPreferences* preferences) {
+  if (!pending_mitsume_) return false;
+  auto pending = std::exchange(pending_mitsume_, std::nullopt);
+  if (MitsumeQuery(input) != pending->query) {
+    mitsume_worker_->Discard(pending->ticket);
+    return false;
+  }
+  auto result = mitsume_worker_->Take(pending->ticket);
+  if (result &&
+      result->Matches(pending->query.reading, pending->ranking->surfaces())) {
+    preferences->mitsume_ranking = std::move(pending->ranking);
+    preferences->mitsume_evidence = std::move(result);
+  }
+  return true;
 }
 
 bool Session::MaybeScheduleLiveConversion(
@@ -9567,6 +9794,7 @@ bool Session::InsertCharacter(commands::Command* command) {
   }
 
   composition_holds_passive_suggestion_ = false;
+  PrepareMitsume(command->input());
 
   if (MaybeScheduleLiveConversion(
           command,
@@ -10984,6 +11212,7 @@ bool Session::DeleteCandidateFromHistory(commands::Command* command) {
   if (!context_->mutable_converter()->DeleteCandidateFromHistory(id)) {
     return DoNothing(command);
   }
+  if (mitsume_worker_) mitsume_worker_->Reset();
   return ConvertCancel(command);
 }
 
@@ -10995,6 +11224,7 @@ bool Session::DeleteSelectedCandidate(commands::Command* command) {
   if (!context_->mutable_converter()->DeleteOrSuppressCandidate(id)) {
     return DoNothing(command);
   }
+  if (mitsume_worker_) mitsume_worker_->Reset();
   return ConvertCancel(command);
 }
 
@@ -11049,6 +11279,7 @@ bool Session::Convert(commands::Command* command) {
 
   ConversionPreferences explicit_preferences =
       context_->converter().conversion_preferences();
+  const bool mitsume_preview = TakeMitsume(command->input(), &explicit_preferences);
   explicit_preferences.prefer_zipcode_literal_top =
       context_->GetConfig().use_live_conversion();
   if (!context_->mutable_converter()->Convert(
@@ -11066,6 +11297,7 @@ bool Session::Convert(commands::Command* command) {
     context_->mutable_converter()->SetCandidateListVisible(true);
   }
   Output(command);
+  mitsume_preview_ = mitsume_preview && !command->output().has_candidate_window();
   return true;
 }
 

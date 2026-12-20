@@ -35,6 +35,8 @@
 
 namespace mozc {
 
+class Lattice;
+
 // Perform one-shot conversion with constraints.
 // Constraints are encoded in |segments|
 class ImmutableConverterInterface {
@@ -43,6 +45,17 @@ class ImmutableConverterInterface {
 
   [[nodiscard]] virtual bool Convert(const ConversionOptions& options,
                                      Segments* segments) const = 0;
+
+  // Optional access to a request-owned graph. Never reuse a shared or
+  // thread-local lattice after Convert returns.
+  [[nodiscard]] virtual bool Convert(const ConversionOptions& options,
+                                     Segments* segments, Lattice* lattice) const {
+    return false;
+  }
+  [[nodiscard]] virtual bool RestoreWithBoundaries(
+      const ConversionOptions& options, Lattice& lattice, Segments& fixed) const {
+    return false;
+  }
 
  protected:
   ImmutableConverterInterface() = default;

@@ -56,6 +56,10 @@
 #include "composer/composer.h"
 #include "converter/attribute.h"
 #include "converter/candidate.h"
+#include "converter/caching_connector.h"
+#include "converter/lattice.h"
+#include "converter/nbest_generator.h"
+#include "converter/node.h"
 #include "converter/converter_util.h"
 #include "converter/history_reconstructor.h"
 #include "converter/immutable_converter_interface.h"
@@ -192,6 +196,98 @@ bool Converter::StartConversion(const ConversionRequest& request,
   segments->InitForConvert(key);
   ApplyConversion(segments, request);
   return IsValidSegments(request, *segments);
+}
+
+// This object is created only for the optional full-conversion reranker.
+// The graph is private to a single composition generation.
+class Converter::Alternatives final : public ConversionAlternatives {
+ public:
+  Alternatives(const Converter& converter, const ConversionRequest& request,
+               const Segments& segments)
+      : converter_(converter),
+        options_(request.options()),
+        key_(request.key()),
+        history_key_(segments.history_key()),
+        history_value_(segments.history_value()) {}
+
+  bool Start(const ConversionRequest& request, Segments& segments) {
+    if (!converter_.immutable_converter_->Convert(options_, &segments,
+                                                  &lattice_)) {
+      return false;
+    }
+    return Complete(request, segments);
+  }
+
+  void Enumerate(Segment& paths) const override {
+    const Node* start = lattice_.bos_node();
+    while (start->next && start->next->node_type == Node::HIS_NODE) {
+      start = start->next;
+    }
+    if (start->end_pos != history_key_.size()) return;
+    const auto& m = converter_.modules();
+    CachingConnector<false> connector(m.GetConnector(), 0, m.GetPosMatcher());
+    using Generator = NBestGenerator<CachingConnector<false>>;
+    Generator gen(m.GetUserDictionary(), m.GetSegmenter(), connector,
+                  m.GetPosMatcher(), lattice_, m.GetSuggestionFilter());
+    paths.set_key(key_);
+    gen.Reset(*start, *lattice_.eos_node(),
+              {Generator::ONLY_EDGE, Generator::FILL_INNER_SEGMENT_INFO});
+    gen.SetCandidates(options_, key_, 16, paths);
+  }
+
+  bool MayResize(const ConversionRequest& request,
+                 const Segments& preview) const override {
+    return converter_.rewriter()
+        .CheckResizeSegmentsRequest(request, preview)
+        .has_value();
+  }
+
+  bool Restore(const ConversionRequest& request, Segments& fixed) override {
+    if (!Matches(request, fixed) ||
+        !converter_.immutable_converter_->RestoreWithBoundaries(
+            options_, lattice_, fixed) ||
+        fixed.resized())
+      return false;
+    for (size_t i = 0; i < fixed.conversion_segments_size(); ++i) {
+      Segment* segment = fixed.mutable_conversion_segment(i);
+      if (segment->segment_type() != Segment::FIXED_BOUNDARY) return false;
+      segment->set_segment_type(Segment::FREE);
+    }
+    return Complete(request, fixed);
+  }
+
+ private:
+  bool Complete(const ConversionRequest& request, Segments& segments) const {
+    converter_.ApplyPredictionAndRewriters(request, &segments);
+    return !segments.resized() && Matches(request, segments) &&
+           IsValidSegments(request, segments);
+  }
+
+  bool Matches(const ConversionRequest& request,
+               const Segments& segments) const {
+    return options_ == request.options() && key_ == request.key() &&
+           lattice_.key() == history_key_ + key_ &&
+           history_key_ == segments.history_key() &&
+           history_value_ == segments.history_value();
+  }
+  const Converter& converter_;
+  const ConversionRequest::Options options_;
+  const std::string key_;
+  const std::string history_key_;
+  const std::string history_value_;
+  Lattice lattice_;
+};
+
+std::unique_ptr<ConversionAlternatives>
+Converter::StartConversionWithAlternatives(const ConversionRequest& request,
+                                           Segments* segments) const {
+  if (request.request_type() != ConversionRequest::CONVERSION ||
+      request.key().empty())
+    return nullptr;
+  segments->InitForConvert(request.key());
+  auto result = std::make_unique<Alternatives>(*this, request, *segments);
+  if (!result->Start(request, *segments)) return nullptr;
+  return result;
 }
 
 bool Converter::StartReverseConversion(Segments* segments,
@@ -1641,6 +1737,11 @@ void Converter::ApplyConversion(Segments* segments,
     MOZC_VLOG(1) << "Convert failed for key: " << segments->segment(0).key();
   }
 
+  ApplyPredictionAndRewriters(request, segments);
+}
+
+void Converter::ApplyPredictionAndRewriters(const ConversionRequest& request,
+                                            Segments* segments) const {
   MaybeApplyPredictionToConversion(request, segments);
   ApplyPostProcessing(request, segments);
 }

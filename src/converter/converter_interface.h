@@ -32,6 +32,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -65,6 +66,21 @@ struct ExternalConversionSegment {
   bool boundary_resized = false;
 };
 
+// Request-local access to the lattice of a successful normal conversion.
+// Only the foreground owner may use it, while the converter is alive. The
+// scorer never receives this object, the request, or pointers into Mozc.
+class ConversionAlternatives {
+ public:
+  virtual ~ConversionAlternatives() = default;
+  virtual void Enumerate(Segment& paths) const = 0;
+  virtual bool MayResize(const ConversionRequest& request,
+                         const Segments& preview) const = 0;
+  // On entry, the requested conversion segments have fixed boundaries.
+  // On success they contain postprocessed FREE candidates at those boundaries.
+  virtual bool Restore(const ConversionRequest& request,
+                       Segments& segments) = 0;
+};
+
 class ConverterInterface {
  public:
   ConverterInterface(const ConverterInterface&) = delete;
@@ -77,6 +93,13 @@ class ConverterInterface {
   [[nodiscard]]
   virtual bool StartConversion(const ConversionRequest& request,
                                Segments* segments) const = 0;
+
+  // Optional capability. A null result leaves the caller on the normal
+  // conversion path, with no speculative state to publish.
+  virtual std::unique_ptr<ConversionAlternatives> StartConversionWithAlternatives(
+      const ConversionRequest& request, Segments* segments) const {
+    return nullptr;
+  }
 
   // Start reverse conversion with key.
   [[nodiscard]]
