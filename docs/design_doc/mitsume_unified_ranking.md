@@ -115,6 +115,8 @@ flowchart TD
 
 初回変換と表示後の補正を独立して設定できるため、候補の選択だけを強化する使い方と、追加のライブ補正まで行う使い方を選べる。最初に表示する Mozc の変換結果には、間に合った Mitsume の採点が既に反映されている。Zenz はその後にライブ補正を行う。補正の表示を取り消すと保存していた Mozc の結果に戻る。Zenz 待ちの表示を保留する設定もこの順序を変えない。手動変換では Zenz の待ち時間を追加しない。
 
+TSF が未確定文字列を左文脈に含めて返す場合、直前に画面に出ていた文字列と照合する。Zenz 待ちで表示を保留している間は保留中の表示、補正を表示した後は補正結果を使う。照合できた場合に限り、入力開始時の左文脈を引き継ぐ。表示保留中の初回 Space は変換結果を表示する。Mitsume の応答が間に合ったかどうかで、候補一覧を開く操作には切り替えない。
+
 ## 文節履歴と順位の保護
 
 Mozc が文節履歴を照合するとき、各候補について今回の文脈にも一致したかを記録する。履歴による並べ替えは従来どおりスコアと時刻を使う。履歴で実際に配置した候補には、元から同順位だった場合も含めて次の区別を残す。
@@ -141,8 +143,33 @@ Mozc の履歴による順位と最終利用時刻の計算、保存キー、記
 
 Mozc が候補経路を用意するため、Worker は Mitsume の文字言語モデルによる直接採点だけを行う。`DirectRuntime` は Nano の `config.json`、`vocab.json`、`model.safetensors` を開き、上流の語彙・共有言語モデル・順方向と逆方向のバッチ評価を使う。候補生成用の `lexicon.dict` と `english.dat` は読み込まず、同梱もしない。Mozc の辞書、履歴、候補の選択規則、通信形式（V2）は従来どおり。
 
-1. 検証済み mitsume-ggml の一時コピーで `src/lib.rs` の末尾に [direct.rs](../../tools/mitsume/direct.rs) を追加し、[mozkey_mitsume_worker.rs](../../tools/mitsume/mozkey_mitsume_worker.rs) を `src/bin/` に置く。上流の作業ツリーと Cargo.lock は変更しない。
-2. ggml の CPU 版で `cargo build --locked --release -p mitsume-ggml --bin mozkey_mitsume_worker` を実行する。辞書を含まない Nano ディレクトリの絶対パスを環境変数 `MOZKEY_NANO_DIR` に指定し、`cargo test --locked --release -p mitsume-ggml --bin mozkey_mitsume_worker -- --include-ignored` で起動と連続採点を確認する。
-3. Nano 同梱の Windows x64 開発用 MSI（`--define=mozkey_mitsume_nano=1`）では、辞書を必要とする旧 V2 Worker の混入を防ぐため、ビルド入力を `src/win32/installer/mitsume/mozkey_mitsume_worker_direct_v2.exe` とする。同じディレクトリの `nano/` には上記3ファイルと LICENSE、README.md を、`licenses/` には Mitsume と ggml のライセンスを置く。インストール後の名前は `mozkey_mitsume_worker.exe`。標準 MSI には同梱しない。
+### Worker の再ビルド
+
+[build_worker.py](../../tools/mitsume/build_worker.py) が [mitsume-engine](https://github.com/sizumita/mitsume-engine) とそのサブモジュール [ggml](https://github.com/ggml-org/ggml) のコミット、[Nano](https://huggingface.co/sizumita/mitsume-v1-nano) の版と5ファイルの SHA-256 を固定する。ローカルの Git オブジェクトから一時ディレクトリに展開するので、チェックアウト中の変更や旧実験用の Rust パッチは取り込まない。上流の作業ツリーは変更しない。
+
+Windows x64 の開発者用 PowerShell で、Mozkey リポジトリのルートから実行する。Git、Python 3、Rust の MSVC ツールチェーン、CMake、Visual Studio の C++ ビルドツールが必要。初回は新しいディレクトリに依存ソースを準備する。既に固定コミットと Cargo の依存キャッシュがあれば準備を省略できる。
+
+```powershell
+$engine = "$HOME\dev\mitsume-worker-src"
+git clone https://github.com/sizumita/mitsume-engine.git $engine
+git -C $engine checkout --detach 0aa24b877a9fb38aed7cc577715f8633f8ad75d5
+git -C $engine submodule update --init -- third_party/ggml
+cargo fetch --locked --manifest-path "$engine\Cargo.toml"
+```
+
+Nano はリビジョン `5a215cb9b37b307a8c61a879e15b4e9a82296b9a` の上記3ファイル、`LICENSE`、`README.md` を用意する。出力先には未使用のファイル名を指定する。
+
+```powershell
+python .\tools\mitsume\build_worker.py `
+  --engine $engine `
+  --nano "$HOME\dev\mitsume-models\mitsume-v1-nano-5a215cb9" `
+  --output .\mozkey_mitsume_worker_direct_v2.exe
+```
+
+一時コピーの `mitsume-ggml/src/lib.rs` に [direct.rs](../../tools/mitsume/direct.rs) を追加し、[mozkey_mitsume_worker.rs](../../tools/mitsume/mozkey_mitsume_worker.rs) を `src/bin/` に置く。Windows の Advapi32 はリンク引数で指定する。上流の `Cargo.lock` を使い CPU 版を `--offline --locked --release` でビルドし、辞書を含まない環境で起動・連続採点の試験まで通ったバイナリを出力する。ggml の CPU 最適化やツールチェーンによってバイナリや浮動小数点演算に差が出るため、採点の完全一致は同一環境で比較する。
+
+### Windows での同梱
+
+Nano 同梱の Windows x64 開発用 MSI（`--define=mozkey_mitsume_nano=1`）では、辞書を必要とする旧 V2 Worker の混入を防ぐため、ビルド入力を `src/win32/installer/mitsume/mozkey_mitsume_worker_direct_v2.exe` とする。同じディレクトリの `nano/` には上記3ファイルと LICENSE、README.md を、`licenses/` には Mitsume と ggml のライセンスを置く。インストール後の名前は `mozkey_mitsume_worker.exe`。標準 MSI には同梱しない。
 
 候補の準備は入力スレッドで行うため、途中入力の処理時間とラティスを保持する期間は実機でも計測する。固定入力によるセッション試験では、稼働中の TSF、実際のキー間隔、Zenz の実応答、Windows 上のプロセス起動を網羅しない。

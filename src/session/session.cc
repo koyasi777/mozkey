@@ -2591,8 +2591,14 @@ bool Session::SendKey(commands::Command* command) {
     const auto& current = now.preceding_text();
     if (current != before) {
       if (live) {
+        absl::string_view shown = live_conversion_value_;
+        if (HasDeferredZenzLivePresentation()) {
+          shown = deferred_zenz_live_presentation_->visible_value;
+        } else if (HasVisibleZenzLiveCorrection()) {
+          shown = zenz_live_value_;
+        }
         preceding_includes_preedit_ =
-            MatchesPreeditContext(before, current, live_conversion_value_);
+            MatchesPreeditContext(before, current, shown);
       } else if (live_conversion_pending_) {
         commands::Command display;
         if (OutputPendingLiveConversion(&display)) {
@@ -3529,7 +3535,8 @@ bool Session::SendKeyConversionState(commands::Command* command) {
   // Both live preview and explicit conversion with the list hidden already
   // show a result. Opening its list is distinct from moving to the next item.
   if (std::exchange(mitsume_preview_, false) && !is_prediction &&
-      !zenz_visible && !specialized_override && command_sequence.size() == 1 &&
+      !zenz_visible && !HasDeferredZenzLivePresentation() &&
+      !specialized_override && command_sequence.size() == 1 &&
       key_command == keymap::ConversionState::CONVERT_NEXT &&
       IsPureSpaceKey(input_key)) {
     if (live_keymap_active) ClearLiveConversionState();

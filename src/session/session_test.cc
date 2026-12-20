@@ -14686,6 +14686,99 @@ TEST_F(SessionTest, MitsumeIgnoresObsoleteZenzTimers) {
   EXPECT_EQ(worker->takes, 1);
 }
 
+TEST_F(SessionTest, MitsumeUsesVisiblePreeditDuringZenzContinuation) {
+  for (bool deferred : {true, false}) {
+    SCOPED_TRACE(deferred);
+    MockEngine engine;
+    auto converter = CreateMitsumeConverter(&engine);
+    auto worker = std::make_shared<FakeMitsumeWorker>();
+    Session session(engine, worker);
+    InitSessionToPrecomposition(&session);
+    auto config = MitsumeConfig(true);
+    config.set_live_conversion_delay_msec(228);
+    config.set_use_zenz_live_correction(true);
+    config.set_use_zenz_synthetic_candidate(true);
+    config.set_zenz_live_correction_min_key_length(2);
+    config.set_zenz_live_correction_delay_msec(1000);
+    config.set_defer_live_conversion_display_until_zenz_result(deferred);
+    session.SetConfig(config);
+    session.SetKeyMapManager(std::make_shared<keymap::KeyMapManager>(config));
+    SessionTestPeer peer(session);
+    auto ctx = MitsumeContext();
+    const std::string left = ctx.preceding_text();
+    commands::Command command;
+    InsertCharacterCharsWithContext("ai", ctx, &session, &command);
+    ASSERT_TRUE(command.output().has_callback());
+    const auto delayed = command.output().callback().session_command();
+    command.Clear();
+    command.mutable_input()->set_type(commands::Input::SEND_COMMAND);
+    *command.mutable_input()->mutable_command() = delayed;
+    command.mutable_input()->mutable_context()->set_revision(ctx.revision());
+    ASSERT_TRUE(session.SendCommand(&command));
+    ASSERT_TRUE(command.output().zenz_live_correction_pending());
+    if (!deferred) {
+      ZenzLiveResponse response;
+      response.ok = true;
+      response.value = "亜衣";
+      command.Clear();
+      ASSERT_TRUE(peer.ApplyZenzLiveCorrectionResult(response, &command));
+      ASSERT_TRUE(command.output().zenz_live_correction_applied());
+    }
+
+    // TSF may return the visible composition as part of preceding_text.
+    std::string shown;
+    for (const auto& seg : command.output().preedit().segment()) {
+      shown += seg.value();
+    }
+    ASSERT_EQ(shown, deferred ? "あい" : "亜衣");
+    const auto submits = worker->submits;
+    ctx.set_preceding_text(left + shown);
+    InsertCharacterCharsWithContext("a", ctx, &session, &command);
+    EXPECT_EQ(worker->submits, submits + 1);
+    EXPECT_EQ(worker->last.reading, "あいあ");
+    EXPECT_EQ(worker->last.left, left);
+  }
+}
+
+TEST_F(SessionTest, MitsumePreservesDeferredZenzSpaceReveal) {
+  for (bool ready : {true, false}) {
+    SCOPED_TRACE(ready);
+    MockEngine engine;
+    auto converter = CreateMitsumeConverter(&engine);
+    auto worker = std::make_shared<FakeMitsumeWorker>();
+    worker->ready = ready;
+    Session session(engine, worker);
+    InitSessionToPrecomposition(&session);
+    auto config = MitsumeConfig(true);
+    config.set_live_conversion_delay_msec(0);
+    config.set_use_zenz_live_correction(true);
+    config.set_zenz_live_correction_min_key_length(2);
+    config.set_zenz_live_correction_delay_msec(1000);
+    config.set_defer_live_conversion_display_until_zenz_result(true);
+    session.SetConfig(config);
+    session.SetKeyMapManager(std::make_shared<keymap::KeyMapManager>(config));
+    if (!ready) {
+      Segments segments;
+      auto* seg = segments.add_segment();
+      seg->set_key("あい");
+      AddCandidate("あい", "愛", seg);
+      AddCandidate("あい", "藍", seg);
+      EXPECT_CALL(*converter, StartConversion(_, _))
+          .WillOnce(DoAll(SetArgPointee<1>(segments), Return(true)));
+    }
+    const auto ctx = MitsumeContext();
+    commands::Command command;
+    InsertCharacterCharsWithContext("ai", ctx, &session, &command);
+    ASSERT_TRUE(command.output().zenz_live_correction_pending());
+    EXPECT_PREEDIT("あい", command);
+    ASSERT_TRUE(MitsumeSpace(ctx, &session, &command));
+    EXPECT_SINGLE_SEGMENT((ready ? "藍" : "愛"), command);
+    EXPECT_FALSE(command.output().has_candidate_window());
+    EXPECT_FALSE(command.output().zenz_live_correction_pending());
+    EXPECT_EQ(worker->takes, 1);
+  }
+}
+
 TEST_F(SessionTest, MitsumeDelayedLiveFirstSpaceOpensSecondMoves) {
   for (int delay : {35, 70, 228}) {
     for (bool ready : {true, false}) {
