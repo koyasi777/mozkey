@@ -12601,6 +12601,31 @@ TEST_F(SessionTest, LiveConversionDoesNotHoldNonExpressiveSokuonWords) {
   }
 }
 
+TEST_F(SessionTest, LiveConversionDelayUpperBound) {
+  for (uint32_t delay : {228u, 1000u, 1001u, 2999u, 3000u, 3001u}) {
+    SCOPED_TRACE(delay);
+    MockEngine engine;
+    std::shared_ptr<MockConverter> converter = CreateEngineConverterMock(&engine);
+    Session session(engine);
+    InitSessionToPrecomposition(&session);
+    config::Config config;
+    config::ConfigHandler::GetDefaultConfig(&config);
+    config.set_use_live_conversion(true);
+    config.set_use_zenz_live_correction(false);
+    config.set_live_conversion_delay_msec(delay);
+    config.set_live_conversion_min_key_length(2);
+    session.SetConfig(config);
+    commands::Command command;
+    EXPECT_CALL(*converter, StartConversion(_, _)).Times(0);
+    InsertCharacterString("かき", "aa", &session, &command);
+    ASSERT_TRUE(command.output().has_callback());
+    const auto& callback = command.output().callback();
+    EXPECT_EQ(callback.session_command().type(),
+              commands::SessionCommand::APPLY_LIVE_CONVERSION);
+    EXPECT_EQ(callback.delay_millisec(), delay > 3000u ? 3000u : delay);
+  }
+}
+
 TEST_F(SessionTest,
        DelayedLiveConversionClearsPendingOutputWhenCurrentKeyIsSkipped) {
   MockEngine engine;
@@ -18535,7 +18560,8 @@ TEST_F(SessionTest, ContinuousViewportSelectsDisplayedShortcut) {
   const auto& window = command.output().candidate_window();
   ASSERT_EQ(window.focused_index(), 9);
   ASSERT_EQ(window.candidate_size(), 9);
-  EXPECT_EQ(window.candidate(0).id(), 1);
+  // Candidate 10 is on the penultimate row with the default one-row margin.
+  EXPECT_EQ(window.candidate(0).id(), 2);
   EXPECT_EQ(window.candidate(0).annotation().shortcut(), "1");
 
   // TSF's app-owned list is fixed-page: row 0 of page 1 has id 9.
@@ -18559,7 +18585,7 @@ TEST_F(SessionTest, ContinuousViewportSelectsDisplayedShortcut) {
   // With the per-key field absent, select the sliding viewport's row 0.
   ASSERT_TRUE(SendKey("1", &session, &command));
   EXPECT_TRUE(command.output().consumed());
-  EXPECT_PREEDIT("candidate1", command);
+  EXPECT_PREEDIT("candidate2", command);
 }
 
 TEST_F(SessionTest, ShortcutWithCapsLockIssue5655743) {

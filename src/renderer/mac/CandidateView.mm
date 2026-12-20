@@ -238,8 +238,10 @@ FooterContent MakeFooterContent(const CandidateWindow &window,
         style.footer_sub_label_style(), content.refined, false));
   }
   if (footer.index_visible()) {
-    content.index = MakeFooterText(absl::StrFormat("%d/%d",
-        window.focused_index() + 1, window.size()), style.footer_style());
+    const std::string guide = footer.has_page_guide()
+        ? footer.page_guide()
+        : absl::StrFormat("%d/%d", window.focused_index() + 1, window.size());
+    content.index = MakeFooterText(guide, style.footer_style());
   }
   if (content.TextWidth() > 0 && content.index.Width() > 0) {
     content.gap = content.refined ? appearance::kFooterHorizontalPadding : 0;

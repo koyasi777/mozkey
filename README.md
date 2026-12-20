@@ -36,7 +36,7 @@ upstream Mozc との追従性および既存インストールとの互換性を
 - **Zenz 補正結果の採用条件：** 厳密な読み保持と、Zenz が絵文字を意図せず追加・変更・削除することを抑制する設定を用意。自動ライブ補正と手動補正の両方に適用できます。
 - **選べる Zenz の表示タイミング：** 通常のライブ変換結果を先に表示する動作に加え、Zenz の応答を一定時間待ってから表示する方式も選択できます。
 - **学習と候補のコントロール：** Zenz の採用・却下フィードバック、保存済み結果の再利用、Mozc 変換履歴への学習を個別に設定。表示中の Zenz 補正は `Ctrl+Delete` で明示的にブロックでき、学習データの管理、通常候補の履歴削除・非表示、確定直後の取り消しにも対応します。
-- **変換候補の連続スクロール：** 固定ページ単位で候補一覧を切り替える従来方式を改め、選択位置に合わせて候補一覧を1行ずつ移動。多数の候補から目的の表記を探す際にも、現在位置を見失いにくく、直感的に候補を選択できます。
+- **候補の移動方式：** 連続スクロールと固定ページを選択できます。連続スクロールでは、移動先の候補を何行先まで表示するかを調整できます。
 - **候補を先頭に固定（Windows / macOS）：** 通常変換の候補を右クリックし、「先頭に固定」でその読みの第1候補へ昇格できます。固定状態は再起動後も保持され、「固」マークと「固定を解除」から管理できます。
 - **縦書きに対応した入力 UI（Windows / macOS）：** 候補・サジェスト・用例・ルビを縦書きに合わせて配置し、対応するキー設定では候補や文節の移動方向も調整します。
 - **変換状態インジケータ（Windows / macOS）：** 未確定文字の近くで「入力中・Mozc・Zenz処理中・Zenz適用済み」を表示し、配色・形状・位置を調整できます。
@@ -128,7 +128,7 @@ Windows の `universal` MSI は、製品全体が x64 / ARM64 の両方でネイ
 ---------------------------
 
 - ライブ変換中は文節を明示的に選択するまで文字種変換（標準キー設定の F6〜F10 など）を未確定文字列全体に適用。通常変換の文節単位の操作を維持し、Windows / macOS では変換済み文節の下線表示を改善
-- 変換候補一覧を連続スクロール方式へ変更。選択位置が表示範囲の端を越えると候補一覧を1行ずつ移動し、末尾付近でも十分な候補数があれば表示行数を維持。明示的なページ移動、循環移動、数字・英字ショートカットにも対応し、Windows TSF のアプリケーション管理型候補 UI では固定ページに基づくショートカット選択を維持
+- Windows / macOS では、候補の移動方式を連続スクロールと固定ページから選択可能。連続スクロールでは 0〜4 行のマージンを設定でき、固定ページでは現在のページと総ページ数を表示。どちらもページ移動、循環移動、数字・英字ショートカットに対応
 - Windows / macOS の通常変換候補を右クリックして「先頭に固定」または「固定を解除」。固定した候補を即座に第1候補へ移動し、「固」マークを表示。読みごとの固定内容をローカルに保存し、再起動後も維持
 - Windows / macOS 版に打鍵音を追加。IME ON 時のみ再生し、30 種類の標準音源、最大 8 種類のユーザー音源、音量調整、ホバー試聴に対応。設定変更は「適用」または「OK」で反映
 - 曖昧なローマ字規則でも途中表示できるオプションを追加
@@ -612,7 +612,7 @@ Windows / macOS では、通常の Mozc ライブ変換結果の各文節を細�
 
 ライブ変換中は、変換後の文字を表示しながら元の読みも分かるように、通常は未確定文字の上付近に Mozc 独自のルビ風 overlay window を表示します。Windows / macOS 版では、設定により入力中の画面への固定表示も選択できます。
 
-ライブ変換は設定画面から ON/OFF を切り替えられます。また、変換開始までの遅延時間と、ライブ変換を開始する最小文字数も設定画面から変更できます。
+設定画面ではライブ変換の有効・無効、開始までの遅延時間、開始に必要な最小文字数を変更できます。遅延時間は 0〜3000 ms（初期値 228 ms）で、0 ms では即時変換します。
 
 また、`こまんど` と入力して変換すると、「【ライブ変換をオン】／【ライブ変換をオフ】」「【Zenzライブ補正をオン】／【Zenzライブ補正をオフ】」のコマンド候補から、設定画面を開かずに両機能を個別に切り替えられます。設定値は独立して保持されますが、Zenz の自動ライブ補正には両方を有効にする必要があります。コマンド自体は文字として入力されません。
 
@@ -988,23 +988,14 @@ ZenzConversion + Ctrl Delete -> BlockVisibleZenzCorrection
 
 **CUSTOM キー設定：** `Conversion + Ctrl Delete -> DeleteSelectedCandidate` が既定どおり1行あり、`ZenzConversion` / `LiveConversion` に `Delete` を含む独自のキー割り当てがない場合だけ、専用の `ZenzConversion + Ctrl Delete` 行を自動追加します。既存の左右 Ctrl 指定などを上書きしないため、これらの条件に当てはまらない CUSTOM 設定では、必要に応じてキー設定エディタから `BlockVisibleZenzCorrection` を手動割り当てしてください。`RevertZenzToMozc` と同様に、このコマンドは**単独で**指定する必要があります。
 
-### 変換候補の連続スクロール
+### 変換候補の移動方式（Windows / macOS）
 
-従来の Mozc では、候補一覧が固定ページ単位で管理されており、ページ境界を越えると表示中の候補一覧全体が切り替わります。候補数が多い場合には、選択位置や前後の候補との関係を把握しにくくなることがありました。
+「入力外観」→「候補ウィンドウ」→「候補の表示スタイル」の「候補の移動方式」で選択できます。
 
-Mozkey では、選択候補と表示範囲（ビューポート）を独立して管理する連続スクロール方式を採用しています。
+- **連続スクロール（初期設定）** では、下部に「選択中の候補番号／全候補数」を表示します。「スクロールマージン（行）」は 0〜4 行で、初期値は 1 行です。0 行では選択が表示範囲を越えると一覧が動きます。9 行表示で 2 行にすると、下に移動して 8 件目を選んだ時点で 2〜10 件目が表示されます。上に戻るときも進む方向に余裕を持たせます。先頭・末尾付近や表示行数が少ない場合は、確保できる範囲に調整します。
+- **固定ページ** では、ページの境界で一覧が切り替わり、下部に「現在のページ／総ページ数」を表示します。全 20 件を 9 件ずつ表示する場合、最終ページには 19・20 件目だけが並び、表示は `3/3` です。マージンの設定値は連続スクロールに戻すまで保持されます。
 
-- 次候補・前候補への移動で選択候補が表示範囲の端を越えると、候補一覧を1行ずつ移動
-- 候補一覧の末尾でも、十分な候補数があれば表示行数を維持
-- スクロールバーは候補一覧全体における現在の表示範囲を反映
-- 数字・英字ショートカットは現在表示されている候補行に対応
-- 明示的なページ移動と先頭・末尾間の循環移動も維持
-
-表示範囲の境界計算は O(1) で行い、通常の候補移動に追加の動的メモリ確保や IPC 往復通信を必要としません。アニメーションによる描画処理は追加せず、応答性と視覚的な連続性の両立を図っています。
-
-この変更は候補の表示・選択方法を改善するものであり、変換候補の順位付けや学習アルゴリズム自体を変更するものではありません。Windows TSF でアプリケーション自身が候補 UI を管理する場合は、互換性のため固定ページに基づくショートカット選択を維持します。
-
-**検証状況：** Windows の通常の候補表示は開発途中の実機検証で確認済みです。最終実装に対する Windows TSF のアプリケーション管理型候補 UI および macOS の実機検証、定量的な性能測定は未実施です。
+どちらの方式でも、数字・英字ショートカットは表示中の行に対応し、ページ移動と先頭・末尾間の循環移動を利用できます。Windows TSF でアプリケーション自身が候補 UI を管理する場合は、従来どおりアプリ側の固定ページに基づいて選択します。候補の順位付けや学習に変更はありません。
 
 ### 候補を先頭に固定（Windows / macOS）
 
@@ -1368,7 +1359,7 @@ Mozkey is not an official Google Japanese Input or google/mozc distribution.
 - **Zenz correction acceptance criteria:** Optional strict reading preservation and default-on protection against Zenz adding, replacing, or removing emoji. These checks apply to both automatic live correction and explicit manual correction.
 - **Optional deferred presentation:** Choose whether to display Mozc live conversion immediately or briefly wait for Zenz before showing a result.
 - **Controllable learning and candidates:** Configure Zenz accept/reject recording, feedback reuse, and Mozc-history learning independently; use `Ctrl+Delete` to explicitly block a visible Zenz correction, manage feedback, hide ordinary candidates, and undo recent commits.
-- **Continuous candidate scrolling:** Replaces fixed-page candidate display with a sliding viewport that moves one row at a time as the selection crosses its edge, making it easier to keep track of nearby candidates and find the intended spelling.
+- **Candidate navigation** lets you choose continuous scrolling with an adjustable margin or fixed pages with a page counter.
 - **Pin conversion candidates to the top (Windows / macOS):** Right-click an ordinary conversion candidate and choose `先頭に固定` (Pin to top). The pinned candidate takes the first position and remains pinned across restarts; the `固` marker and `固定を解除` (Unpin) command make it easy to manage.
 - **Vertical-writing UI on Windows and macOS:** Candidate, suggestion, infolist, and ruby layouts adapt to vertical text; supported keymaps can follow the visual navigation direction.
 - **Conversion-status indicator (Windows / macOS):** Displays Reading, Mozc, Zenz processing, or Zenz applied near the composition, with adjustable position, shape, and colors. The new macOS indicator has not yet been verified on native macOS hardware.
@@ -1554,7 +1545,7 @@ Main features added in this fork
 --------------------------------
 
 - Applies script and width conversion (such as F6–F10 in the standard keymap) to the entire live preedit until explicit clause selection, preserves ordinary clause-level conversion, and improves live-converted clause presentation on Windows / macOS
-- Replaces fixed-page candidate display with continuous scrolling, moving one row at a time during sequential navigation and keeping the viewport full near the end when enough candidates exist. Preserves explicit page navigation, wraparound, numeric and alphabetic shortcuts, and fixed-page shortcut mapping for application-owned Windows TSF candidate UIs
+- Offers continuous scrolling with a 0–4 row margin or fixed pages with a page counter on Windows and macOS. Both modes support page commands, wraparound, and numeric and alphabetic shortcuts.
 - Adds candidate pinning on Windows / macOS: right-click an ordinary conversion candidate to pin or unpin it, promote it immediately to the first position, show a `固` marker, and persist the preference per reading across restarts
 - Adds typing sounds on Windows / macOS for supported keystrokes while the IME is on, with 30 built-in presets, up to 8 custom sounds, volume control, and hover previews; settings take effect on Apply or OK
 - Adds an option to display ambiguous romaji rules before the input is fully disambiguated
@@ -1988,7 +1979,7 @@ For example:
 
 By default, live conversion shows a small ruby-like overlay window near the preedit text so that the original reading remains visible while the converted text is shown. On Windows/macOS, the overlay can instead be fixed to a position on the active screen.
 
-The live conversion feature can be enabled or disabled from the config dialog. The debounce delay and the minimum number of characters required to start live conversion can also be configured there.
+The live conversion feature can be enabled or disabled from the config dialog. Set the delay to 0–3000 ms (default 228 ms, 0 for immediate conversion) and choose the minimum number of characters there.
 
 You can also type `こまんど` (komando), open the conversion candidate list, and select and commit a command to turn live conversion or Zenz live correction on or off without opening the config dialog. The two settings are stored independently, but automatic Zenz live correction requires both to be enabled. Command candidates change the settings without inserting text.
 
@@ -2641,23 +2632,14 @@ The block applies to a **full reading, coarse context class, and correction valu
 
 **CUSTOM keymaps:** Mozkey adds the dedicated Zenz `Ctrl Delete` rule automatically only if there is exactly one `Conversion + Ctrl Delete -> DeleteSelectedCandidate` row and no existing `Delete`-containing assignment in `ZenzConversion` or `LiveConversion`. Otherwise, existing custom bindings are preserved; assign `BlockVisibleZenzCorrection` explicitly in the keymap editor if desired. Like `RevertZenzToMozc`, it must be configured as a **standalone command**, not inside a multi-command sequence.
 
-### Continuous candidate scrolling
+### Candidate navigation (Windows / macOS)
 
-Upstream Mozc traditionally organizes its candidate display into fixed pages. Crossing a page boundary replaces the entire visible list, which can make it difficult to track the selected candidate and its neighbors in a long list.
+Open **Input Appearance → Candidate window → Candidate presentation → Navigation**.
 
-Mozkey uses a continuous sliding viewport, managing the focused candidate independently of the visible range.
+- **Continuous scrolling** is the default. The footer shows the selected candidate number and the total candidate count. **Scroll margin (rows)** ranges from 0 to 4 and defaults to 1. At 0, scrolling begins when the selection crosses the edge. With nine visible rows and a margin of two, moving down to candidate 8 brings candidates 2–10 into view. Moving up works symmetrically. Short windows and list boundaries limit the effective margin.
+- **Fixed pages** replaces the list at each page boundary. The footer shows the current page and total pages. With 20 candidates and nine rows, the last page shows only candidates 19 and 20 and reads `3/3`. The saved margin is available again when switching back to continuous scrolling.
 
-- Moves the viewport one row at a time when sequential next/previous navigation crosses its edge.
-- Keeps the viewport full near the end of the list whenever enough candidates exist.
-- Reflects the visible range within the full candidate list in the scrollbar.
-- Maps numeric and alphabetic shortcuts to the currently displayed candidate rows.
-- Preserves explicit page navigation and wraparound between the first and last candidates.
-
-Viewport boundary calculation is O(1), without additional dynamic allocation for normal candidate navigation or additional IPC round trips. No animation-related rendering work is introduced, preserving responsiveness while improving visual continuity.
-
-This change affects candidate display and selection rather than candidate ranking or learning algorithms. Application-owned Windows TSF candidate UIs retain fixed-page shortcut mapping for compatibility.
-
-**Validation status:** Ordinary candidate display was manually verified on Windows during development. Runtime verification of the final implementation in application-owned Windows TSF candidate UIs and on macOS, as well as quantitative performance measurements, remains outstanding.
+Both modes retain visible-row shortcuts, explicit page commands and wraparound. Application-owned Windows TSF candidate UIs keep their own fixed-page shortcut mapping. Ranking and learning are unchanged.
 
 ### Pin a conversion candidate to the top (Windows / macOS)
 

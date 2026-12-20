@@ -135,6 +135,8 @@ class CandidateList final {
 
   void set_page_size(size_t page_size);
   size_t page_size() const { return page_size_; }
+  void SetScrolling(bool fixed_pages, size_t scroll_margin);
+  bool fixed_pages() const { return fixed_pages_; }
 
   // Accessors
   size_t size() const { return candidates_.size(); }
@@ -152,11 +154,11 @@ class CandidateList final {
     return {begin, std::min(size(), begin + page_size_)};
   }
 
-  // The displayed range is independent of the logical page. It contains the
-  // focused candidate and stays full whenever enough candidates exist.
+  // The last fixed page may be short. Continuous scrolling keeps the
+  // viewport full whenever enough candidates exist.
   std::pair<size_t, size_t> GetVisibleRange() const {
-    return {first_visible_index_,
-            first_visible_index_ + std::min(size(), page_size_)};
+    const size_t count = std::min(size() - first_visible_index_, page_size_);
+    return {first_visible_index_, first_visible_index_ + count};
   }
   absl::Span<const Candidate> visible_candidates() const {
     const auto [begin, end] = GetVisibleRange();
@@ -204,8 +206,9 @@ class CandidateList final {
 
  private:
   CandidateList* mutable_focused_subcandidate_list();
-  void SetFocusedIndex(size_t index);
-  void EnsureFocusVisible();
+  enum class Movement { kDirect, kNext, kPrev };
+  void SetFocusedIndex(size_t index, Movement movement = Movement::kDirect);
+  void EnsureFocusVisible(Movement movement = Movement::kDirect);
   bool MoveToRangeIndex(size_t index, std::pair<size_t, size_t> range);
   size_t FlattenedSize() const;
   bool GetFlattenedFocusedIndex(size_t* index) const;
@@ -224,6 +227,8 @@ class CandidateList final {
   size_t page_size_;
   size_t focused_index_;
   size_t first_visible_index_ = 0;
+  bool fixed_pages_ = false;
+  size_t scroll_margin_ = 1;
   std::string name_;
   std::vector<Candidate> candidates_;
 

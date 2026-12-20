@@ -121,6 +121,8 @@ void SetMozkeyProductDefaultsForTesting(Config* config) {
 void ExpectMozkeyProductDefaults(const Config& config) {
   EXPECT_TRUE(config.use_live_conversion());
   EXPECT_EQ(config.live_conversion_delay_msec(), 228);
+  EXPECT_FALSE(config.candidate_window_presentation().fixed_pages());
+  EXPECT_EQ(config.candidate_window_presentation().scroll_margin(), 1u);
   EXPECT_EQ(config.live_conversion_min_key_length(), 2);
   EXPECT_TRUE(config.show_live_conversion_ruby_window());
   EXPECT_TRUE(config.show_candidate_window_on_initial_conversion());
@@ -2014,6 +2016,8 @@ TEST_F(ConfigHandlerTest, CandidatePresentationDefaultsAndPersistence) {
   EXPECT_FALSE(config.candidate_window_presentation().has_selection_color());
   auto* candidate = config.mutable_candidate_window_presentation();
   candidate->set_spacing_adjustment(5);
+  candidate->set_scroll_margin(0);
+  config.set_live_conversion_delay_msec(3000);
   candidate->set_selection_style(Presentation::SELECTION_OUTLINE);
   candidate->set_selection_color(0);  // Explicit black, not theme-following.
   auto* suggestion = config.mutable_suggest_window_presentation();
@@ -2030,6 +2034,9 @@ TEST_F(ConfigHandlerTest, CandidatePresentationDefaultsAndPersistence) {
             candidate->SerializeAsString());
   EXPECT_EQ(restored.suggest_window_presentation().SerializeAsString(),
             suggestion->SerializeAsString());
+  EXPECT_TRUE(restored.candidate_window_presentation().has_scroll_margin());
+  EXPECT_EQ(restored.candidate_window_presentation().scroll_margin(), 0u);
+  EXPECT_EQ(restored.live_conversion_delay_msec(), 3000u);
   EXPECT_TRUE(restored.candidate_window_presentation().has_selection_color());
   EXPECT_EQ(restored.candidate_window_presentation().selection_color(), 0u);
   EXPECT_FALSE(restored.suggest_window_presentation().has_selection_color());
@@ -2041,6 +2048,7 @@ TEST_F(ConfigHandlerTest, CandidatePresentationDefaultsAndPersistence) {
   ConfigHandler::Reload();
   restored = ConfigHandler::GetCopiedConfig();
   EXPECT_FALSE(restored.has_candidate_window_presentation());
+  EXPECT_EQ(restored.candidate_window_presentation().scroll_margin(), 1u);
   EXPECT_FALSE(restored.has_suggest_window_presentation());
   EXPECT_EQ(restored.ruby_window_custom_corner_radius(), 16u);
   EXPECT_EQ(restored.ruby_window_vertical_padding(), 4u);

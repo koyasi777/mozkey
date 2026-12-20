@@ -41,6 +41,7 @@
 #include "absl/container/flat_hash_map.h"
 #include "absl/log/check.h"
 #include "absl/log/log.h"
+#include "absl/strings/str_cat.h"
 #include "absl/strings/str_split.h"
 #include "absl/strings/string_view.h"
 #include "absl/types/span.h"
@@ -382,7 +383,7 @@ void FillSubLabel(commands::Footer* footer) {
 }
 
 bool FillFooter(const commands::Category category,
-                commands::CandidateWindow* candidate_window) {
+                commands::CandidateWindow* candidate_window, bool fixed_pages) {
   if (category != commands::SUGGESTION && category != commands::PREDICTION &&
       category != commands::CONVERSION) {
     return false;
@@ -390,6 +391,7 @@ bool FillFooter(const commands::Category category,
 
   bool show_build_number = true;
   commands::Footer* footer = candidate_window->mutable_footer();
+  footer->clear_page_guide();
   if (category == commands::SUGGESTION) {
     // TODO(komatsu): Enable to localized the message.
     constexpr absl::string_view kLabel = "Tabキーで選択";
@@ -398,8 +400,14 @@ bool FillFooter(const commands::Category category,
   } else {
     // category is commands::PREDICTION or commands::CONVERSION.
     footer->set_index_visible(true);
-    // Mozkey keeps the footer compact. The candidate index remains visible,
-    // but the legacy product-logo area is intentionally omitted.
+    const uint32_t page_size = candidate_window->page_size();
+    if (fixed_pages && page_size > 0 && candidate_window->has_focused_index() &&
+        candidate_window->focused_index() < candidate_window->size()) {
+      // Use the full page capacity even when the final page is incomplete.
+      footer->set_page_guide(absl::StrCat(
+          1 + candidate_window->focused_index() / page_size, "/",
+          1 + (candidate_window->size() - 1) / page_size));
+    }
     footer->set_logo_visible(false);
 
     // If the selected candidate is a user prediction history, tell the user

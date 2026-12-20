@@ -247,13 +247,32 @@ TEST_F(CandidateListTest, MoveToPageIndex) {
   EXPECT_FALSE(main_list_->MoveToPageIndex(7));
 }
 
-TEST(CandidateViewportTest, SequentialNavigationAndWrap) {
+TEST(CandidateViewportTest, DefaultMarginKeepsOneRowAhead) {
+  CandidateList list(true);
+  for (int i = 0; i < 20; ++i) {
+    list.AddCandidate(i, std::to_string(i));
+  }
+  for (int i = 0; i < 7; ++i) {
+    ASSERT_TRUE(list.MoveNext());
+  }
+  EXPECT_EQ(list.GetVisibleRange().first, 0);
+  ASSERT_TRUE(list.MoveNext());
+  EXPECT_EQ(list.GetVisibleRange().first, 1);
+  list.MoveLast();
+  for (int i = 0; i < 8; ++i) {
+    ASSERT_TRUE(list.MovePrev());
+  }
+  EXPECT_EQ(list.GetVisibleRange().first, 10);
+}
+
+TEST(CandidateViewportTest, ZeroMarginSequentialNavigationAndWrap) {
   for (size_t total : {1, 8, 9, 10, 12, 18, 19, 100}) {
     for (size_t page_size : {1, 2, 9, 12}) {
       SCOPED_TRACE(total);
       SCOPED_TRACE(page_size);
       CandidateList list(true);
       list.set_page_size(page_size);
+      list.SetScrolling(/*fixed_pages=*/false, /*scroll_margin=*/0);
       EXPECT_EQ(list.GetVisibleRange(), (std::pair<size_t, size_t>{0, 0}));
       EXPECT_TRUE(list.visible_candidates().empty());
       EXPECT_FALSE(list.MoveToVisibleIndex(0));
@@ -288,6 +307,96 @@ TEST(CandidateViewportTest, SequentialNavigationAndWrap) {
       EXPECT_EQ(list.GetVisibleRange(), (std::pair<size_t, size_t>{0, 1}));
     }
   }
+}
+
+TEST(CandidateViewportTest, FixedPagesKeepTheLastPageShort) {
+  CandidateList list(true);
+  list.SetScrolling(/*fixed_pages=*/true, /*scroll_margin=*/4);
+  EXPECT_TRUE(list.visible_candidates().empty());
+  for (int i = 0; i < 20; ++i) {
+    list.AddCandidate(i, std::to_string(i));
+  }
+  for (size_t i = 0; i < list.size(); ++i) {
+    EXPECT_EQ(list.GetVisibleRange(), list.GetPageRange(i));
+    ASSERT_TRUE(list.MoveNext());
+  }
+  EXPECT_EQ(list.focused_index(), 0);
+  ASSERT_TRUE(list.MovePrev());
+  EXPECT_EQ(list.visible_candidates().size(), 2);
+  EXPECT_FALSE(list.MoveToVisibleIndex(2));
+  ASSERT_TRUE(list.MoveToVisibleIndex(0));
+  EXPECT_EQ(list.focused_id(), 18);
+  list.SetFocusedVisibleRow(7);
+  EXPECT_EQ(list.GetVisibleRange().first, 18);
+  ASSERT_TRUE(list.MovePrevPage());
+  EXPECT_EQ(list.focused_id(), 9);
+  ASSERT_TRUE(list.MoveNextPage());
+  EXPECT_EQ(list.GetVisibleRange().first, 18);
+  list.SetScrolling(/*fixed_pages=*/false, /*scroll_margin=*/2);
+  EXPECT_EQ(list.GetVisibleRange().first, 11);
+  list.SetScrolling(/*fixed_pages=*/true, /*scroll_margin=*/2);
+  list.set_page_size(5);
+  EXPECT_EQ(list.GetVisibleRange().first, 15);
+  EXPECT_EQ(list.focused_id(), 18);
+}
+
+TEST(CandidateViewportTest, MarginTracksSequentialStepsInBothDirections) {
+  for (size_t rows : {1, 2, 3, 6, 9, 12}) {
+    for (size_t margin : {0, 1, 2, 3, 4, 5}) {
+      SCOPED_TRACE(rows);
+      SCOPED_TRACE(margin);
+      CandidateList list(true);
+      list.set_page_size(rows);
+      list.SetScrolling(/*fixed_pages=*/false, margin);
+      constexpr size_t kTotal = 23;
+      for (size_t i = 0; i < kTotal; ++i) {
+        list.AddCandidate(static_cast<int>(i), std::to_string(i));
+      }
+      const size_t gap = std::min<size_t>({margin, 4, (rows - 1) / 2});
+      for (size_t i = 1; i < kTotal; ++i) {
+        ASSERT_TRUE(list.MoveNext());
+        const size_t end = std::clamp(i + 1 + gap, rows, kTotal);
+        EXPECT_EQ(list.GetVisibleRange(), std::make_pair(end - rows, end));
+      }
+      for (size_t i = kTotal - 1; i > 0; --i) {
+        ASSERT_TRUE(list.MovePrev());
+        const size_t start = std::min(std::max(i - 1, gap) - gap, kTotal - rows);
+        EXPECT_EQ(list.GetVisibleRange(), std::make_pair(start, start + rows));
+      }
+      ASSERT_TRUE(list.MovePrev());
+      EXPECT_EQ(list.GetVisibleRange().first, kTotal - rows);
+      ASSERT_TRUE(list.MoveNext());
+      EXPECT_EQ(list.GetVisibleRange().first, 0);
+    }
+  }
+}
+
+TEST(CandidateViewportTest, MarginPreservesExplicitPageAndShortcutAnchors) {
+  CandidateList list(true);
+  list.SetScrolling(/*fixed_pages=*/false, /*scroll_margin=*/2);
+  for (int i = 0; i < 30; ++i) {
+    list.AddCandidate(i, std::to_string(i));
+  }
+  ASSERT_TRUE(list.MoveNextPage());
+  EXPECT_EQ(list.GetVisibleRange().first, 9);
+  ASSERT_TRUE(list.MoveNext());
+  EXPECT_EQ(list.GetVisibleRange().first, 9);
+  ASSERT_TRUE(list.MoveToVisibleIndex(8));
+  EXPECT_EQ(list.focused_id(), 17);
+  EXPECT_EQ(list.GetVisibleRange().first, 9);
+  ASSERT_TRUE(list.MovePrev());
+  EXPECT_EQ(list.GetVisibleRange().first, 9);
+  list.Clear();
+  CandidateList* child = list.AddSubCandidateList();
+  for (int i = 0; i < 12; ++i) {
+    child->AddCandidate(i, std::to_string(i));
+  }
+  for (int i = 0; i < 7; ++i) {
+    ASSERT_TRUE(list.MoveNext());
+  }
+  EXPECT_EQ(child->GetVisibleRange().first, 1);
+  list.SetScrolling(/*fixed_pages=*/true, /*scroll_margin=*/2);
+  EXPECT_EQ(child->GetVisibleRange().first, 0);
 }
 
 TEST(CandidateViewportTest, VisibleShortcutAndLogicalPageAreIndependent) {
