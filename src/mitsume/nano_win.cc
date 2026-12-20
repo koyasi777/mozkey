@@ -259,8 +259,8 @@ bool NanoBackend::Start() {
   if (!Regular(directory, true) || !Regular(executable, false) ||
       !Regular(root, true) || !Regular(argument, true))
     return false;
-  for (const auto* file : {L"config.json", L"english.dat", L"lexicon.dict",
-                           L"model.safetensors", L"vocab.json"}) {
+  for (const auto* file :
+       {L"config.json", L"model.safetensors", L"vocab.json"}) {
     if (!Regular(argument + L"\\" + file, false)) return false;
   }
   const Deadline deadline = Clock::now() + std::chrono::seconds(5);

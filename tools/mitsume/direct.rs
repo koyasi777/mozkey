@@ -1,23 +1,74 @@
 // Copyright 2026 Mozkey contributors
 // SPDX-License-Identifier: BSD-3-Clause
 
-// Appended to the verified mitsume-ggml library in the private build tree.
-// Use the exact batched plans and weights from the direct scoring trials.
-impl GgmlRuntime {
+// Appended to a private build copy of mitsume-ggml. Mozc already provides
+// the paths, so only the vocabulary and the shared character LM are needed.
+pub struct DirectRuntime {
+    vocab: Vocab,
+    lm: LmHolder,
+    rw: f32,
+    rc: f32,
+    backend: String,
+}
+
+impl DirectRuntime {
+    pub const MODEL: &'static str = "mitsume-v1-nano";
+
+    pub fn open(dir: &Path, opts: RuntimeOptions) -> Result<Self, String> {
+        let read = |name: &str| std::fs::read(dir.join(name)).map_err(|e| e.to_string());
+        let cfg: ModelConfig =
+            serde_json::from_slice(&read("config.json")?).map_err(|e| e.to_string())?;
+        if cfg.model != Self::MODEL || !opts.use_lm {
+            return Err("expected Nano character LM".into());
+        }
+        let sc = cfg.lm.and_then(|lm| lm.shared).ok_or("missing shared LM")?;
+        let chars: Vec<String> =
+            serde_json::from_slice(&read("vocab.json")?).map_err(|e| e.to_string())?;
+        // Vocab::from_chars reserves the first five IDs for special tokens.
+        if chars.len() + 5 != sc.vocab_size as usize {
+            return Err("vocabulary size mismatch".into());
+        }
+        let vocab = Vocab::from_chars(&chars);
+        let st = SafetensorsFile::open(&dir.join("model.safetensors"))?;
+        let model = GgmlCharLM::from_bundle(
+            &sc,
+            "lm.shared.",
+            &st,
+            sc.vocab_size,
+            opts.lm_quant,
+            opts.device,
+            opts.n_threads,
+        )?;
+        let defaults = ThreeTierConfig::default();
+        Ok(Self {
+            vocab,
+            backend: model.backend_name(),
+            lm: LmHolder::Shared(model, opts.use_rev && sc.shared_bidir.unwrap_or(false)),
+            rw: opts.rw.or(sc.weight).unwrap_or(defaults.rw),
+            rc: opts.rc.or(sc.rev_ctx_weight).unwrap_or(defaults.rc),
+        })
+    }
+
+    pub fn backend_name(&self) -> &str {
+        &self.backend
+    }
+
     pub fn score_surfaces(&mut self, ctx: &str, texts: &[&str]) -> Result<Vec<f32>, String> {
         if !(2..=8).contains(&texts.len()) {
             return Err("invalid batch".into());
         }
-        self.clear_cache();
-        let rw = self.opts.rw.ok_or("rw")?;
+        if let LmHolder::Shared(model, _) = &mut self.lm {
+            model.clear_cache();
+        }
+        let rw = self.rw;
         let rw = if ctx.is_empty() && rw > 0.0 {
             rw.max(0.55)
         } else {
             rw
         };
-        let rc = self.opts.rc.ok_or("rc")?;
+        let rc = self.rc;
         let lm = &mut self.lm;
-        let vocab = self.engine.vocab();
+        let vocab = &self.vocab;
         let fp = ExactForwardPlan::build(vocab, ctx, lm.max_context(), texts);
         let fwd = lm.eval_exact_forward(&fp)?;
         let n = texts.len();

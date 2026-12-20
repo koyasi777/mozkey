@@ -179,8 +179,6 @@
       <ComponentRef Id="Mitsumenano_LICENSE" />
       <ComponentRef Id="Mitsumenano_README_md" />
       <ComponentRef Id="Mitsumenano_config_json" />
-      <ComponentRef Id="Mitsumenano_english_dat" />
-      <ComponentRef Id="Mitsumenano_lexicon_dict" />
       <ComponentRef Id="Mitsumenano_model_safetensors" />
       <ComponentRef Id="Mitsumenano_vocab_json" />
       <ComponentRef Id="Mitsumelicenses_mitsume_LICENSE_txt" />
@@ -326,7 +324,7 @@
 
         <?ifdef MitsumeDir ?>
         <Component Id="Mitsumemozkey_mitsume_worker_exe">
-          <File Id="Mitsumemozkey_mitsume_worker_exe_File" Name="mozkey_mitsume_worker.exe" DiskId="1" Source="$(var.MitsumeDir)\mozkey_mitsume_worker_v2.exe" Vital="yes" KeyPath="yes" />
+          <File Id="Mitsumemozkey_mitsume_worker_exe_File" Name="mozkey_mitsume_worker.exe" DiskId="1" Source="$(var.MitsumeDir)\mozkey_mitsume_worker_direct_v2.exe" Vital="yes" KeyPath="yes" />
         </Component>
         <Directory Id="MitsumeBinDir" Name="mitsume">
           <Directory Id="MitsumeNanoDir" Name="nano">
@@ -338,12 +336,6 @@
             </Component>
             <Component Id="Mitsumenano_config_json">
               <File Id="Mitsumenano_config_json_File" Name="config.json" DiskId="1" Source="$(var.MitsumeDir)\nano\config.json" Vital="yes" KeyPath="yes" />
-            </Component>
-            <Component Id="Mitsumenano_english_dat">
-              <File Id="Mitsumenano_english_dat_File" Name="english.dat" DiskId="1" Source="$(var.MitsumeDir)\nano\english.dat" Vital="yes" KeyPath="yes" />
-            </Component>
-            <Component Id="Mitsumenano_lexicon_dict">
-              <File Id="Mitsumenano_lexicon_dict_File" Name="lexicon.dict" DiskId="1" Source="$(var.MitsumeDir)\nano\lexicon.dict" Vital="yes" KeyPath="yes" />
             </Component>
             <Component Id="Mitsumenano_model_safetensors">
               <File Id="Mitsumenano_model_safetensors_File" Name="model.safetensors" DiskId="1" Source="$(var.MitsumeDir)\nano\model.safetensors" Vital="yes" KeyPath="yes" />

@@ -112,13 +112,11 @@ genrule(
         ":with_mitsume_nano": [
             "mitsume/licenses/ggml-LICENSE.txt",
             "mitsume/licenses/mitsume-LICENSE.txt",
-            # A pre-v2 reading worker cannot answer direct scoring requests.
-            "mitsume/mozkey_mitsume_worker_v2.exe",
+            # Earlier V2 workers still require lexicon.dict at startup.
+            "mitsume/mozkey_mitsume_worker_direct_v2.exe",
             "mitsume/nano/LICENSE",
             "mitsume/nano/README.md",
             "mitsume/nano/config.json",
-            "mitsume/nano/english.dat",
-            "mitsume/nano/lexicon.dict",
             "mitsume/nano/model.safetensors",
             "mitsume/nano/vocab.json",
         ],
@@ -154,7 +152,7 @@ genrule(
         "--branding=" + BRANDING,
         "--vs_install_dir=\"%BAZEL_VC%\"",
     ]) + select({
-        ":with_mitsume_nano": " --mitsume_worker=$(location :mitsume/mozkey_mitsume_worker_v2.exe)",
+        ":with_mitsume_nano": " --mitsume_worker=$(location :mitsume/mozkey_mitsume_worker_direct_v2.exe)",
         "//conditions:default": "",
     }) + select({
         ":build_arm64_binaries": " " + " ".join([

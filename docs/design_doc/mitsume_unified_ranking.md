@@ -139,6 +139,10 @@ Mozc の履歴による順位と最終利用時刻の計算、保存キー、記
 
 ## ビルドと確認
 
-`tools/mitsume/direct.rs` を検証済み mitsume-ggml の一時コピーの lib.rs の末尾に追加し、同じディレクトリの bin/ に `mozkey_mitsume_worker.rs` を配置する。ggml の CPU 版、既存の Nano と Cargo.lock を使う。実行時は専用 Worker だけがモデルを開く。V1 の読み変換 Worker と V2 の直接採点 Worker は互換性がない。旧バイナリの混入を防ぐため、Nano 同梱時の入力ファイル名を `src/win32/installer/mitsume/mozkey_mitsume_worker_v2.exe` とする。インストール後の名前は従来どおり `mozkey_mitsume_worker.exe`。標準の MSI には同梱しない。
+Mozc が候補経路を用意するため、Worker は Mitsume の文字言語モデルによる直接採点だけを行う。`DirectRuntime` は Nano の `config.json`、`vocab.json`、`model.safetensors` を開き、上流の語彙・共有言語モデル・順方向と逆方向のバッチ評価を使う。候補生成用の `lexicon.dict` と `english.dat` は読み込まず、同梱もしない。Mozc の辞書、履歴、候補の選択規則、通信形式（V2）は従来どおり。
+
+1. 検証済み mitsume-ggml の一時コピーで `src/lib.rs` の末尾に [direct.rs](../../tools/mitsume/direct.rs) を追加し、[mozkey_mitsume_worker.rs](../../tools/mitsume/mozkey_mitsume_worker.rs) を `src/bin/` に置く。上流の作業ツリーと Cargo.lock は変更しない。
+2. ggml の CPU 版で `cargo build --locked --release -p mitsume-ggml --bin mozkey_mitsume_worker` を実行する。辞書を含まない Nano ディレクトリの絶対パスを環境変数 `MOZKEY_NANO_DIR` に指定し、`cargo test --locked --release -p mitsume-ggml --bin mozkey_mitsume_worker -- --include-ignored` で起動と連続採点を確認する。
+3. Nano 同梱の Windows x64 開発用 MSI（`--define=mozkey_mitsume_nano=1`）では、辞書を必要とする旧 V2 Worker の混入を防ぐため、ビルド入力を `src/win32/installer/mitsume/mozkey_mitsume_worker_direct_v2.exe` とする。同じディレクトリの `nano/` には上記3ファイルと LICENSE、README.md を、`licenses/` には Mitsume と ggml のライセンスを置く。インストール後の名前は `mozkey_mitsume_worker.exe`。標準 MSI には同梱しない。
 
 候補の準備は入力スレッドで行うため、途中入力の処理時間とラティスを保持する期間は実機でも計測する。固定入力によるセッション試験では、稼働中の TSF、実際のキー間隔、Zenz の実応答、Windows 上のプロセス起動を網羅しない。

@@ -1,7 +1,7 @@
 // Copyright 2026 Mozkey contributors
 // SPDX-License-Identifier: BSD-3-Clause
 
-use mitsume_ggml::{DeviceMode, GgmlRuntime, RuntimeOptions};
+use mitsume_ggml::{DeviceMode, DirectRuntime, RuntimeOptions};
 use serde::Deserialize;
 use serde_json::json;
 use std::io::{self, BufRead, Read, Write};
@@ -65,15 +65,12 @@ fn run() -> Result<(), ()> {
         device: DeviceMode::Cpu,
         ..RuntimeOptions::default()
     };
-    let mut rt = GgmlRuntime::open_reading_only(&dir, opts).map_err(|_| ())?;
-    if rt.model_name != "mitsume-v1-nano" {
-        return Err(());
-    }
+    let mut rt = DirectRuntime::open(&dir, opts).map_err(|_| ())?;
     let mut out = io::BufWriter::new(io::stdout().lock());
     send(
         &mut out,
-        json!({"version":VERSION,"event":"ready","model":rt.model_name,
-                         "backend":rt.backend_summary()}),
+        json!({"version":VERSION,"event":"ready","model":DirectRuntime::MODEL,
+                         "backend":rt.backend_name()}),
     )?;
     let mut input = io::stdin().lock();
     let mut buf = Vec::with_capacity(MAX_FRAME + 1);
@@ -108,6 +105,31 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+    // Run explicitly against a staging directory containing only Nano's
+    // scoring assets and notices. No model is required by the default tests.
+    #[test]
+    #[ignore = "requires MOZKEY_NANO_DIR with the dictionary-free Nano bundle"]
+    fn scores_without_dictionaries() {
+        let dir = PathBuf::from(std::env::var_os("MOZKEY_NANO_DIR").unwrap());
+        for file in ["lexicon.dict", "english.dat"] {
+            assert!(!dir.join(file).try_exists().unwrap());
+        }
+        let mut rt = DirectRuntime::open(
+            &dir,
+            RuntimeOptions {
+                device: DeviceMode::Cpu,
+                ..RuntimeOptions::default()
+            },
+        )
+        .unwrap();
+        let surfaces = ["写真を撮る", "写真を取る"];
+        let scores = rt.score_surfaces("", &surfaces).unwrap();
+        assert_eq!(scores.len(), surfaces.len());
+        assert!(scores.iter().all(|score| score.is_finite()));
+        rt.score_surfaces("食事の", &["橋", "箸"]).unwrap();
+        assert_eq!(rt.score_surfaces("", &surfaces).unwrap(), scores);
+    }
+
     #[test]
     fn bounded_v2_batch() {
         let line = |s: &str| format!("{}\n", s);
