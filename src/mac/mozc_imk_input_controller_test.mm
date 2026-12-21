@@ -47,6 +47,7 @@
 #include "absl/time/time.h"
 #include "base/mac/mac_util.h"
 #include "client/client_mock.h"
+#include "mitsume/mac_runtime.h"
 #include "protocol/candidate_window.pb.h"
 #include "renderer/renderer_interface.h"
 #include "testing/gmock.h"
@@ -1974,6 +1975,101 @@ TEST_F(MozcImkInputControllerTest,
   EXPECT_TRUE(context.zenz_preceding_text().empty());
   EXPECT_FALSE(context.has_zenz_following_text());
   EXPECT_EQ([mock_client_ getCounter:"attributedSubstringFromRange:"], 0);
+}
+
+TEST_F(MozcImkInputControllerTest, MitsumePrefixAndLiveRevision) {
+  controller_.mode = commands::HIRAGANA;
+  config::Config config;
+  config.set_use_mitsume_unified_ranking(true);
+  config.set_use_live_conversion(true);
+  config.set_use_zenz_live_correction(false);
+  EXPECT_CALL(*mock_mozc_client_, GetConfig(NotNull()))
+      .WillOnce(DoAll(SetArgPointee<0>(config), Return(true)));
+  [controller_ handleConfig];
+  [mock_client_ setAttributedString:[[NSAttributedString alloc] initWithString:@"食事の"]];
+  mock_client_.expectedRange = NSMakeRange(3, 0);
+
+  commands::Output marked;
+  marked.set_consumed(true);
+  auto *preedit = marked.mutable_preedit();
+  preedit->set_cursor(1);
+  auto *segment = preedit->add_segment();
+  segment->set_annotation(commands::Preedit::Segment::UNDERLINE);
+  segment->set_value("は");
+  segment->set_value_length(1);
+  commands::Context first, next, callback, after;
+  EXPECT_CALL(*mock_mozc_client_, TestSendKeyWithContext(_, _, _)).Times(0);
+  EXPECT_CALL(*mock_mozc_client_, SendKeyWithContext(_, _, NotNull()))
+      .WillOnce(DoAll(SaveArg<1>(&first), SetArgPointee<2>(marked), Return(true)))
+      .WillOnce(DoAll(SaveArg<1>(&next), SetArgPointee<2>(marked), Return(true)))
+      .WillOnce(DoAll(SaveArg<1>(&after), SetArgPointee<2>(marked), Return(true)));
+  EXPECT_TRUE(SendKeyEvent(kVK_Tab, controller_, mock_client_));
+  EXPECT_TRUE(SendKeyEvent(kVK_Space, controller_, mock_client_));
+  EXPECT_EQ(first.preceding_text(), "食事の");
+  EXPECT_EQ(first.has_revision(), mitsume::MacNanoEnabled());
+  EXPECT_EQ(next.has_revision(), first.has_revision());
+  EXPECT_EQ(next.revision(), first.revision());
+  EXPECT_EQ(next.has_preceding_text(), first.has_revision());
+  if (first.has_revision()) EXPECT_EQ(next.preceding_text(), first.preceding_text());
+  EXPECT_EQ([mock_client_ getCounter:"attributedSubstringFromRange:"], 1);
+
+  marked.mutable_callback()->mutable_session_command()->set_type(
+      commands::SessionCommand::APPLY_LIVE_CONVERSION);
+  EXPECT_CALL(*mock_mozc_client_,
+              SendCommandWithContext(Type(commands::SessionCommand::APPLY_LIVE_CONVERSION),
+                                     _, NotNull()))
+      .WillOnce(DoAll(SaveArg<1>(&callback), Return(false)));
+  [controller_ processOutput:&marked client:mock_client_];
+  EXPECT_EQ(callback.has_revision(), first.has_revision());
+  EXPECT_EQ(callback.revision(), first.revision());
+  EXPECT_FALSE(callback.has_preceding_text());
+  EXPECT_FALSE(callback.has_zenz_preceding_text());
+  EXPECT_EQ([mock_client_ getCounter:"attributedSubstringFromRange:"], 1);
+
+  [controller_ deactivateServer:mock_client_];
+  [controller_ activateServer:mock_client_];
+  EXPECT_TRUE(SendKeyEvent(kVK_Tab, controller_, mock_client_));
+  EXPECT_FALSE(after.has_revision());
+  EXPECT_FALSE(after.has_preceding_text());
+}
+
+TEST_F(MozcImkInputControllerTest, MitsumeEmptyDocumentAndSecureTransition) {
+  controller_.mode = commands::HIRAGANA;
+  config::Config config;
+  config.set_use_mitsume_unified_ranking(true);
+  config.set_use_live_conversion(false);
+  EXPECT_CALL(*mock_mozc_client_, GetConfig(NotNull()))
+      .WillOnce(DoAll(SetArgPointee<0>(config), Return(true)));
+  [controller_ handleConfig];
+  [mock_client_ setAttributedString:[[NSAttributedString alloc] initWithString:@""]];
+  mock_client_.expectedRange = NSMakeRange(0, 0);
+  commands::Output result;
+  result.set_consumed(true);
+  commands::Context empty, invalid, secure, resumed;
+  EXPECT_CALL(*mock_mozc_client_, SendKeyWithContext(_, _, NotNull()))
+      .WillOnce(DoAll(SaveArg<1>(&empty), SetArgPointee<2>(result), Return(true)))
+      .WillOnce(DoAll(SaveArg<1>(&invalid), SetArgPointee<2>(result), Return(true)))
+      .WillOnce(DoAll(SaveArg<1>(&secure), SetArgPointee<2>(result), Return(true)))
+      .WillOnce(DoAll(SaveArg<1>(&resumed), SetArgPointee<2>(result), Return(true)));
+  EXPECT_TRUE(SendKeyEvent(kVK_Tab, controller_, mock_client_));
+  EXPECT_EQ(empty.has_revision(), mitsume::MacNanoEnabled());
+  EXPECT_EQ(empty.has_preceding_text(), mitsume::MacNanoEnabled());
+  EXPECT_TRUE(empty.preceding_text().empty());
+  mock_client_.expectedRange = NSMakeRange(NSNotFound, 0);
+  EXPECT_TRUE(SendKeyEvent(kVK_Tab, controller_, mock_client_));
+  EXPECT_FALSE(invalid.has_preceding_text());
+  EXPECT_FALSE(invalid.has_revision());
+  controller_.secureEventInputStateForTest = 1;
+  const auto reads = [mock_client_ getCounter:"selectedRange"];
+  EXPECT_TRUE(SendKeyEvent(kVK_Tab, controller_, mock_client_));
+  EXPECT_EQ(secure.input_field_type(), commands::Context::PASSWORD);
+  EXPECT_FALSE(secure.has_revision());
+  EXPECT_FALSE(secure.has_preceding_text());
+  EXPECT_EQ([mock_client_ getCounter:"selectedRange"], reads);
+  mock_client_.expectedRange = NSMakeRange(0, 0);
+  controller_.secureEventInputStateForTest = 0;
+  EXPECT_TRUE(SendKeyEvent(kVK_Tab, controller_, mock_client_));
+  if (empty.has_revision()) EXPECT_NE(empty.revision(), resumed.revision());
 }
 
 TEST_F(MozcImkInputControllerTest, fillSurroundingContext) {

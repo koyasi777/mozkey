@@ -56,3 +56,56 @@ mozc_cc_test(
         "//testing:gunit_main",
     ],
 )
+
+mozc_cc_library(
+    name = "mac_runtime",
+    srcs = ["mac_runtime.cc"],
+    hdrs = ["mac_runtime.h"],
+    local_defines = select({
+        "//mac/installer/mitsume_runtime:enabled": ["MOZKEY_MACOS_MITSUME"],
+        "//conditions:default": [],
+    }),
+    target_compatible_with = ["@platforms//os:macos"],
+    visibility = [
+        "//gui/config_dialog:__pkg__",
+        "//mac:__pkg__",
+    ],
+    deps = ["//base:system_util"],
+)
+
+mozc_cc_library(
+    name = "nano_process",
+    srcs = ["nano_process.cc"],
+    hdrs = ["nano_process.h"],
+    target_compatible_with = ["@platforms//os:macos"],
+    visibility = ["//visibility:private"],
+    deps = [
+        ":protocol",
+        ":worker",
+    ],
+)
+
+mozc_cc_library(
+    name = "nano_mac",
+    srcs = ["nano_mac.cc"],
+    hdrs = ["nano_mac.h"],
+    target_compatible_with = ["@platforms//os:macos"],
+    deps = [
+        ":mac_runtime",
+        ":nano_process",
+        ":worker",
+        "//base:system_util",
+    ],
+)
+
+mozc_cc_test(
+    name = "nano_process_test",
+    size = "small",
+    srcs = ["nano_process_test.cc"],
+    target_compatible_with = ["@platforms//os:macos"],
+    deps = [
+        ":mac_runtime",
+        ":nano_process",
+        ":worker",
+    ],
+)

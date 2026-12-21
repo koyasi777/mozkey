@@ -14,6 +14,7 @@ import sys
 
 ROOTS = (
     "src/mac",
+    "src/mitsume",
     "src/renderer/mac",
     "src/zenz_scorer",
     "src/zenz",

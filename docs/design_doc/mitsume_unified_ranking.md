@@ -1,6 +1,6 @@
 # Mitsume で Mozc の文脈判断を強化する
 
-Windows x64 の Mitsume Nano 同梱開発版で利用できる。入力補助の独立した設定で、既定はオフ。保存キーは `use_mitsume_unified_ranking` を維持する。ライブ変換のオン・オフにかかわらず最初の変換表示に適用する。自動変換が有効な間は停止する。Zenz ライブ補正の設定とは独立している。
+Windows x64 と macOS の Mitsume Nano 同梱開発版で利用できる。入力補助の独立した設定で、既定はオフ。保存キーは `use_mitsume_unified_ranking` を維持する。ライブ変換のオン・オフにかかわらず最初の変換表示に適用する。自動変換が有効な間は停止する。Zenz ライブ補正の設定とは独立している。
 
 対象はかなと長音、かなの間にある同一幅の数字1組（3桁以内）で、全体が64文字以内の読み。
 
@@ -39,7 +39,7 @@ flowchart TD
 | 入力条件を確認し、現在の要求だけを管理する | [Session の PrepareMitsume / TakeMitsume](../../src/session/session.cc) |
 | 通常変換と同じ予測・後処理を適用し、ラティスを再利用する | [Converter の Alternatives](../../src/converter/converter.cc) |
 | 候補表記と経路を対応づけ、採用前に検証する | [MitsumeRanking の Prepare / Finish](../../src/engine/mitsume_ranking.cc) |
-| 非同期の要求と応答を管理する | [AsyncWorker](../../src/mitsume/worker.cc) と [Windows の通信処理](../../src/mitsume/nano_win.cc) |
+| 非同期の要求と応答を管理する | [AsyncWorker](../../src/mitsume/worker.cc) と [Windows の通信処理](../../src/mitsume/nano_win.cc)、[macOS の通信処理](../../src/mitsume/nano_process.cc) |
 | 採点を適用できない場合に通常変換を実行する | [EngineConverter](../../src/engine/engine_converter.cc) |
 
 ## 入力と非同期応答の順序
@@ -173,3 +173,49 @@ python .\tools\mitsume\build_worker.py `
 Nano 同梱の Windows x64 開発用 MSI（`--define=mozkey_mitsume_nano=1`）では、辞書を必要とする旧 V2 Worker の混入を防ぐため、ビルド入力を `src/win32/installer/mitsume/mozkey_mitsume_worker_direct_v2.exe` とする。同じディレクトリの `nano/` には上記3ファイルと LICENSE、README.md を、`licenses/` には Mitsume と ggml のライセンスを置く。インストール後の名前は `mozkey_mitsume_worker.exe`。標準 MSI には同梱しない。
 
 候補の準備は入力スレッドで行うため、途中入力の処理時間とラティスを保持する期間は実機でも計測する。固定入力によるセッション試験では、稼働中の TSF、実際のキー間隔、Zenz の実応答、Windows 上のプロセス起動を網羅しない。
+
+### macOS
+
+開発機と同じ CPU 用の PKG を作る。既存の macOS 用 Mozkey ビルド環境に加え、ネイティブの Rust と Cargo、CMake が必要。Apple Silicon では Rosetta を介さずに実行する。最初にリポジトリのルートで実行する。
+
+```zsh
+python3 tools/mitsume/stage_macos.py
+python3 -m unittest discover -s tools/mitsume -p test_macos.py
+cd src
+options=(--config=oss_macos --config=release_build --macos_cpus="$(uname -m)"
+         --define=macos_mitsume_runtime=1 --define=MOZKEY_INSTALLABLE=1)
+bazelisk test "${options[@]}" --test_output=errors \
+  //mitsume:nano_process_test //mitsume:worker_test \
+  //engine:mitsume_ranking_test //engine:mitsume_conversion_test \
+  //session:session_test //mac:mozc_imk_input_controller_test
+bazelisk build "${options[@]}" //mac:package //mitsume:nano_process_test
+python3 ../tools/mitsume/verify_macos.py bazel-bin/mac/Mozc.pkg \
+  bazel-bin/mitsume/nano_process_test
+```
+
+- 初回に GitHub、Hugging Face、Cargo からビルド用の依存ファイルを取得する。Git とモデルのキャッシュは `~/Library/Caches/mozkey-mitsume-inputs`。準備済みなら `stage_macos.py --offline` で取得を省略できる。Bazel の依存取得は別途必要。
+- Windows と同じ固定版の直接採点 Worker を CPU 用にビルドする。Apple Silicon では ggml が指定する KleidiAI v1.32.0 の固定コミットを展開し、一時コピーの CMake から参照する。上流の Rust と CPU 選択、モデル、採点規則は変えない。アーキテクチャ間での得点のビット一致は前提としない。
+- `macos_mitsume_runtime=1` で同梱を選択する。標準版は配布物から除外し、以前のインストールで残った Worker も起動しない。既に設定がオンなら同梱されていなくても設定画面から解除できる。
+- Zenz も使う場合は[既存の手順](../../src/mac/installer/zenz_runtime/README.md)で資材を用意し、ビルドオプションに `--define=macos_zenz_runtime=1`、検証コマンドに `--zenz` を追加する。Mitsume だけの PKG では同梱 Zenz を使えない。
+- `MOZKEY_INSTALLABLE=1` は既存のバージョン・インストール先検査を使う。省略時はインストール拒否用の PKG になる。上記の検証コマンドはインストール可能な構成を検査する。ビルドも検証もインストールを行わない。
+
+#### 入力と実行の境界
+
+IMK は未確定文字列のない時点で取得した通常の左文脈（最大20 UTF-16コード単位）を同じクライアントの変換中だけ再利用する。文頭では空の文脈も有効。取得非対応のアプリ、範囲が無効な場合、既存の文書長制限（1,000 UTF-16コード単位）を超える場合は採点を見送る。追加の本文取得や Zenz 専用文脈の流用はしない。フォーカス変更や Secure Event Input への移行時に無効化する。遅延ライブ変換は現在のフォーカス世代だけを送る。入力対象や履歴の制限、左文脈のフィルター、採点結果の採否は共通の Session が判定する。
+
+SEC-001、002、004〜008、010、011、013、014、016 に関し、既存の IMK と Converter 間の通信を維持する。実行中の Converter のパスを確認し、システムにインストールされた Mozc.app の `Contents/Resources/MitsumeRuntime` 配下を使う。実行時のパス、所有者、モード、ファイル種別の確認とパッケージ検証時の署名・ハッシュ照合は別の検査。Worker の標準入出力には親子間の無名の Unix ソケットペアを使い、標準エラーは破棄する。ネットワークの待受や任意のモデルパス指定は追加しない。起動の応答期限は5秒、採点通信は往復1秒。推論を待つのは非同期スレッドだけで、初回変換に間に合わなければ通常変換を続ける。
+
+#### 検証範囲
+
+SEC-015、017〜020 に関し、検証スクリプトは展開した PKG の内部バージョン、インストール前チェック、CPU、署名、資材、連続採点を確認する。開発機向けのアドホック署名で、一般配布の署名・公証、ライセンス確認、別機種の動作試験は別途必要。インストール後はログアウト・ログインし、上記の src ディレクトリで次を実行する。
+
+```zsh
+python3 ../tools/mitsume/verify_macos.py --installed bazel-bin/mitsume/nano_process_test
+```
+
+このコマンドはインストール済みの資材を検査し、別プロセスから同じ Worker に採点を依頼する。採点の前に、実際の Converter の直下で Worker が稼働中かも確認する。以下の入力を試した直後に再実行し、`LIVE_CONVERTER_CHILD=OBSERVED` を確認する。`NOT_OBSERVED` は確認時点で検出できなかったこと、`UNAVAILABLE` は観測処理を実行できなかったことを示す。この観測は個々の変換での採点結果の採否までは示さない。
+
+1. 「入力補助」で自動変換をオフ、Mitsume をオンにして適用する。最初は Zenz とライブ変換をオフにする。
+2. TextEdit の新規文書で一度変換して起動を済ませる。続けて「しゃしんをとる」「きゅうかをとる」「くるま1だい」を入力し、末尾で少し間を置いて Space を押す。変換中に候補が勝手に入れ替わらないことを確認する。学習履歴などにより出力は変わる。
+3. 「食事の」「川に架かる」をそれぞれ先に確定して「はし」を入力する。ライブ変換のオン・オフ、設定済みのブラウザでも同じ操作を行う。Zenz 同梱時は補正と補正の取り消しも試す。
+4. 変換途中で入力先を切り替え、古い候補が別の入力欄に出ないことを確認する。実機での変換結果だけから採点の有無は断定できない。実際の Converter による子プロセス起動、待ち時間、入力先ごとの Secure Event Input 通知と、同一フォーカス内で外部から文書が編集された場合の挙動は個別に確認する。

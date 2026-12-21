@@ -634,9 +634,9 @@ Windows / macOS では、通常の Mozc ライブ変換結果の各文節を細�
 
 この一般設定はライブ変換がOFFの場合だけ適用されます。Space以外のキーに通常変換を割り当てている場合も、keymapで`Convert`に解決された初回の変換操作で同じように適用されます。ライブ変換がONの場合は、通常のライブ変換から候補選択への移行を優先します。ただし、**「郵便番号変換」ONかつ単独の7桁（またはハイフン付き7桁）の郵便番号を明示変換する場合**は、この一般設定とは独立して初回の候補ウィンドウを表示する特例があります。一般設定を無効化すると、郵便番号以外のライブ変換OFF時の表示タイミングを従来どおりに戻せます。
 
-### Mitsume による文脈判断（Windows x64 開発版）
+### Mitsume による文脈判断（Windows x64・macOS 開発版）
 
-**Mitsume Nano 同梱の開発版で利用できます。** 標準の MSI にはモデルと採点用のプログラムを同梱していません。初期設定はオフです。「入力補助」の「Mitsume で Mozc の文脈判断を強化する」で有効にできます。
+**Mitsume Nano 同梱の開発版で利用できます。** 標準の MSI と PKG にはモデルと採点用のプログラムを同梱していません。初期設定はオフです。「入力補助」の「Mitsume で Mozc の文脈判断を強化する」で有効にできます。
 
 たとえば「とる」には「写真を撮る」「休暇を取る」のような使い分けがあります。Mitsume は Mozc が用意した候補を文全体の表記と直前の文脈から評価します。「ここではねる」のように「ここで｜跳ねる」と「ここでは｜寝る」の両方が候補にあるときは、文節の区切りも選択の対象になります。
 
@@ -655,7 +655,7 @@ flowchart TD
 
 Zenz ライブ補正は個別に設定できます。両方を有効にすると、Mitsume の評価を反映した初回変換結果も Zenz の補正対象になります。確定時の学習には従来の Mozc の仕組みを使います。
 
-[候補の選び方、学習履歴の扱い、非同期処理の設計](docs/design_doc/mitsume_unified_ranking.md)
+[macOS でのビルドと確認](docs/design_doc/mitsume_unified_ranking.md#macos) ・ [候補の選び方、学習履歴の扱い、非同期処理の設計](docs/design_doc/mitsume_unified_ranking.md)
 
 ### Zenz ライブ補正
 
@@ -2023,9 +2023,9 @@ Disabling **Postal code conversion** disables the hyphenless address alias and i
 
 The separate setting to show the candidate window on the first conversion normally applies when live conversion is OFF. Standalone postal codes are an exception: when live conversion and postal code conversion are ON, an explicit first conversion can open the candidate window independently of that setting.
 
-### Contextual ranking with Mitsume (Windows x64 development builds)
+### Contextual ranking with Mitsume (Windows x64 and macOS development builds)
 
-**Requires a development build that bundles Mitsume Nano.** The standard MSI omits the model and scoring worker. The feature is off by default. To enable it, select “Use Mitsume to improve how Mozc interprets context” in the input assistance settings.
+**Requires a development build that bundles Mitsume Nano.** The regular MSI and PKG omit the model and scoring worker. The feature is off by default. To enable it, select “Use Mitsume to improve how Mozc interprets context” in the input assistance settings.
 
 For example, とる can mean taking a photo (写真を撮る) or taking time off (休暇を取る). Mitsume scores the full text of each Mozc candidate in its preceding context. When Mozc offers both ここで｜跳ねる (jump here) and ここでは｜寝る (sleep here) for ここではねる, the choice also determines the segment boundaries.
 

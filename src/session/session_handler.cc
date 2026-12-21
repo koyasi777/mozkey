@@ -70,6 +70,8 @@
 
 #ifdef _WIN32
 #include "mitsume/nano_win.h"
+#elif defined(__APPLE__) && TARGET_OS_OSX
+#include "mitsume/nano_mac.h"
 #endif
 
 #ifndef MOZC_DISABLE_SESSION_WATCHDOG
@@ -207,7 +209,7 @@ SessionHandler::SessionHandler(std::unique_ptr<EngineInterface> engine)
   // Allow [2..128] sessions.
   max_session_size_ = std::clamp(absl::GetFlag(FLAGS_max_session_size), 2, 128);
   session_map_ = std::make_unique<SessionMap>(max_session_size_);
-#ifdef _WIN32
+#if defined(_WIN32) || (defined(__APPLE__) && TARGET_OS_OSX)
   mitsume_worker_ = mitsume::MakeNanoWorker();
 #endif
 

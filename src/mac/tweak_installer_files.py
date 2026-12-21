@@ -35,7 +35,9 @@ tweak_installfer_files.py --input installer.zip --output tweaked_installer.zip
 
 import argparse
 import os
+from pathlib import Path
 import shutil
+import subprocess
 import tempfile
 
 from build_tools import util
@@ -230,6 +232,29 @@ def Codesign(top_dir: str, identity: str) -> None:
       path = os.path.join(cur_dir, file_name)
       codesign = ['/usr/bin/codesign', *args, path]
       util.RunOrDie(codesign)
+
+  # A development Nano worker targets the build host. Don't advertise a
+  # Universal installer for a thin helper, even with Universal Zenz binaries.
+  worker = (Path(top_dir) / 'root/Library/Input Methods/Mozc.app/Contents'
+            / 'Resources/MitsumeRuntime/mozkey_mitsume_worker')
+  if worker.parent.exists():
+    if worker.is_symlink() or not worker.is_file():
+      raise ValueError('Invalid Mitsume worker')
+    arch = subprocess.check_output(
+        ['/usr/bin/lipo', '-archs', str(worker)], text=True
+    ).strip()
+    if arch not in ('arm64', 'x86_64'):
+      raise ValueError('Expected a native Mitsume worker')
+    distribution = Path(top_dir) / 'distribution.xml'
+    xml = distribution.read_text(encoding='utf-8')
+    policy = 'hostArchitectures="arm64,x86_64"'
+    if xml.count(policy) != 1:
+      raise ValueError('Unexpected package architecture policy')
+    distribution.write_text(
+        xml.replace(policy, f'hostArchitectures="{arch}"'), encoding='utf-8'
+    )
+    worker.chmod(0o755)
+    util.RunOrDie(['/usr/bin/codesign', *args, str(worker)])
 
   # Codesign the raw Zenz Mach-O helpers before signing their parent app.
   zenz_helper_names = frozenset(['llama-server', 'mozc_zenz_scorer', 'mozc_zenz_guard'])

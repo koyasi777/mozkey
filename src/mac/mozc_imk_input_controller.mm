@@ -39,9 +39,9 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
-#include <limits>
 #include <cstdlib>
 #include <functional>
+#include <limits>
 #include <map>
 #include <memory>
 #include <new>
@@ -64,6 +64,7 @@
 #include "base/util.h"
 #include "client/client.h"
 #include "ipc/ipc.h"
+#include "mitsume/mac_runtime.h"
 #include "protocol/candidate_window.pb.h"
 #include "protocol/commands.pb.h"
 #include "protocol/config.pb.h"
@@ -84,6 +85,8 @@ using SetOfString = std::set<std::string, std::less<>>;
 
 @interface MozcImkInputController ()
 - (void)cancelDelayedSessionCommand;
+- (void)invalidateMitsumeFocus;
+- (BOOL)isSecureEventInputEnabledForContext;
 - (void)delayedInvokeSessionCommandFromTimer:(NSTimer *)timer;
 - (void)dispatchSessionCommand:(const SessionCommand *)command client:(id)sender;
 - (void)resetWritingDirection;
@@ -296,7 +299,7 @@ bool IsLowSurrogate(unichar value) {
   return value >= 0xDC00 && value <= 0xDFFF;
 }
 
-NSString *TrimIncompleteZenzSurrogateEdges(NSString *text) {
+NSString *TrimIncompleteSurrogateEdges(NSString *text) {
   if (text == nil) {
     return nil;
   }
@@ -376,6 +379,8 @@ NSString *TrimIncompleteZenzSurrogateEdges(NSString *text) {
   useLiveConversion_ = false;
   useConversionStatusIndicator_ = false;
   useZenzContextAcquisition_ = false;
+  useMitsume_ = false;
+  focusRevision_ = 1;
   secureEventInputStateForTest_ = (server == nil) ? 0 : -1;
   // Unit tests inject mock renderer/client objects immediately after
   // construction. Avoid creating production process/IPC dependencies in the
@@ -443,7 +448,17 @@ NSString *TrimIncompleteZenzSurrogateEdges(NSString *text) {
 // They are described at
 // https://developer.apple.com/documentation/inputmethodkit/imkstatesetting?language=objc
 
+- (void)invalidateMitsumeFocus {
+  mitsumePrefix_.reset();
+  mitsumeClient_ = nil;
+  focusRevision_ = focusRevision_ == std::numeric_limits<int32_t>::max()
+                       ? 1
+                       : focusRevision_ + 1;
+}
+
 - (void)activateServer:(id)sender {
+  [self invalidateMitsumeFocus];
+  if (useMitsume_) [self cancelDelayedSessionCommand];
   if (imkClientForTest_) {
     return;
   }
@@ -472,11 +487,11 @@ NSString *TrimIncompleteZenzSurrogateEdges(NSString *text) {
 }
 
 - (void)deactivateServer:(id)sender {
+  [self invalidateMitsumeFocus];
+  [self cancelDelayedSessionCommand];
   if (imkClientForTest_) {
     return;
   }
-
-  [self cancelDelayedSessionCommand];
 
   RendererCommand clearCommand;
   clearCommand.set_type(RendererCommand::UPDATE);
@@ -520,6 +535,8 @@ NSString *TrimIncompleteZenzSurrogateEdges(NSString *text) {
   // Get the config and set client-side behaviors
   Config config;
   if (!mozcClient_->GetConfig(&config)) {
+    useMitsume_ = false;
+    [self invalidateMitsumeFocus];
     LOG(ERROR) << "Cannot obtain the current config";
     return;
   }
@@ -533,6 +550,13 @@ NSString *TrimIncompleteZenzSurrogateEdges(NSString *text) {
   useLiveConversion_ =
       config.use_live_conversion() && !suppressLiveConversion_;
   useConversionStatusIndicator_ = config.show_conversion_status_indicator();
+  const bool mitsume = mozc::mitsume::MacNanoEnabled() &&
+                       config.use_mitsume_unified_ranking() &&
+                       !config.use_auto_conversion() && !config.incognito_mode() &&
+                       !config.presentation_mode() &&
+                       config.history_learning_level() == Config::DEFAULT_HISTORY;
+  if (useMitsume_ != mitsume) [self invalidateMitsumeFocus];
+  useMitsume_ = mitsume;
   // Avoid an extra TEST_SEND_KEY round trip for ordinary Mozc input.
   useZenzContextAcquisition_ =
       useLiveConversion_ && config.use_zenz_live_correction();
@@ -641,6 +665,7 @@ NSString *TrimIncompleteZenzSurrogateEdges(NSString *text) {
     return;
   }
 
+  mitsumePrefix_.reset();
   [sender insertText:[NSString stringWithUTF8String:text] replacementRange:replacementRange_];
   replacementRange_ = NSMakeRange(NSNotFound, 0);
 }
@@ -849,7 +874,23 @@ NSString *TrimIncompleteZenzSurrogateEdges(NSString *text) {
     [self invokeUndo:sender];
   } else {
     Output output_for_callback;
-    if (mozcClient_->SendCommand(*command, &output_for_callback)) {
+    mozc::commands::Context current;
+    if (useMitsume_ && command->type() == SessionCommand::APPLY_LIVE_CONVERSION) {
+      // A callback is not a key. Recheck the client and secure-input state,
+      // and send only the focus revision, never a second document snapshot.
+      if (!sender || sender != [self client] ||
+          [self isSecureEventInputEnabledForContext]) {
+        [self invalidateMitsumeFocus];
+        return;
+      }
+      if (mitsumePrefix_ && sender == mitsumeClient_) {
+        current.set_revision(focusRevision_);
+      }
+    }
+    const auto &context = current.has_revision()
+                              ? current
+                              : mozc::commands::Context::default_instance();
+    if (mozcClient_->SendCommandWithContext(*command, context, &output_for_callback)) {
       [self processOutput:&output_for_callback client:sender];
     }
   }
@@ -886,6 +927,7 @@ NSString *TrimIncompleteZenzSurrogateEdges(NSString *text) {
 - (void)updateComposedString:(const Preedit *)preedit
               liveConversion:(bool)live_conversion
        zenzCorrectionApplied:(bool)zenz_correction_applied {
+  if (!preedit || preedit->segment_size() == 0) mitsumePrefix_.reset();
   // If the last and the current composed string length is 0,
   // we don't update the composition.
   if (([composedString_ length] == 0) &&
@@ -1283,7 +1325,7 @@ NSString *TrimIncompleteZenzSurrogateEdges(NSString *text) {
 
 - (BOOL)fillSurroundingContext:(mozc::commands::Context *)context client:(id<IMKTextInput>)client {
   NSInteger totalLength = [client length];
-  if (totalLength == 0 || totalLength == NSNotFound ||
+  if (totalLength < 0 || (totalLength == 0 && !useMitsume_) ||
       totalLength > kGenericSurroundingTextClientLengthLimit) {
     return false;
   }
@@ -1291,17 +1333,29 @@ NSString *TrimIncompleteZenzSurrogateEdges(NSString *text) {
   if (selectedRange.location == NSNotFound || selectedRange.length == NSNotFound) {
     return false;
   }
+  if (selectedRange.location > static_cast<NSUInteger>(totalLength) ||
+      selectedRange.length > static_cast<NSUInteger>(totalLength) - selectedRange.location) {
+    return NO;
+  }
+  if (useMitsume_ && selectedRange.location == 0) {
+    // A verified document start has a valid empty prefix. Missing context
+    // (unsupported app, invalid range or failed read) remains unavailable.
+    context->set_preceding_text("");
+    return YES;
+  }
   NSRange precedingRange = NSMakeRange(0, selectedRange.location);
   if (selectedRange.location > kMaxSurroundingLength) {
     precedingRange =
         NSMakeRange(selectedRange.location - kMaxSurroundingLength, kMaxSurroundingLength);
   }
   NSString *precedingString = [[client attributedSubstringFromRange:precedingRange] string];
-  if (precedingString) {
-    context->set_preceding_text([precedingString UTF8String]);
-    DLOG(INFO) << "preceding_text: \"" << context->preceding_text() << "\"";
-  }
-  return true;
+  if (!precedingString || [precedingString length] != precedingRange.length) return NO;
+  NSString *prefix = TrimIncompleteSurrogateEdges(precedingString);
+  const char *utf8 = [prefix UTF8String];
+  if (!utf8 || std::char_traits<char>::length(utf8) !=
+                   [prefix lengthOfBytesUsingEncoding:NSUTF8StringEncoding]) return NO;
+  context->set_preceding_text(utf8);
+  return YES;
 }
 
 - (BOOL)fillZenzSurroundingContext:(mozc::commands::Context *)context
@@ -1355,7 +1409,7 @@ NSString *TrimIncompleteZenzSurrogateEdges(NSString *text) {
                            static_cast<NSUInteger>(range.location),
                            static_cast<NSUInteger>(range.length))]
                   string];
-          nativeText = TrimIncompleteZenzSurrogateEdges(nativeText);
+          nativeText = TrimIncompleteSurrogateEdges(nativeText);
           const char *utf8 =
               nativeText == nil ? nullptr : [nativeText UTF8String];
           if (utf8 == nullptr) {
@@ -1386,7 +1440,7 @@ NSString *TrimIncompleteZenzSurrogateEdges(NSString *text) {
                          static_cast<NSUInteger>(range.location),
                          static_cast<NSUInteger>(range.length))]
                 string];
-        nativeText = TrimIncompleteZenzSurrogateEdges(nativeText);
+        nativeText = TrimIncompleteSurrogateEdges(nativeText);
         const char *utf8 =
             nativeText == nil ? nullptr : [nativeText UTF8String];
         if (utf8 == nullptr) {
@@ -1542,9 +1596,35 @@ NSString *TrimIncompleteZenzSurrogateEdges(NSString *text) {
     // Match the Windows password-scope privacy boundary. Do not inspect
     // application surrounding text while macOS Secure Event Input is active.
     context.set_input_field_type(mozc::commands::Context::PASSWORD);
+    [self invalidateMitsumeFocus];
   } else if (canAcquireSurroundingContext) {
     // Preserve the historical generic-context behavior as a best-effort path.
-    [self fillSurroundingContext:&context client:sender];
+    @try {
+      [self fillSurroundingContext:&context client:sender];
+    } @catch (NSException *exception) {
+      (void)exception;
+      // A client can invalidate a range between the length and text calls.
+      context.clear_preceding_text();
+    }
+  }
+
+  // IMK reads surrounding text only before marking. Reuse that bounded
+  // snapshot for subsequent keys including Space, never the marked text or
+  // extended Zenz fields. Session still validates context and eligibility.
+  if (useMitsume_ && !secureEventInput && sender && sender == [self client]) {
+    if (mitsumeClient_ != sender) {
+      [self invalidateMitsumeFocus];
+      mitsumeClient_ = sender;
+    }
+    if ([composedString_ length] == 0) {
+      mitsumePrefix_.reset();
+      if (context.has_preceding_text()) mitsumePrefix_ = context.preceding_text();
+    } else if (mitsumePrefix_) {
+      context.set_preceding_text(*mitsumePrefix_);
+    }
+    if (mitsumePrefix_) context.set_revision(focusRevision_);
+  } else if (useMitsume_ && !secureEventInput) {
+    [self invalidateMitsumeFocus];
   }
 
   // Zenz-specific acquisition is independently bounded, so a legacy generic
@@ -1568,8 +1648,10 @@ NSString *TrimIncompleteZenzSurrogateEdges(NSString *text) {
   }
 
   if (!mozcClient_->SendKeyWithContext(keyEvent, context, &output)) {
+    [self invalidateMitsumeFocus];
     return NO;
   }
+  if (!output.consumed()) mitsumePrefix_.reset();
 
   [self processOutput:&output client:sender];
   return output.consumed();

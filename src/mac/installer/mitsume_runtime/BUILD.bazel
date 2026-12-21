@@ -1,0 +1,42 @@
+# The worker is built for the development machine. Never add staged assets
+# to a regular or Zenz-only build just because they exist on disk.
+config_setting(
+    name = "enabled",
+    constraint_values = ["@platforms//os:macos"],
+    define_values = {
+        "TARGET": "oss_macos",
+        "macos_mitsume_runtime": "1",
+    },
+    visibility = ["//mitsume:__pkg__"],
+)
+
+filegroup(
+    name = "cpu_licenses",
+    srcs = select({
+        "@platforms//cpu:aarch64": [
+            "licenses/kleidiai-Apache-2.0.txt",
+            "licenses/kleidiai-BSD-3-Clause.txt",
+        ],
+        "//conditions:default": [],
+    }),
+    tags = ["manual"],
+)
+
+filegroup(
+    name = "runtime",
+    srcs = select({
+        ":enabled": [
+            ":cpu_licenses",
+            "licenses/ggml-LICENSE.txt",
+            "licenses/mitsume-engine-LICENSE.txt",
+            "mozkey_mitsume_worker",
+            "nano/LICENSE",
+            "nano/README.md",
+            "nano/config.json",
+            "nano/model.safetensors",
+            "nano/vocab.json",
+        ],
+        "//conditions:default": [],
+    }),
+    visibility = ["//mac:__pkg__"],
+)
