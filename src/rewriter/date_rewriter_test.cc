@@ -30,6 +30,7 @@
 #include "rewriter/date_rewriter.h"
 
 #include <cstddef>
+#include <cstdint>
 #include <memory>
 #include <optional>
 #include <string>
@@ -39,9 +40,11 @@
 #include "absl/strings/string_view.h"
 #include "base/clock.h"
 #include "base/clock_mock.h"
+#include "base/config_file_stream.h"
 #include "base/util.h"
 #include "composer/composer.h"
 #include "composer/table.h"
+#include "converter/attribute.h"
 #include "converter/candidate.h"
 #include "converter/converter_mock.h"
 #include "converter/segments.h"
@@ -140,6 +143,235 @@ struct InvokeCallbackWithUserDictionaryToken {
 
 class DateRewriterTest : public testing::TestWithTempUserProfile {};
 
+namespace {
+
+class DatePreferenceTest : public DateRewriterTest {
+ protected:
+  void SetUp() override { Clock::SetClockForUnitTest(&clock_); }
+  void TearDown() override { Clock::SetClockForUnitTest(nullptr); }
+
+  static ConversionRequest Vertical() {
+    commands::Context context;
+    context.set_vertical_writing(true);
+    return ConversionRequestBuilder().SetContext(context).Build();
+  }
+
+  void Generate(const ConversionRequest& request,
+                absl::string_view key = "きょう",
+                absl::string_view base = "今日") {
+    InitSegment(key, base, &segments_);
+    ASSERT_TRUE(rewriter_.Rewrite(request, &segments_));
+    ASSERT_GT(segments_.segment(0).candidates_size(), 1);
+    EXPECT_EQ(segments_.segment(0).candidate(0).value, base);
+  }
+
+  void Choose(const ConversionRequest& request, absl::string_view value,
+              uint64_t id) {
+    Segment* segment = segments_.mutable_segment(0);
+    for (size_t i = 1; i < segment->candidates_size(); ++i) {
+      if (segment->candidate(i).value != value) continue;
+      EXPECT_EQ(segment->candidate(i).attributes & converter::Attribute::NO_LEARNING,
+                converter::Attribute::NO_LEARNING);
+      segment->move_candidate(i, 0);
+      segment->mutable_candidate(0)->attributes |= converter::Attribute::RERANKED;
+      segment->set_segment_type(Segment::FIXED_VALUE);
+      segments_.set_revert_id(id);
+      rewriter_.Finish(request, segments_);
+      return;
+    }
+    FAIL() << "Missing date candidate: " << value;
+  }
+
+  ClockMock clock_{ParseTimeOrDie("2026-12-21T12:00:00Z")};
+  DateRewriter rewriter_;
+  Segments segments_;
+  const ConversionRequest horizontal_;
+};
+
+TEST_F(DatePreferenceTest, VerticalDefaultsAndIndependentDirections) {
+  Generate(Vertical());
+  const auto& segment = segments_.segment(0);
+  ASSERT_GT(segment.candidates_size(), 3);
+  EXPECT_EQ(segment.candidate(1).value, "二〇二六年十二月二十一日");
+  EXPECT_EQ(segment.candidate(2).value, "令和八年十二月二十一日");
+  EXPECT_EQ(segment.candidate(3).value, "十二月二十一日");
+  // A click may have no writing direction on the commit request.
+  Choose(horizontal_, "2026-12-21", 1);
+  Generate(Vertical(), "あす", "明日");
+  EXPECT_EQ(segments_.segment(0).candidate(1).value, "2026-12-22");
+  Generate(horizontal_);
+  EXPECT_EQ(segments_.segment(0).candidate(1).value, "2026/12/21");
+  Choose(horizontal_, "令和八年十二月二十一日", 2);
+  Generate(horizontal_, "きのう", "昨日");
+  EXPECT_EQ(segments_.segment(0).candidate(1).value, "令和八年十二月二十日");
+}
+
+TEST_F(DatePreferenceTest, FrequencyAndWeekdayWidthTransferAcrossDates) {
+  for (int i = 1; i <= 3; ++i) {
+    Generate(horizontal_);
+    Choose(horizontal_, "12月21日（月）", i);
+  }
+  Generate(horizontal_);
+  Choose(horizontal_, "12月21日(月)", 4);
+  Generate(horizontal_, "あした", "明日");
+  EXPECT_EQ(segments_.segment(0).candidate(1).value, "12月22日（火）");
+  EXPECT_EQ(segments_.segment(0).candidate(2).value, "12月22日(火)");
+  Generate(horizontal_, "ひづけ", "日付");
+  EXPECT_EQ(segments_.segment(0).candidate(1).value, "12月21日（月）");
+}
+
+TEST_F(DatePreferenceTest, RevertDiscardSyncAndClear) {
+  Generate(horizontal_);
+  Choose(horizontal_, "2026-12-21", 5);
+  rewriter_.Revert(segments_);
+  Generate(horizontal_);
+  EXPECT_EQ(segments_.segment(0).candidate(1).value, "2026/12/21");
+  Choose(horizontal_, "2026-12-21", 6);
+  rewriter_.DiscardRevert(segments_);
+  rewriter_.Revert(segments_);
+  ASSERT_TRUE(rewriter_.Sync());
+  DateRewriter restored;
+  InitSegment("あす", "明日", &segments_);
+  ASSERT_TRUE(restored.Rewrite(horizontal_, &segments_));
+  EXPECT_EQ(segments_.segment(0).candidate(1).value, "2026-12-22");
+  restored.Clear();
+  ASSERT_TRUE(rewriter_.Reload());
+  Generate(horizontal_);
+  EXPECT_EQ(segments_.segment(0).candidate(1).value, "2026/12/21");
+}
+
+TEST_F(DatePreferenceTest, ReadOnlyPrivateAndDisabledHistory) {
+  Generate(horizontal_);
+  Choose(horizontal_, "2026-12-21", 7);
+  for (int mode = 0; mode < 6; ++mode) {
+    SCOPED_TRACE(mode);
+    config::Config cfg;
+    commands::Context context;
+    ConversionRequest::Options options;
+    switch (mode) {
+      case 0: cfg.set_history_learning_level(config::Config::READ_ONLY); break;
+      case 1: context.set_is_private_input(true); break;
+      case 2: cfg.set_history_learning_level(config::Config::NO_HISTORY); break;
+      case 3: cfg.set_incognito_mode(true); break;
+      case 4: context.set_input_field_type(commands::Context::PASSWORD); break;
+      case 5: options.enable_user_history_for_conversion = false; break;
+    }
+    const auto request = ConversionRequestBuilder()
+                             .SetContext(context)
+                             .SetConfig(cfg)
+                             .SetOptions(options)
+                             .Build();
+    Generate(request);
+    EXPECT_EQ(segments_.segment(0).candidate(1).value,
+              mode < 2 ? "2026-12-21" : "2026/12/21");
+    Choose(horizontal_, "2026/12/21", 10 + mode);
+    Generate(horizontal_);
+    Choose(request, "2026/12/21", 20 + mode);
+    Generate(horizontal_);
+    EXPECT_EQ(segments_.segment(0).candidate(1).value, "2026-12-21");
+  }
+}
+
+TEST_F(DatePreferenceTest, LiteralEraBoundaryAndWeekGroups) {
+  Generate(Vertical(), "20190430", "20190430");
+  EXPECT_TRUE(HasCandidate(segments_.segment(0), "平成三十一年四月三十日"));
+  Generate(Vertical(), "20190501", "20190501");
+  EXPECT_EQ(segments_.segment(0).candidate(1).value, "二〇一九年五月一日");
+  EXPECT_EQ(segments_.segment(0).candidate(2).value, "令和元年五月一日");
+  Choose(Vertical(), "2019-05-01", 42);
+  Generate(Vertical(), "20240229", "20240229");
+  EXPECT_EQ(segments_.segment(0).candidate(1).value, "2024-02-29");
+  EXPECT_TRUE(HasCandidate(segments_.segment(0), "二〇二四年二月二十九日"));
+  Generate(Vertical(), "げつようび", "月曜日");
+  const auto& monday = segments_.segment(0);
+  ASSERT_EQ(monday.candidates_size(), 19);
+  EXPECT_EQ(monday.candidate(1).value, "2026-12-21");
+  EXPECT_EQ(monday.candidate(7).value, "2026-12-28");
+  EXPECT_EQ(monday.candidate(13).value, "2026-12-14");
+}
+
+TEST_F(DatePreferenceTest, CustomFormatStaysFirstAndDeduplicates) {
+  MockDictionary dictionary;
+  EXPECT_CALL(dictionary,
+              LookupExact(StrEq(DateRewriter::kExtraDateFormatKey), _, _))
+      .WillOnce(InvokeCallbackWithUserDictionaryToken{
+          {"{YEAR}/{MONTH}/{DATE}"}});
+  EXPECT_CALL(dictionary,
+              LookupExact(StrEq(DateRewriter::kExtraDatetimeFormatKey), _, _))
+      .WillOnce(InvokeCallbackWithUserDictionaryToken{{}});
+  DateRewriter custom(dictionary);
+  InitSegment("きょう", "今日", &segments_);
+  ASSERT_TRUE(custom.Rewrite(Vertical(), &segments_));
+  const auto& segment = segments_.segment(0);
+  ASSERT_EQ(segment.candidates_size(), 18);
+  EXPECT_EQ(segment.candidate(1).value, "2026/12/21");
+  EXPECT_EQ(segment.candidate(1).date_format_id, 0);
+  EXPECT_EQ(segment.candidate(2).value, "二〇二六年十二月二十一日");
+}
+
+TEST_F(DatePreferenceTest, SeparatedInputKeepsLiteralFirst) {
+  auto table = std::make_shared<composer::Table>();
+  const commands::Request command;
+  const config::Config cfg;
+  composer::Composer composer(table, command, cfg);
+  composer.InsertCharacter("9/8");
+  commands::Context context;
+  context.set_vertical_writing(true);
+  const auto request = ConversionRequestBuilder()
+                           .SetComposer(composer)
+                           .SetContext(context)
+                           .Build();
+  InitSegment("9・8", "9・8", &segments_);
+  ASSERT_TRUE(rewriter_.Rewrite(request, &segments_));
+  const auto& segment = segments_.segment(0);
+  ASSERT_GT(segment.candidates_size(), 1);
+  EXPECT_EQ(segment.candidate(0).value, "9/8");
+  EXPECT_EQ(segment.candidate(0).date_format_id, 0);
+  EXPECT_EQ(segment.candidate(1).value, "九月八日");
+}
+
+TEST_F(DatePreferenceTest, NoImplicitLearningOrStaleMetadata) {
+  Generate(horizontal_);
+  auto* segment = segments_.mutable_segment(0);
+  segment->move_candidate(6, 0);
+  segment->set_segment_type(Segment::FIXED_VALUE);
+  rewriter_.Finish(horizontal_, segments_);
+  auto* candidate = segment->mutable_candidate(0);
+  ASSERT_NE(candidate->date_format_id, 0);
+  candidate->Clear();
+  EXPECT_EQ(candidate->date_format_id, 0);
+  EXPECT_FALSE(candidate->date_vertical);
+  Generate(horizontal_);
+  EXPECT_EQ(segments_.segment(0).candidate(1).value, "2026/12/21");
+}
+
+TEST_F(DatePreferenceTest, InvalidStorageFallsBackToDefault) {
+  ASSERT_TRUE(ConfigFileStream::AtomicUpdate("user://date_format_v1.db", "bad"));
+  EXPECT_FALSE(rewriter_.Reload());
+  Generate(horizontal_);
+  EXPECT_EQ(segments_.segment(0).candidate(1).value, "2026/12/21");
+}
+
+TEST_F(DatePreferenceTest, StableTiesAndAdaptation) {
+  for (int i = 1; i <= 16; ++i) {
+    Generate(horizontal_);
+    Choose(horizontal_, "2026-12-21", i);
+  }
+  Generate(horizontal_);
+  Choose(horizontal_, "2026/12/21", 17);
+  EXPECT_EQ(segments_.segment(0).candidate(0).value, "2026/12/21");
+  Generate(horizontal_);
+  EXPECT_EQ(segments_.segment(0).candidate(1).value, "2026-12-21");
+  for (int i = 18; i <= 24; ++i) {
+    Generate(horizontal_);
+    Choose(horizontal_, "2026/12/21", i);
+  }
+  Generate(horizontal_);
+  EXPECT_EQ(segments_.segment(0).candidate(1).value, "2026/12/21");
+}
+
+}  // namespace
+
 TEST_F(DateRewriterTest, DateRewriteTest) {
   ClockMock mock_clock(ParseTimeOrDie("2011-04-18T15:06:31Z"));
   Clock::SetClockForUnitTest(&mock_clock);
@@ -169,6 +401,10 @@ TEST_F(DateRewriterTest, DateRewriteTest) {
                     ValueAndDescAre("平成23年4月18日(月)", kDesc),
                     ValueAndDescAre("平成23年4月18日（月）", kDesc),
                     ValueAndDescAre("月曜日", kDesc),
+                    ValueAndDescAre("4月18日", kDesc),
+                    ValueAndDescAre("二〇一一年四月十八日", kDesc),
+                    ValueAndDescAre("平成二十三年四月十八日", kDesc),
+                    ValueAndDescAre("四月十八日", kDesc),
                 }));
   }
   {
@@ -192,6 +428,10 @@ TEST_F(DateRewriterTest, DateRewriteTest) {
                     ValueAndDescAre("平成23年4月18日(月)", kDesc),
                     ValueAndDescAre("平成23年4月18日（月）", kDesc),
                     ValueAndDescAre("月曜日", kDesc),
+                    ValueAndDescAre("4月18日", kDesc),
+                    ValueAndDescAre("二〇一一年四月十八日", kDesc),
+                    ValueAndDescAre("平成二十三年四月十八日", kDesc),
+                    ValueAndDescAre("四月十八日", kDesc),
                 }));
   }
   {
@@ -215,6 +455,10 @@ TEST_F(DateRewriterTest, DateRewriteTest) {
                     ValueAndDescAre("平成23年4月19日(火)", kDesc),
                     ValueAndDescAre("平成23年4月19日（火）", kDesc),
                     ValueAndDescAre("火曜日", kDesc),
+                    ValueAndDescAre("4月19日", kDesc),
+                    ValueAndDescAre("二〇一一年四月十九日", kDesc),
+                    ValueAndDescAre("平成二十三年四月十九日", kDesc),
+                    ValueAndDescAre("四月十九日", kDesc),
                 }));
   }
   {
@@ -238,6 +482,10 @@ TEST_F(DateRewriterTest, DateRewriteTest) {
                     ValueAndDescAre("平成23年4月19日(火)", kDesc),
                     ValueAndDescAre("平成23年4月19日（火）", kDesc),
                     ValueAndDescAre("火曜日", kDesc),
+                    ValueAndDescAre("4月19日", kDesc),
+                    ValueAndDescAre("二〇一一年四月十九日", kDesc),
+                    ValueAndDescAre("平成二十三年四月十九日", kDesc),
+                    ValueAndDescAre("四月十九日", kDesc),
                 }));
   }
   {
@@ -261,6 +509,10 @@ TEST_F(DateRewriterTest, DateRewriteTest) {
                     ValueAndDescAre("平成23年4月17日(日)", kDesc),
                     ValueAndDescAre("平成23年4月17日（日）", kDesc),
                     ValueAndDescAre("日曜日", kDesc),
+                    ValueAndDescAre("4月17日", kDesc),
+                    ValueAndDescAre("二〇一一年四月十七日", kDesc),
+                    ValueAndDescAre("平成二十三年四月十七日", kDesc),
+                    ValueAndDescAre("四月十七日", kDesc),
                 }));
   }
   {
@@ -284,6 +536,10 @@ TEST_F(DateRewriterTest, DateRewriteTest) {
                     ValueAndDescAre("平成23年4月20日(水)", kDesc),
                     ValueAndDescAre("平成23年4月20日（水）", kDesc),
                     ValueAndDescAre("水曜日", kDesc),
+                    ValueAndDescAre("4月20日", kDesc),
+                    ValueAndDescAre("二〇一一年四月二十日", kDesc),
+                    ValueAndDescAre("平成二十三年四月二十日", kDesc),
+                    ValueAndDescAre("四月二十日", kDesc),
                 }));
   }
   const std::pair<std::string, std::string> kCurrentDateTimeKeyValues[]{
@@ -357,6 +613,10 @@ TEST_F(DateRewriterTest, DateRewriteTest) {
                     ValueAndDescAre("平成23年4月18日(月)", kDesc),
                     ValueAndDescAre("平成23年4月18日（月）", kDesc),
                     ValueAndDescAre("月曜日", kDesc),
+                    ValueAndDescAre("4月18日", kDesc),
+                    ValueAndDescAre("二〇一一年四月十八日", kDesc),
+                    ValueAndDescAre("平成二十三年四月十八日", kDesc),
+                    ValueAndDescAre("四月十八日", kDesc),
                 }));
 
     // If the segment contains 5 candidates and the rewriter target is at
@@ -388,6 +648,10 @@ TEST_F(DateRewriterTest, DateRewriteTest) {
                     ValueAndDescAre("平成23年4月18日(月)", kDesc),
                     ValueAndDescAre("平成23年4月18日（月）", kDesc),
                     ValueAndDescAre("月曜日", kDesc),
+                    ValueAndDescAre("4月18日", kDesc),
+                    ValueAndDescAre("二〇一一年四月十八日", kDesc),
+                    ValueAndDescAre("平成二十三年四月十八日", kDesc),
+                    ValueAndDescAre("四月十八日", kDesc),
                     ValueAndDescAre("Candidate2", ""),
                     ValueAndDescAre("Candidate1", ""),
                 }));
@@ -414,6 +678,10 @@ TEST_F(DateRewriterTest, DateRewriteTest) {
                   ValueAndDescAre("平成23年4月18日(月)", kDateDesc),
                   ValueAndDescAre("平成23年4月18日（月）", kDateDesc),
                   ValueAndDescAre("月曜日", kDateDesc),
+                  ValueAndDescAre("4月18日", kDateDesc),
+                  ValueAndDescAre("二〇一一年四月十八日", kDateDesc),
+                  ValueAndDescAre("平成二十三年四月十八日", kDateDesc),
+                  ValueAndDescAre("四月十八日", kDateDesc),
               }));
 
   // "ようび" yields the current weekday, with both halfwidth and fullwidth
@@ -464,6 +732,10 @@ TEST_F(DateRewriterTest, RelativeDateWeekdayCrossesYearBoundary) {
                   ValueAndDescAre("令和9年1月1日(金)", kDesc),
                   ValueAndDescAre("令和9年1月1日（金）", kDesc),
                   ValueAndDescAre("金曜日", kDesc),
+                  ValueAndDescAre("1月1日", kDesc),
+                  ValueAndDescAre("二〇二七年一月一日", kDesc),
+                  ValueAndDescAre("令和九年一月一日", kDesc),
+                  ValueAndDescAre("一月一日", kDesc),
               }));
   Clock::SetClockForUnitTest(nullptr);
 }
@@ -579,16 +851,16 @@ TEST_F(DateRewriterTest, WeekdayRewriteKeepsLexicalCandidateFirst) {
     ASSERT_TRUE(rewriter.Rewrite(request, &segments)) << key;
     ASSERT_EQ(segments.segments_size(), 1);
     const Segment& segment = segments.segment(0);
-    ASSERT_EQ(segment.candidates_size(), 13);
+    ASSERT_EQ(segment.candidates_size(), 19);
 
     EXPECT_EQ(segment.candidate(0).value, std::string(value));
 
     EXPECT_EQ(segment.candidate(1).value, "2026/09/25");
     EXPECT_EQ(segment.candidate(1).description, "今週の日付");
-    EXPECT_EQ(segment.candidate(5).value, "2026/10/02");
-    EXPECT_EQ(segment.candidate(5).description, "来週の日付");
-    EXPECT_EQ(segment.candidate(9).value, "2026/09/18");
-    EXPECT_EQ(segment.candidate(9).description, "先週の日付");
+    EXPECT_EQ(segment.candidate(7).value, "2026/10/02");
+    EXPECT_EQ(segment.candidate(7).description, "来週の日付");
+    EXPECT_EQ(segment.candidate(13).value, "2026/09/18");
+    EXPECT_EQ(segment.candidate(13).description, "先週の日付");
 
     for (size_t i = 1; i < segment.candidates_size(); ++i) {
       EXPECT_NE(segment.candidate(i).value, value);
@@ -609,14 +881,14 @@ TEST_F(DateRewriterTest, WeekdayRewriteCrossesYearBoundary) {
 
   ASSERT_TRUE(rewriter.Rewrite(request, &segments));
   const Segment& segment = segments.segment(0);
-  ASSERT_EQ(segment.candidates_size(), 13);
+  ASSERT_EQ(segment.candidates_size(), 19);
   EXPECT_EQ(segment.candidate(0).value, "月曜日");
   EXPECT_EQ(segment.candidate(1).value, "2026/12/28");
   EXPECT_EQ(segment.candidate(1).description, "今週の日付");
-  EXPECT_EQ(segment.candidate(5).value, "2027/01/04");
-  EXPECT_EQ(segment.candidate(5).description, "来週の日付");
-  EXPECT_EQ(segment.candidate(9).value, "2026/12/21");
-  EXPECT_EQ(segment.candidate(9).description, "先週の日付");
+  EXPECT_EQ(segment.candidate(7).value, "2027/01/04");
+  EXPECT_EQ(segment.candidate(7).description, "来週の日付");
+  EXPECT_EQ(segment.candidate(13).value, "2026/12/21");
+  EXPECT_EQ(segment.candidate(13).description, "先週の日付");
 
   Clock::SetClockForUnitTest(nullptr);
 }
@@ -1319,6 +1591,8 @@ TEST_F(DateRewriterTest, CompactEightDigitDateRewrite) {
                   ValueAndDescAre("令和8年9月8日", "日付"),
                   ValueAndDescAre("令和8年9月8日(火)", "日付"),
                   ValueAndDescAre("令和8年9月8日（火）", "日付"),
+                  ValueAndDescAre("二〇二六年九月八日", "日付"),
+                  ValueAndDescAre("令和八年九月八日", "日付"),
               }));
 
   InitSegment("２０２６０９０８", "２０２６０９０８", &segments);
@@ -1654,6 +1928,10 @@ TEST_F(DateRewriterTest, ExtraDateFormatTest) {
                   ValueAndDescAre("平成23年4月18日(月)", kDesc),
                   ValueAndDescAre("平成23年4月18日（月）", kDesc),
                   ValueAndDescAre("月曜日", kDesc),
+                  ValueAndDescAre("4月18日", kDesc),
+                  ValueAndDescAre("二〇一一年四月十八日", kDesc),
+                  ValueAndDescAre("平成二十三年四月十八日", kDesc),
+                  ValueAndDescAre("四月十八日", kDesc),
               }));
   Clock::SetClockForUnitTest(nullptr);
 }
@@ -1701,6 +1979,10 @@ TEST_F(DateRewriterTest, ExtraDateFormatTest2) {
                   ValueAndDescAre("平成23年4月18日(月)", kDesc),
                   ValueAndDescAre("平成23年4月18日（月）", kDesc),
                   ValueAndDescAre("月曜日", kDesc),
+                  ValueAndDescAre("4月18日", kDesc),
+                  ValueAndDescAre("二〇一一年四月十八日", kDesc),
+                  ValueAndDescAre("平成二十三年四月十八日", kDesc),
+                  ValueAndDescAre("四月十八日", kDesc),
               }));
   Clock::SetClockForUnitTest(nullptr);
 }

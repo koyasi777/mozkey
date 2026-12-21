@@ -1217,6 +1217,52 @@ TEST_F(MozcImkInputControllerTest, LiveConversionRecalculatesRendererPosition) {
   EXPECT_EQ(controller_.rendererCommand.preedit_rectangle().right(), 51);
 }
 
+TEST_F(MozcImkInputControllerTest, DateDirectionBeforeFirstWindow) {
+  controller_.mode = commands::HIRAGANA;
+  controller_.secureEventInputStateForTest = 0;
+  commands::Preedit preedit;
+  preedit.set_cursor(3);
+  auto *segment = preedit.add_segment();
+  segment->set_annotation(commands::Preedit::Segment::UNDERLINE);
+  segment->set_value("きょう");
+  segment->set_value_length(3);
+  [controller_ updateComposedString:&preedit];
+  mock_client_.expectedAttributes = @{IMKTextOrientationName : @(NO)};
+  commands::Output output;
+  output.set_consumed(true);
+  commands::Context context;
+  EXPECT_CALL(*mock_mozc_client_, SendKeyWithContext(_, _, NotNull()))
+      .WillOnce(DoAll(SaveArg<1>(&context), SetArgPointee<2>(output),
+                      Return(true)));
+  ASSERT_TRUE(SendKeyEvent(kVK_Space, controller_, mock_client_));
+  EXPECT_TRUE(context.vertical_writing());
+  EXPECT_EQ([mock_client_ getCounter:"attributedSubstringFromRange:"], 0);
+}
+
+TEST_F(MozcImkInputControllerTest, DateDirectionOnLiveCallback) {
+  controller_.secureEventInputStateForTest = 0;
+  mock_client_.expectedAttributes = @{IMKTextOrientationName : @(NO)};
+  commands::Output marked;
+  marked.set_consumed(true);
+  auto *preedit = marked.mutable_preedit();
+  preedit->set_cursor(3);
+  auto *segment = preedit->add_segment();
+  segment->set_annotation(commands::Preedit::Segment::UNDERLINE);
+  segment->set_value("きょう");
+  segment->set_value_length(3);
+  marked.mutable_callback()->mutable_session_command()->set_type(
+      commands::SessionCommand::APPLY_LIVE_CONVERSION);
+  commands::Context context;
+  EXPECT_CALL(*mock_mozc_client_,
+              SendCommandWithContext(Type(commands::SessionCommand::APPLY_LIVE_CONVERSION),
+                                     _, NotNull()))
+      .WillOnce(DoAll(SaveArg<1>(&context), Return(false)));
+  [controller_ processOutput:&marked client:mock_client_];
+  EXPECT_TRUE(context.vertical_writing());
+  EXPECT_FALSE(context.has_preceding_text());
+  EXPECT_FALSE(context.has_following_text());
+}
+
 TEST_F(MozcImkInputControllerTest,
        VerticalWritingDirectionPropagatesToRendererAndKeyContext) {
   controller_.mode = commands::HIRAGANA;

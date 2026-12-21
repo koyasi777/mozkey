@@ -185,6 +185,11 @@ class Candidate {
   // that score/history changes cannot violate hard candidate-ordering policy.
   uint8_t ranking_constraints = RankingConstraint::NONE;
 
+  // Opaque built-in date format at display time. Zero for all ordinary
+  // candidates and when this selection must not create a preference.
+  uint8_t date_format_id = 0;
+  bool date_vertical = false;
+
   Category category = DEFAULT_CATEGORY;
 
   // Candidate style. This is not a bit-field.

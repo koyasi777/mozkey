@@ -322,7 +322,13 @@ macOS の Zenz 同梱構成では、Mozc から scorer へユーザーごとの 
 | `きのう` | `2026/11/20(金)`、`11月20日（金）`、`2026年11月20日（金）` |
 | `ようび` | `土曜日`、`(土)`、`（土）` |
 
-日付の曜日表記は、スラッシュ区切りの数字表記では半角括弧（例：`2026/11/21(土)`）、日本語の年月日表記では全角括弧（例：`11月21日（土）`）を使用し、括弧の前にはスペースを入れません。ハイフン区切り（例：`2026-11-21`）は曜日なしの候補を維持します。
+曜日付きの日付では、半角括弧と全角括弧の両方を選べます。例えば、`11月21日(土)` と `11月21日（土）` は別々の書式として扱います。`2026-11-21` のようなハイフン区切りの候補には曜日が付きません。
+
+**縦書きと横書きでの日付表記（Windows / macOS）**
+
+入力先から縦書きと判定できた場合、初期状態では `二〇二六年十一月二十一日`、`令和八年十一月二十一日`、`十一月二十一日` などの漢数字表記を日付候補の上位に表示します。横書きでも漢数字表記を選べます。
+
+通常の変換で学習が有効な場合、明示的に選んで確定した書式を縦書き・横書き別に学習します。例えば、横書きで `きょう` から `11月21日（土）` をよく選ぶと、`あした` でも `11月22日（日）` が上位に出やすくなります。この機能は書式ごとの選択回数だけを端末内に保存します。ユーザー辞書の独自書式は引き続き優先されます。
 
 8桁の日付入力（例：`20261121`）や区切り文字付き日付入力、曜日名の入力（例：`きんよう` / `きんようび`）も従来どおり使用できます。曜日名の入力では、今週・来週・先週の該当日を提示する既存の動作を維持しています。候補の実際の順位は辞書や変換履歴、既存の語彙候補によって変わることがあります。
 
@@ -1720,7 +1726,15 @@ For example, on **Saturday, November 21, 2026**:
 | `きのう` | `2026/11/20(金)`, `11月20日（金）`, `2026年11月20日（金）` |
 | `ようび` | `土曜日`, `(土)`, `（土）` |
 
-Numeric slash-separated dates use halfwidth parentheses without a space (for example, `2026/11/21(土)`); Japanese-style dates use fullwidth parentheses (for example, `11月21日（土）`). Hyphen-separated dates retain their plain form without a weekday. Existing compact or separated numeric date conversion and weekday-name lookups (this/next/previous week) are preserved. Actual candidate positions may vary with other dictionary entries and conversion history.
+Dates with weekdays offer both halfwidth and fullwidth parentheses. Mozkey treats `11月21日(土)` and `11月21日（土）` as separate formats. Hyphenated dates such as `2026-11-21` omit the weekday.
+
+**Date formats in vertical and horizontal text (Windows and macOS)**
+
+When Mozkey detects vertical text, it initially ranks kanji dates such as `二〇二六年十一月二十一日`, `令和八年十一月二十一日`, and `十一月二十一日` higher among date candidates. Kanji dates are also available in horizontal text.
+
+With learning enabled, Mozkey learns the formats you explicitly select and commit during regular conversion, separately for each writing direction. For example, frequently choosing `11月21日（土）` for `きょう` in horizontal text can bring `11月22日（日）` closer to the top for `あした`. This feature stores only per-format counts locally. Custom date formats in the user dictionary retain priority.
+
+Existing compact or separated numeric date conversion and weekday-name lookups (this/next/previous week) are preserved. Actual candidate positions may vary with other dictionary entries and conversion history.
 
 ### Ambiguous romaji display
 

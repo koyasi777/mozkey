@@ -266,11 +266,15 @@ mozc_cc_test(
 mozc_cc_library(
     name = "date_rewriter",
     srcs = ["date_rewriter.cc"],
-    hdrs = ["date_rewriter.h"],
+    hdrs = [
+        "date_format_history.h",
+        "date_rewriter.h",
+    ],
     visibility = ["//converter:__pkg__"],
     deps = [
         ":rewriter_interface",
         "//base:clock",
+        "//base:config_file_stream",
         "//base:date_util",
         "//base:japanese_util",
         "//base:number_util",
@@ -306,9 +310,11 @@ mozc_cc_test(
         ":rewriter_interface",
         "//base:clock",
         "//base:clock_mock",
+        "//base:config_file_stream",
         "//base:util",
         "//composer",
         "//composer:table",
+        "//converter:attribute",
         "//converter:converter_mock",
         "//converter:segments",
         "//converter:segments_matchers",

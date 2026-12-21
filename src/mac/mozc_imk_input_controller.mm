@@ -90,6 +90,7 @@ using SetOfString = std::set<std::string, std::less<>>;
 - (void)delayedInvokeSessionCommandFromTimer:(NSTimer *)timer;
 - (void)dispatchSessionCommand:(const SessionCommand *)command client:(id)sender;
 - (void)resetWritingDirection;
+- (void)ensureWritingDirectionForConversion:(id)sender;
 - (void)updateWritingDirectionFromAttributes:(NSDictionary *)attributes;
 - (void)updateComposedString:(const Preedit *)preedit
               liveConversion:(bool)live_conversion
@@ -909,7 +910,7 @@ std::optional<std::string> ReadLeftOfUnmeasuredCaret(
     mozc::commands::Context current;
     if (useMitsume_ && command->type() == SessionCommand::APPLY_LIVE_CONVERSION) {
       // A callback is not a key. Recheck the client and secure-input state,
-      // and send only the focus revision, never a second document snapshot.
+      // and reuse the focus revision without a second document snapshot.
       if (!sender || sender != [self client] ||
           [self isSecureEventInputEnabledForContext]) {
         [self invalidateMitsumeFocus];
@@ -919,7 +920,15 @@ std::optional<std::string> ReadLeftOfUnmeasuredCaret(
         current.set_revision(focusRevision_);
       }
     }
-    const auto &context = current.has_revision()
+    if (command->type() == SessionCommand::APPLY_LIVE_CONVERSION &&
+        sender && sender == [self client] &&
+        ![self isSecureEventInputEnabledForContext]) {
+      [self ensureWritingDirectionForConversion:sender];
+      if (hasWritingDirection_ && verticalWriting_) {
+        current.set_vertical_writing(true);
+      }
+    }
+    const auto &context = current.has_revision() || current.has_vertical_writing()
                               ? current
                               : mozc::commands::Context::default_instance();
     if (mozcClient_->SendCommandWithContext(*command, context, &output_for_callback)) {
@@ -1135,6 +1144,24 @@ std::optional<std::string> ReadLeftOfUnmeasuredCaret(
   rendererCommand_.mutable_application_info()
       ->mutable_composition_target()
       ->set_vertical_writing(verticalWriting_);
+}
+
+// With suggestions hidden the renderer may not have measured the marked
+// text yet. Query orientation only on conversion and never request text.
+- (void)ensureWritingDirectionForConversion:(id)sender {
+  if (hasWritingDirection_ || !sender || [composedString_ length] == 0 ||
+      sender != [self client]) {
+    return;
+  }
+  @try {
+    NSRect rect = NSZeroRect;
+    NSDictionary *attributes =
+        [[self client] attributesForCharacterIndex:0 lineHeightRectangle:&rect];
+    [self updateWritingDirectionFromAttributes:attributes];
+  } @catch (NSException *exception) {
+    // Clients may not implement IMK layout queries. Keep direction unknown.
+    (void)exception;
+  }
 }
 
 - (void)delayedUpdateCandidates {
@@ -1616,13 +1643,17 @@ std::optional<std::string> ReadLeftOfUnmeasuredCaret(
     // TODO(komatsu, horo): Support Google Omnibox too.
     context.add_experimental_features("google_search_box");
   }
-  if (hasWritingDirection_ && verticalWriting_) {
-    context.set_vertical_writing(true);
-  }
   keyEvent.set_mode(mode_);
 
   const bool secureEventInput =
       [self isSecureEventInputEnabledForContext];
+  if (!secureEventInput && (keyEvent.special_key() == KeyEvent::SPACE ||
+                            keyEvent.key_code() == ' ')) {
+    [self ensureWritingDirectionForConversion:sender];
+  }
+  if (hasWritingDirection_ && verticalWriting_) {
+    context.set_vertical_writing(true);
+  }
 
   // Optional feedback for typing events, including autorepeat. The audio
   // worker receives no key codes, text or surrounding context.

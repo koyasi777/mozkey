@@ -43,6 +43,7 @@
 #include "converter/segments.h"
 #include "dictionary/dictionary_interface.h"
 #include "request/conversion_request.h"
+#include "rewriter/date_format_history.h"
 #include "rewriter/rewriter_interface.h"
 
 namespace mozc {
@@ -56,15 +57,28 @@ struct DateCandidate {
 
   std::string candidate;
   absl::string_view description;
+  DateFormat format = DateFormat::kNone;
 };
 
 }  // namespace date_rewriter_internal
 
 class DateRewriter : public RewriterInterface {
  public:
-  DateRewriter() = default;
-  explicit DateRewriter(const dictionary::DictionaryInterface& dictionary)
-      : dictionary_(&dictionary) {}
+  DateRewriter() { Reload(); }
+  explicit DateRewriter(const dictionary::DictionaryInterface& dictionary,
+                        bool history_enabled = true)
+      : dictionary_(&dictionary), history_enabled_(history_enabled) {
+    Reload();
+  }
+  ~DateRewriter() override { Sync(); }
+
+  void Finish(const ConversionRequest& request,
+              const Segments& segments) override;
+  void Revert(const Segments& segments) override;
+  void DiscardRevert(const Segments& segments) override;
+  void Clear() override;
+  bool Sync() override;
+  bool Reload() override;
 
   int capability(const ConversionRequest& request) const override;
 
@@ -159,10 +173,10 @@ class DateRewriter : public RewriterInterface {
   // If the rewrite is done, returns `true` and sets the `num_done_out` to the
   // number of segments processed. The `num_done_out` is not modified if the
   // rewrite is not done.
-  static bool RewriteDate(Segment* segment,
-                          absl::Span<const std::string> extra_date_formats,
-                          absl::Span<const std::string> extra_datetime_formats,
-                          size_t& num_done_out);
+  bool RewriteDate(const ConversionRequest& request, Segment* segment,
+                   absl::Span<const std::string> extra_date_formats,
+                   absl::Span<const std::string> extra_datetime_formats,
+                   size_t& num_done_out) const;
   static bool RewriteEra(Segments::range segments_range, size_t& num_done_out);
   static bool RewriteAd(const ConversionRequest& request,
                         Segments::range segments_range, size_t& num_done_out);
@@ -183,10 +197,15 @@ class DateRewriter : public RewriterInterface {
   //   123      -> "1月23日、01/23、1:23"
   //   20260908 -> "2026/09/08、2026-09-08、2026年9月8日"
   //   9/8      -> "9月8日、09/08、2026/09/08" (current year)
-  static bool RewriteConsecutiveDigits(
-      const composer::ComposerData& composer,
+  bool RewriteConsecutiveDigits(
+      const ConversionRequest& request,
       absl::Span<const std::string> extra_date_formats, int insert_position,
-      Segments* segments);
+      Segments* segments) const;
+
+  bool CanUseHistory(const ConversionRequest& request) const;
+  bool CanLearn(const ConversionRequest& request) const;
+  void RankDates(const ConversionRequest& request,
+                 std::vector<date_rewriter_internal::DateCandidate>* dates) const;
 
   // Helper functions for RewriteConsecutiveDigits().
   static bool RewriteConsecutiveTwoDigits(
@@ -200,6 +219,9 @@ class DateRewriter : public RewriterInterface {
       std::vector<date_rewriter_internal::DateCandidate>* results);
 
   const dictionary::DictionaryInterface* const dictionary_ = nullptr;
+  const bool history_enabled_ = true;
+  date_rewriter_internal::DateFormatHistory history_;
+  bool dirty_ = false;
 };
 
 }  // namespace mozc

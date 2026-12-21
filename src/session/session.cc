@@ -2576,6 +2576,19 @@ bool Session::TestSendKey(commands::Command* command) {
   return consume();
 }
 
+// IMK and TSF can discover vertical layout only after marking begins.
+// Refresh this bit alone, preserving the original text, privacy and revision.
+void Session::UpdateCompositionDirection(const commands::Context& context) {
+  if (!context.has_vertical_writing() ||
+      context.vertical_writing() == context_->client_context().vertical_writing()) {
+    return;
+  }
+  // Prepared native paths already contain the previous date order.
+  DiscardMitsume();
+  context_->mutable_client_context()->set_vertical_writing(
+      context.vertical_writing());
+}
+
 bool Session::SendKey(commands::Command* command) {
   const auto previous_ticket = pending_mitsume_ ? pending_mitsume_->ticket : 0;
   // With a TSF caret inside the composition, preceding_text can end in
@@ -2586,6 +2599,9 @@ bool Session::SendKey(commands::Command* command) {
   const auto& cfg = context_->GetConfig();
   const bool live = context_->state() == ImeContext::CONVERSION &&
                     IsLiveCompositionConversion();
+  if (context_->state() == ImeContext::COMPOSITION || live) {
+    UpdateCompositionDirection(now);
+  }
   if (mitsume_worker_ && cfg.use_mitsume_unified_ranking() &&
       (context_->state() == ImeContext::COMPOSITION || live) &&
       now.has_preceding_text() && !now.is_private_input() &&
@@ -6005,6 +6021,7 @@ bool Session::ApplyDelayedLiveConversion(commands::Command* command) {
     return true;
   }
 
+  UpdateCompositionDirection(command->input().context());
   return MaybeStartLiveConversion(command);
 }
 
