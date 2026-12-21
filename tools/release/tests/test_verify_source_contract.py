@@ -52,7 +52,6 @@ class ReleaseContractTests(unittest.TestCase):
                 {'name': 'mozcdic-ut-sudachidict', 'repository': 'example/sudachi', 'revision': '3' * 40},
             ]},
             'personal_names': {'repository': 'example/person', 'revision': '4' * 40},
-            'nico_pixiv': {'repository': 'example/nico', 'revision': '5' * 40},
             'wikipedia': {'snapshot': '20260101', 'filename': 'index.bz2',
                           'url': 'https://example.org/index.bz2', 'sha256': 'A' * 64},
         }
@@ -68,9 +67,6 @@ class ReleaseContractTests(unittest.TestCase):
             '## Personal names\n'
             '- Source: https://github.com/example/person\n'
             f'- Locked revision: `{"4" * 40}`\n'
-            '## Nico Nico Encyclopedia / pixiv Encyclopedia intersection\n'
-            '- Imported source: https://github.com/example/nico\n'
-            f'- Locked revision: `{"5" * 40}`\n'
             '### Japanese Wikipedia index used for cost calculation\n'
             '- Snapshot: `20260101`\n'
             '- Locked file:\n  `index.bz2`\n'
@@ -93,12 +89,12 @@ class ReleaseContractTests(unittest.TestCase):
             _, path, _, notice = self.write_dictionary_fixture(repo)
             c.check_dictionary_notices(repo)
             for before, after in (
-                *((str(i) * 40, '0' * 40) for i in range(1, 6)),
+                *((str(i) * 40, '0' * 40) for i in range(1, 5)),
                 ('20260101', '20260102'),
                 ('`index.bz2`', '`old.bz2`'),
                 ('https://example.org/index.bz2', 'https://example.org/old.bz2'),
                 ('A' * 64, 'B' * 64),
-                ('https://github.com/example/nico', 'https://github.com/example/old'),
+                ('https://github.com/example/person', 'https://github.com/example/old'),
             ):
                 with self.subTest(before=before):
                     path.write_text(notice.replace(before, after), encoding='utf-8')
@@ -109,7 +105,7 @@ class ReleaseContractTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             repo = pathlib.Path(d)
             _, path, _, notice = self.write_dictionary_fixture(repo)
-            field = f'- Locked revision: `{"5" * 40}`\n'
+            field = f'- Locked revision: `{"4" * 40}`\n'
             for invalid in (
                 notice.replace(field, ''),
                 notice.replace(field, field * 2),
@@ -120,6 +116,20 @@ class ReleaseContractTests(unittest.TestCase):
                     path.write_text(invalid, encoding='utf-8')
                     with self.assertRaises(ValueError):
                         c.check_dictionary_notices(repo)
+
+    def test_release_inventory_rejects_standalone_dictionary(self):
+        import capture_dictionary_provenance as inventory
+        with tempfile.TemporaryDirectory() as d:
+            repo = pathlib.Path(d)
+            for name in inventory.ROOTS:
+                (repo / name).mkdir(parents=True)
+            for name in ('nico_pixiv/source.txt', 'profiled/dic-nico-pixiv-delta.txt'):
+                file = repo / 'src/data/dictionary_koyasi/generated' / name
+                file.parent.mkdir(parents=True)
+                file.write_text('test', encoding='utf-8')
+                with self.assertRaisesRegex(ValueError, 'Standalone dictionary'):
+                    inventory.collect(repo)
+                file.unlink()
 
     def test_dictionary_notices_reject_new_sources(self):
         import json
@@ -172,7 +182,7 @@ class ReleaseContractTests(unittest.TestCase):
             self.assertEqual('C' * 64, info['llama_arm64_sha256'])
             notice_path = repo / 'src/data/installer/DICTIONARY_NOTICES.md'
             notice = notice_path.read_text(encoding='utf-8')
-            notice_path.write_text(notice.replace('5' * 40, '0' * 40), encoding='utf-8')
+            notice_path.write_text(notice.replace('4' * 40, '0' * 40), encoding='utf-8')
             with self.assertRaisesRegex(ValueError, 'Dictionary notice mismatch'):
                 c.check_contract(repo, '1.0.0')
             notice_path.write_text(notice, encoding='utf-8')

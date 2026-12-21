@@ -608,11 +608,6 @@ def main() -> int:
         default=root / "src" / "data" / "dictionary_koyasi" / "generated" / "profiled" / "mozcdic-ut-daily.txt",
     )
     parser.add_argument(
-        "--nico-pixiv-delta",
-        type=pathlib.Path,
-        default=root / "src" / "data" / "dictionary_koyasi" / "generated" / "profiled" / "dic-nico-pixiv-delta.txt",
-    )
-    parser.add_argument(
         "--id-def",
         type=pathlib.Path,
         default=root / "src" / "data" / "dictionary_oss" / "id.def",
@@ -634,14 +629,6 @@ def main() -> int:
         return 1
 
     existing_paths = [args.daily]
-
-    if args.nico_pixiv_delta.exists():
-        existing_paths.append(args.nico_pixiv_delta)
-    else:
-        print(
-            f"warning: nico/pixiv delta not found: {args.nico_pixiv_delta}",
-            file=sys.stderr,
-        )
 
     if not args.no_base_dictionary:
         existing_paths.extend(load_base_dictionary_paths(root))

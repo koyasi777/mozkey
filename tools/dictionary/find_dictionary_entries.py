@@ -31,7 +31,6 @@ def candidate_dictionary_paths(root: pathlib.Path) -> list[pathlib.Path]:
 
     generated_candidates = [
         koyasi / "generated" / "profiled" / "mozcdic-ut-daily.txt",
-        koyasi / "generated" / "profiled" / "dic-nico-pixiv-delta.txt",
         koyasi / "generated" / "profiled" / "mozcdic-ut-rich.txt",
         koyasi / "generated" / "mozcdic-ut-safe.txt",
         koyasi / "sample" / "mozcdic-ut-sample.txt",

@@ -83,13 +83,40 @@ def generate_jawiki_hit_dict():
         # A failing URL is not tested via network; fixed link validation is tested above.
         self.assertNotIn('/latest/',self.lock['wikipedia']['url'])
 
+    def test_personal_names_ignore_stale_delta(self):
+        import shutil
+        import subprocess
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            script = root/'tools/dictionary/profile_personal_names.py'
+            script.parent.mkdir(parents=True)
+            shutil.copyfile(ROOT/script.name, script)
+            profiles = root/'src/data/dictionary_koyasi/generated/profiled'
+            profiles.mkdir(parents=True)
+            row = 'やまだたろう\t1851\t1851\t6000\t山田太郎\n'
+            (profiles/'dic-nico-pixiv-delta.txt').write_text(row, encoding='utf-8')
+            (profiles/'mozcdic-ut-daily.txt').write_text('', encoding='utf-8')
+            source = root/'names.txt'
+            source.write_text(row, encoding='utf-8')
+            subprocess.run([sys.executable, str(script), '--input', str(source),
+                            '--id-def', str(ROOT.parents[1]/'src/data/dictionary_oss/id.def'),
+                            '--no-base-dictionary'], check=True, stdout=subprocess.DEVNULL)
+            output = profiles/'mozcdic-ut-personal-names-daily.txt'
+            self.assertIn('山田太郎', output.read_text(encoding='utf-8'))
+
     def test_daily_bazel_inputs_explicit(self):
         build=(ROOT.parent.parent/'src/data/dictionary_koyasi/BUILD.bazel').read_text('utf-8')
         start=build.index('name = "mozcdic_ut_daily_local"')
         end=build.index('name = "mozcdic_ut_rich_local"')
         section=build[start:end]
         self.assertNotIn('glob(',section)
-        for name in ('mozcdic-ut-daily','dic-nico-pixiv-delta','mozcdic-ut-personal-names-daily','koyasi-syntax-guard'):
+        self.assertNotIn('nico_pixiv',self.lock)
+        self.assertNotIn('dic-nico-pixiv-delta',section)
+        for script in ('prepare_daily_dictionary.ps1','use_merge_ut_profile.ps1',
+                       'profile_personal_names.py'):
+            with self.subTest(script=script):
+                self.assertNotIn('pixiv',(ROOT/script).read_text('utf-8').lower())
+        for name in ('mozcdic-ut-daily','mozcdic-ut-personal-names-daily','koyasi-syntax-guard'):
             self.assertIn(name+'.txt',section)
 
 if __name__=='__main__':

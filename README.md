@@ -203,8 +203,7 @@ Windows の `universal` MSI は、製品全体が x64 / ARM64 の両方でネイ
 - system dictionary 強化用の追加辞書生成パイプラインを追加
 - 日常語彙・実務語彙・外来語・英語綴り候補を小さな manual override 辞書として段階的に補強し、通常語彙は自然な第一候補、英語綴りは補助候補として扱う評価運用を追加
 - merge-ut-dictionaries 由来の地名・SudachiDict 系語彙を system dictionary に取り込めるようにした
-- dic-nico-intersection-pixiv 由来のネット・サブカル系固有名詞を、既存辞書との差分として daily 辞書に追加可能
-- mozcdic-ut-personal-names 由来の人名辞書を、既存辞書や nico/pixiv delta との重複を除いた弱い daily 辞書として追加可能
+- mozcdic-ut-personal-names 由来の人名辞書を、既存辞書との重複を除いた弱い daily 辞書として追加可能
 - 文節区切り崩れを抑えるための syntax guard 辞書を daily 辞書生成パイプラインに追加し、`と打ちたいのに`、`に分ける`、`した方が`、`したにもかかわらず`、`にまで`、`までに`、`までも`、`肌身離さず` などの高影響な経路を保護
 - 大規模な生成辞書は Git に含めず、ローカルで再生成して Bazel の辞書入力へ切り替える運用に
 - `には` や `してたの` のような自然な機能語かな列が、`二は` や `して他の` のような 1 文字漢字候補に過剰変換される挙動を抑制
@@ -1329,13 +1328,9 @@ daily local 辞書は主に以下を元に生成できます。
 - merge-ut-dictionaries
   - 地名
   - SudachiDict 由来語彙
-- dic-nico-intersection-pixiv
-  - 固有名詞、ネットスラング、作品名、キャラクター名、サブカル系語彙
-  - 生成済み daily 辞書または Mozc 標準辞書に既に存在する key/value は除外
-  - 末尾に `☆`、`★`、`♡`、`♪`、`※` などの装飾記号が付く表記は daily 変換ではノイズになりやすいため除外
 - mozcdic-ut-personal-names
   - 人名・芸名・活動名などを含む人名辞書
-  - 生成済み daily 辞書、nico/pixiv delta、Mozc 標準辞書に既に存在する key/value は除外
+  - 生成済み daily 辞書、Mozc 標準辞書に既に存在する key/value は除外
   - 短すぎる読み、長いカタカナ塊、グループ名風表記、ASCII 表記、記号を含む表記などは除外または弱める
 - Mozkey syntax / expressive kana guard 辞書
   - 文節区切り崩れの影響が大きいケースだけを小さな生成辞書として補強
@@ -1649,8 +1644,7 @@ Main features added in this fork
 - Adds an enhanced system dictionary generation pipeline
 - Adds a small tracked manual override dictionary for daily vocabulary, practical vocabulary, loanwords, and secondary English spelling candidates, with regression checks that keep Japanese candidates first
 - Allows incorporating place names and SudachiDict-derived vocabulary from merge-ut-dictionaries into the system dictionary
-- Allows adding internet/subculture proper nouns from dic-nico-intersection-pixiv as daily-dictionary differences
-- Allows adding a weak personal-name dictionary from mozcdic-ut-personal-names after removing entries already covered by the generated daily dictionary, nico/pixiv delta dictionary, or base Mozc dictionaries
+- Allows adding a weak personal-name dictionary from mozcdic-ut-personal-names after removing entries already covered by the generated daily dictionary or base Mozc dictionaries
 - Adds a syntax guard dictionary generation pipeline to reduce high-impact segmentation failures, including guarded paths such as `と打ちたいのに`, `に分ける`, `した方が`, `したにもかかわらず`, `にまで`, `までに`, `までも`, and `肌身離さず`
 - Keeps large generated dictionary files out of Git and switches Bazel dictionary inputs to locally generated files
 - Reduces over-conversion of natural functional kana sequences such as `には` and `してたの`
@@ -3156,13 +3150,9 @@ The daily local dictionary can be generated from:
 - merge-ut-dictionaries
   - place names
   - SudachiDict-derived vocabulary
-- dic-nico-intersection-pixiv
-  - additional proper nouns, internet slang, works, characters, and subculture terms
-  - entries already covered by the generated daily dictionary or the base Mozc dictionaries are skipped
-  - values ending with decorative symbols such as `☆`, `★`, `♡`, `♪`, or `※` are rejected because they tend to be noisy in daily conversion
 - mozcdic-ut-personal-names
   - personal names, stage names, and activity names
-  - entries already covered by the generated daily dictionary, nico/pixiv delta dictionary, or base Mozc dictionaries are skipped
+  - entries already covered by the generated daily dictionary or base Mozc dictionaries are skipped
   - risky short readings, long katakana-like names, group-like names, ASCII values, and punctuation-heavy values are filtered or demoted
 - Mozkey syntax / expressive kana guard dictionary
   - small generated guard entries for high-impact segmentation failures

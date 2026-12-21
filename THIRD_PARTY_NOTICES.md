@@ -74,10 +74,10 @@ notes.
 * Data/license note: upstream lists source-specific license notes including
   Japanese Wikipedia-derived data, Mozc dictionary data, id.def, and source code.
 
-### dic-nico-intersection-pixiv
+### dic-nico-intersection-pixiv (standalone only)
 
 * Default source: [Niccori250k fork](https://github.com/Niccori250k/dic-nico-intersection-pixiv),
-  at the pinned revision recorded in `tools/dictionary/locks/daily_sources.json`.
+  at the pinned revision recorded in `tools/dictionary/locks/optional_nico_pixiv.json`.
 * Original project: [ncaq/dic-nico-intersection-pixiv](https://github.com/ncaq/dic-nico-intersection-pixiv).
 * Used for: nico/pixiv delta dictionary
 * Provenance: the importer verifies the pinned revision, file size, and SHA-256,
@@ -85,8 +85,8 @@ notes.
 * License / generated output: both project READMEs state that the source code is
   MIT-licensed and that the authors do not claim copyright over the generated
   dictionary output. This is not a license grant on behalf of the
-  original encyclopedia or data owners. See [DICTIONARY_NOTICES.md](src/data/installer/DICTIONARY_NOTICES.md)
-  for the separate source-data rights and release-review considerations.
+  original encyclopedia or data owners. This source is excluded from daily
+  dictionaries and release packages.
 
 ### mozcdic-ut-personal-names
 

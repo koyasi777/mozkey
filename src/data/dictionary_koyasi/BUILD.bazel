@@ -11,7 +11,6 @@ filegroup(
     # build error instead of silently compiling a partial dictionary.
     # These labels are not analyzed when the checked-in sample profile is used.
     srcs = [
-        "generated/profiled/dic-nico-pixiv-delta.txt",
         "generated/profiled/koyasi-syntax-guard.txt",
         "generated/profiled/mozcdic-ut-daily.txt",
         "generated/profiled/mozcdic-ut-personal-names-daily.txt",
