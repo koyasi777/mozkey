@@ -519,6 +519,7 @@ std::optional<std::string> ReadLeftOfUnmeasuredCaret(
 
 - (void)deactivateServer:(id)sender {
   [self invalidateMitsumeFocus];
+  [keyCodeMap_ resetModifierState];
   [self cancelDelayedSessionCommand];
   if (imkClientForTest_) {
     return;

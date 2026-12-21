@@ -53,6 +53,8 @@ class KeyCodeMapTest : public testing::Test {
  protected:
   void SetUp() override { keyCodeMap_ = [[KeyCodeMap alloc] init]; }
 
+  void ResetModifiers() { [keyCodeMap_ resetModifierState]; }
+
   void KanaMode() { keyCodeMap_.inputMode = KANA; }
 
   bool CreateKeyEvent(const char *characters, const char *unmod_characters, int flags,
@@ -168,6 +170,44 @@ TEST_F(KeyCodeMapTest, KanaEvent) {
     EXPECT_TRUE(CreateKeyEventFromTestCase(test_case, &event));
     EXPECT_EQ(GetDebugString(event), test_case.expected) << test_case.title;
   }
+}
+
+TEST_F(KeyCodeMapTest, ShiftSnapshotAfterLetterDoesNotRearmTap) {
+  KeyEvent event;
+  EXPECT_FALSE(CreateKeyEvent(nullptr, nullptr, NSShiftKeyMask, kVK_Shift, &event));
+  ASSERT_TRUE(CreateKeyEvent("M", "m", NSShiftKeyMask, kVK_ANSI_M, &event));
+  EXPECT_EQ(event.key_code(), 'M');
+  event.Clear();
+  EXPECT_FALSE(CreateKeyEvent(nullptr, nullptr, NSShiftKeyMask, kVK_Shift, &event));
+  EXPECT_FALSE(CreateKeyEvent(nullptr, nullptr, NSShiftKeyMask, kVK_Shift, &event));
+  EXPECT_FALSE(CreateKeyEvent(nullptr, nullptr, 0, kVK_Shift, &event));
+  EXPECT_EQ(event.modifier_keys_size(), 0);
+  ASSERT_TRUE(CreateKeyEvent("i", "i", 0, kVK_ANSI_I, &event));
+  EXPECT_EQ(event.key_code(), 'i');
+}
+
+TEST_F(KeyCodeMapTest, RightShiftUsedWithoutInitialFlagsThenFreshTap) {
+  KeyEvent event;
+  ASSERT_TRUE(CreateKeyEvent("M", "m", NSShiftKeyMask, kVK_ANSI_M, &event));
+  event.Clear();
+  EXPECT_FALSE(CreateKeyEvent(nullptr, nullptr, NSShiftKeyMask, kVK_RightShift, &event));
+  EXPECT_FALSE(CreateKeyEvent(nullptr, nullptr, 0, kVK_RightShift, &event));
+  EXPECT_FALSE(CreateKeyEvent(nullptr, nullptr, NSShiftKeyMask, kVK_RightShift, &event));
+  ASSERT_TRUE(CreateKeyEvent(nullptr, nullptr, 0, kVK_RightShift, &event));
+  ASSERT_EQ(event.modifier_keys_size(), 1);
+  EXPECT_EQ(event.modifier_keys(0), KeyEvent::SHIFT);
+}
+
+TEST_F(KeyCodeMapTest, ResetDropsPendingTapAndUsedShift) {
+  KeyEvent event;
+  EXPECT_FALSE(CreateKeyEvent(nullptr, nullptr, NSShiftKeyMask, kVK_Shift, &event));
+  ResetModifiers();
+  EXPECT_FALSE(CreateKeyEvent(nullptr, nullptr, 0, kVK_Shift, &event));
+  ASSERT_TRUE(CreateKeyEvent("M", "m", NSShiftKeyMask, kVK_ANSI_M, &event));
+  ResetModifiers();
+  event.Clear();
+  EXPECT_FALSE(CreateKeyEvent(nullptr, nullptr, NSShiftKeyMask, kVK_Shift, &event));
+  EXPECT_TRUE(CreateKeyEvent(nullptr, nullptr, 0, kVK_Shift, &event));
 }
 
 // Test for modifier key events
