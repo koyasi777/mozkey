@@ -65,6 +65,7 @@ ABSL_DECLARE_FLAG(std::string, error_type);
 // Run* are defined in each qt module
 int RunAboutDialog(int argc, char *argv[]);
 int RunConfigDialog(int argc, char *argv[]);
+int RunEnglishSpellingDictionary(int argc, char *argv[]);
 int RunDictionaryTool(int argc, char *argv[]);
 int RunDictionaryCostInspector(int argc, char *argv[]);
 int RunWordRegisterDialog(int argc, char *argv[]);
@@ -272,6 +273,8 @@ int RunMozcTool(int argc, char *argv[]) {
     absl::SetFlag(&FLAGS_mode, "config_dialog");
   } else if (binary_name == "DictionaryCostInspector") {
     absl::SetFlag(&FLAGS_mode, "dictionary_cost_inspector");
+  } else if (binary_name == "EnglishSpellingDictionary") {
+    absl::SetFlag(&FLAGS_mode, "english_spelling_dictionary");
   } else if (binary_name == "DictionaryTool") {
     absl::SetFlag(&FLAGS_mode, "dictionary_tool");
   } else if (binary_name == "ErrorMessageDialog") {
@@ -307,6 +310,8 @@ int RunMozcTool(int argc, char *argv[]) {
 
   if (absl::GetFlag(FLAGS_mode) == "config_dialog") {
     return RunConfigDialog(argc, argv);
+  } else if (absl::GetFlag(FLAGS_mode) == "english_spelling_dictionary") {
+    return RunEnglishSpellingDictionary(argc, argv);
   } else if (absl::GetFlag(FLAGS_mode) == "dictionary_tool") {
     return RunDictionaryTool(argc, argv);
   } else if (absl::GetFlag(FLAGS_mode) == "dictionary_cost_inspector") {
