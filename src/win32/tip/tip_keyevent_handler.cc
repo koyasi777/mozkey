@@ -510,6 +510,12 @@ void FillMozcContextForOnKey(
               source, zenz_context_request.following_length));
     }
   }
+
+  if (has_trusted_extended_info &&
+      TipSurroundingTextUtil::VerifiedEmptySurroundings(*generic_info,
+                                                       extended_info)) {
+    mozc_context->set_verified_empty_surroundings(true);
+  }
 }
 
 HRESULT OnKey(TipTextService* text_service, ITfContext* context,

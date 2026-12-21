@@ -81,7 +81,16 @@ constexpr uint32_t kExpectedMozkeyDirectCommitKey =
     Config::DIRECT_COMMIT_OPEN_BRACKET |
     Config::DIRECT_COMMIT_CLOSE_BRACKET;
 
+#ifdef MOZKEY_MITSUME_DEFAULT_ON
+constexpr bool kExpectMitsume = true;
+#else
+constexpr bool kExpectMitsume = false;
+#endif
+
 void SetMozkeyProductDefaultsForTesting(Config* config) {
+  if (kExpectMitsume) {
+    config->set_use_mitsume_unified_ranking(true);
+  }
   config->set_use_live_conversion(true);
   config->set_show_live_conversion_ruby_window(true);
   config->set_show_candidate_window_on_initial_conversion(true);
@@ -119,6 +128,8 @@ void SetMozkeyProductDefaultsForTesting(Config* config) {
 }
 
 void ExpectMozkeyProductDefaults(const Config& config) {
+  EXPECT_EQ(config.has_use_mitsume_unified_ranking(), kExpectMitsume);
+  EXPECT_EQ(config.use_mitsume_unified_ranking(), kExpectMitsume);
   EXPECT_TRUE(config.use_live_conversion());
   EXPECT_EQ(config.live_conversion_delay_msec(), 228);
   EXPECT_FALSE(config.candidate_window_presentation().fixed_pages());
@@ -1008,6 +1019,38 @@ TEST_F(ConfigHandlerTest, MissingConfigUsesMozkeyProductDefaults) {
   ConfigHandler::SetConfigFileNameForTesting(config_file);
   ConfigHandler::Reload();
 
+  ExpectMozkeyProductDefaults(ConfigHandler::GetCopiedConfig());
+}
+
+TEST_F(ConfigHandlerTest, MitsumeProductDefaultAndExplicitPreferences) {
+  TempDirectory temp_dir = testing::MakeTempDirectoryOrDie();
+  const std::string file =
+      FileUtil::JoinPath(temp_dir.path(), "mitsume_config.db");
+  ConfigHandler::SetConfigFileNameForTesting(file);
+  ConfigHandler::Reload();
+  // Legacy profiles can have no ranking field. Raw request defaults stay off.
+  EXPECT_FALSE(Config().use_mitsume_unified_ranking());
+  Config legacy;
+  legacy.set_use_zenz_live_correction(false);
+  {
+    std::ofstream out(file, std::ios::binary);
+    ASSERT_TRUE(legacy.SerializeToOstream(&out));
+  }
+  ConfigHandler::Reload();
+  Config config = ConfigHandler::GetCopiedConfig();
+  EXPECT_EQ(config.use_mitsume_unified_ranking(), kExpectMitsume);
+  EXPECT_FALSE(config.use_zenz_live_correction());
+  for (bool enabled : {false, true, false}) {
+    config.set_use_mitsume_unified_ranking(enabled);
+    ASSERT_TRUE(ConfigHandler::SetConfig(config));
+    ConfigHandler::Reload();
+    config = ConfigHandler::GetCopiedConfig();
+    EXPECT_TRUE(config.has_use_mitsume_unified_ranking());
+    EXPECT_EQ(config.use_mitsume_unified_ranking(), enabled);
+    EXPECT_FALSE(config.use_zenz_live_correction());
+  }
+  ASSERT_TRUE(ConfigHandler::SetConfig(ConfigHandler::GetProductDefaultConfig()));
+  ConfigHandler::Reload();
   ExpectMozkeyProductDefaults(ConfigHandler::GetCopiedConfig());
 }
 

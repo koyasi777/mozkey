@@ -58,6 +58,19 @@ namespace {
 constexpr int kDefaultMaxSurroundingLength = 20;
 constexpr int kMaxCharacterLength = 1024 * 1024;
 
+bool HasSensitiveOrUnsupportedScope(
+    const std::vector<InputScope>& input_scopes) {
+  for (const InputScope scope : input_scopes) {
+    if (scope < IS_DEFAULT || scope > IS_CHAT_WITHOUT_EMOJI ||
+        scope == IS_PASSWORD || scope == IS_PRIVATE ||
+        scope == IS_NUMERIC_PASSWORD || scope == IS_NUMERIC_PIN ||
+        scope == IS_ALPHANUMERIC_PIN || scope == IS_ALPHANUMERIC_PIN_SET) {
+      return true;
+    }
+  }
+  return false;
+}
+
 class SurroudingTextUpdater final : public TipComImplements<ITfEditSession> {
  public:
   SurroudingTextUpdater(wil::com_ptr_nothrow<ITfContext> context,
@@ -94,13 +107,8 @@ class SurroudingTextUpdater final : public TipComImplements<ITfEditSession> {
       std::vector<InputScope> input_scopes;
       if (SUCCEEDED(TipRangeUtil::GetInputScopes(
               selected_range.get(), edit_cookie, &input_scopes))) {
-        result_.typing_sound_scope_blocked =
-            TipSurroundingTextUtil::BlocksTypingSound(input_scopes);
-        result_.is_private_input_scope =
-            TipSurroundingTextUtil::ContainsPrivateInputScope(input_scopes);
-
-        if (TipSurroundingTextUtil::ContainsPasswordInputScope(input_scopes)) {
-          result_.is_password_input_scope = true;
+        result_.SetInputScopes(input_scopes);
+        if (result_.is_password_input_scope) {
           return S_OK;
         }
       }
@@ -465,6 +473,33 @@ bool TipSurroundingText::DeletePrecedingText(
   return true;
 }
 
+void TipSurroundingTextInfo::SetInputScopes(
+    const std::vector<InputScope>& input_scopes) {
+  // GetInputScopes can return S_OK with no scope property. This is enough
+  // to leave typing sounds alone, but cannot attest an empty context.
+  const bool sensitive = HasSensitiveOrUnsupportedScope(input_scopes);
+  typing_sound_scope_blocked = sensitive;
+  allows_empty_context = !input_scopes.empty() && !sensitive;
+  is_private_input_scope =
+      TipSurroundingTextUtil::ContainsPrivateInputScope(input_scopes);
+  is_password_input_scope =
+      TipSurroundingTextUtil::ContainsPasswordInputScope(input_scopes);
+}
+
+bool TipSurroundingTextUtil::VerifiedEmptySurroundings(
+    const TipSurroundingTextInfo& generic,
+    const TipSurroundingTextInfo& extended) {
+  const auto empty = [](const TipSurroundingTextInfo& info) {
+    return info.allows_empty_context && !info.used_legacy_imm32_fallback &&
+           !info.in_composition && !info.is_private_input_scope &&
+           !info.is_password_input_scope && info.has_preceding_text &&
+           info.preceding_text.empty() && info.has_following_text &&
+           info.following_text.empty();
+  };
+  return generic.has_selected_text && generic.selected_text.empty() &&
+         empty(generic) && empty(extended);
+}
+
 bool TipSurroundingTextUtil::ContainsEmbeddedObject(
     const std::wstring_view text) {
   return text.find(static_cast<wchar_t>(TS_CHAR_EMBEDDED)) !=
@@ -494,15 +529,7 @@ bool TipSurroundingTextUtil::BlocksTypingSound(
     const std::vector<InputScope>& input_scopes) {
   // Preserve the previous veto for every explicit disallowed scope. An
   // unavailable or empty scope list is no longer a reason to suppress audio.
-  for (const InputScope scope : input_scopes) {
-    if (scope < IS_DEFAULT || scope > IS_CHAT_WITHOUT_EMOJI ||
-        scope == IS_PASSWORD || scope == IS_PRIVATE ||
-        scope == IS_NUMERIC_PASSWORD || scope == IS_NUMERIC_PIN ||
-        scope == IS_ALPHANUMERIC_PIN || scope == IS_ALPHANUMERIC_PIN_SET) {
-      return true;
-    }
-  }
-  return false;
+  return HasSensitiveOrUnsupportedScope(input_scopes);
 }
 
 bool TipSurroundingTextUtil::ContainsPasswordInputScope(

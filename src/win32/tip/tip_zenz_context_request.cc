@@ -54,6 +54,7 @@ bool ShouldRunZenzContextRequestFallback(
 }
 
 void SetZenzContextUnavailable(commands::Context* context) {
+  context->clear_verified_empty_surroundings();
   context->set_zenz_preceding_text("");
   context->set_zenz_following_text("");
 }

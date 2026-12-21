@@ -66,6 +66,10 @@ struct TipSurroundingTextInfo {
   // Audio-only veto from the current synchronous TSF read. Missing scope
   // information does not veto playback; it is not proof of a safe field.
   bool typing_sound_scope_blocked = false;
+  // Requires at least one explicit, supported TSF scope.
+  bool allows_empty_context = false;
+
+  void SetInputScopes(const std::vector<InputScope>& input_scopes);
 };
 
 class TipSurroundingText {
@@ -128,6 +132,10 @@ class TipSurroundingText {
 
 class TipSurroundingTextUtil {
  public:
+  // Both reads must agree. Only the generic read includes the selection.
+  static bool VerifiedEmptySurroundings(const TipSurroundingTextInfo& generic,
+                                        const TipSurroundingTextInfo& extended);
+
   // Returns true when |text| contains a TSF embedded-object marker.
   static bool ContainsEmbeddedObject(std::wstring_view text);
 

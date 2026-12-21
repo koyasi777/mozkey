@@ -183,6 +183,7 @@
       <ComponentRef Id="Mitsumenano_vocab_json" />
       <ComponentRef Id="Mitsumelicenses_mitsume_LICENSE_txt" />
       <ComponentRef Id="Mitsumelicenses_ggml_LICENSE_txt" />
+      <ComponentRef Id="MitsumeNotices" />
       <?endif?>
       <ComponentRef Id="ZenzScorer" />
       <ComponentRef Id="ZenzLlamaServer" />
@@ -345,6 +346,9 @@
             </Component>
           </Directory>
           <Directory Id="MitsumeLicensesDir" Name="licenses">
+            <Component Id="MitsumeNotices">
+              <File Id="MitsumeNoticesFile" Name="Mitsume-notices.txt" DiskId="1" Source="$(var.MitsumeDir)\licenses\Mitsume-notices.txt" Vital="yes" KeyPath="yes" />
+            </Component>
             <Component Id="Mitsumelicenses_mitsume_LICENSE_txt">
               <File Id="Mitsumelicenses_mitsume_LICENSE_txt_File" Name="mitsume-LICENSE.txt" DiskId="1" Source="$(var.MitsumeDir)\licenses\mitsume-LICENSE.txt" Vital="yes" KeyPath="yes" />
             </Component>

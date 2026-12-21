@@ -6997,7 +6997,7 @@ void ConfigDialog::ConvertFromProto(const config::Config &config) {
 #if defined(_WIN32) || (defined(__APPLE__) && TARGET_OS_OSX)
   SET_CHECKBOX(mitsumeRankingCheckBox, use_mitsume_unified_ranking);
 #ifdef _WIN32
-  // A normal package has no Nano payload. Keep an existing opt-in reversible
+  // A normal package has no Nano payload. Keep an enabled preference reversible
   // even if the separately installed assets have since disappeared.
   const QString directory = QCoreApplication::applicationDirPath();
   mitsumeRankingCheckBox->setVisible(
@@ -7421,10 +7421,10 @@ void ConfigDialog::ConvertToProto(config::Config *config) const {
                show_live_conversion_ruby_window);
 
 #if defined(_WIN32) || (defined(__APPLE__) && TARGET_OS_OSX)
-  if (mitsumeRankingCheckBox->isChecked()) {
-    config->set_use_mitsume_unified_ranking(true);
-  } else {
-    config->clear_use_mitsume_unified_ranking();
+  // Off is an explicit preference. A hidden control in a normal build
+  // must leave the original field (including absence) alone.
+  if (!mitsumeRankingCheckBox->isHidden()) {
+    GET_CHECKBOX(mitsumeRankingCheckBox, use_mitsume_unified_ranking);
   }
 #endif
   GET_CHECKBOX(zenzLiveCorrectionCheckBox, use_zenz_live_correction);

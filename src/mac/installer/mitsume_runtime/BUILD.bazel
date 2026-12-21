@@ -7,7 +7,10 @@ config_setting(
         "TARGET": "oss_macos",
         "macos_mitsume_runtime": "1",
     },
-    visibility = ["//mitsume:__pkg__"],
+    visibility = [
+        "//config:__pkg__",
+        "//mitsume:__pkg__",
+    ],
 )
 
 filegroup(
@@ -26,6 +29,7 @@ filegroup(
     name = "runtime",
     srcs = select({
         ":enabled": [
+            "licenses/Mitsume-notices.txt",
             "licenses/ggml-LICENSE.txt",
             "licenses/mitsume-engine-LICENSE.txt",
             "mozkey_mitsume_worker",

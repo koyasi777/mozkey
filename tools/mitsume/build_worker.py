@@ -12,6 +12,8 @@ import subprocess
 import tempfile
 import zipfile
 
+import notices
+
 ENGINE = "0aa24b877a9fb38aed7cc577715f8633f8ad75d5"
 GGML = "4b326040f9303c302abf1ab9703261be2286b167"
 NANO = "5a215cb9b37b307a8c61a879e15b4e9a82296b9a"
@@ -94,13 +96,25 @@ def main():
     parser.add_argument("--engine", type=Path, required=True)
     parser.add_argument("--nano", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--licenses", type=Path,
+                        help="Write Windows redistribution notices to a new directory")
     args = parser.parse_args()
+    if args.licenses and args.licenses.exists():
+        parser.error("Choose a new licenses directory")
     if args.output.exists():
         parser.error("Choose a new output path")
     with tempfile.TemporaryDirectory(prefix="mw_") as tmp:
         root = Path(tmp).resolve()
         prepare(args.engine, args.nano, root)
         binary = build(root)
+        if args.licenses:
+            source = root / "src"
+            content = notices.render(source, ENGINE, GGML, NANO)
+            args.licenses.mkdir()
+            (args.licenses / notices.NAME).write_bytes(content)
+            shutil.copyfile(source / "LICENSE", args.licenses / "mitsume-LICENSE.txt")
+            shutil.copyfile(source / "third_party/ggml/LICENSE",
+                            args.licenses / "ggml-LICENSE.txt")
         with binary.open("rb") as src, args.output.open("xb") as dst:
             shutil.copyfileobj(src, dst)
         shutil.copymode(binary, args.output)

@@ -48,6 +48,58 @@ TEST(TipSurroundingTextInfoTest, DefaultsToNoLegacyImm32Fallback) {
   EXPECT_FALSE(info.used_legacy_imm32_fallback);
 }
 
+TEST(TipSurroundingTextUtilTest, EmptySurroundingsRequireTrustedTsfReads) {
+  TipSurroundingTextInfo generic;
+  generic.has_preceding_text = generic.has_following_text = true;
+  generic.SetInputScopes({IS_DEFAULT});
+  TipSurroundingTextInfo extended = generic;
+  const auto verified = [&] {
+    return TipSurroundingTextUtil::VerifiedEmptySurroundings(generic, extended);
+  };
+  EXPECT_FALSE(verified());
+  generic.has_selected_text = true;
+  EXPECT_TRUE(verified());
+  generic.selected_text = L"x";
+  EXPECT_FALSE(verified());
+  generic.selected_text.clear();
+  generic.used_legacy_imm32_fallback = true;
+  EXPECT_FALSE(verified());
+  generic.used_legacy_imm32_fallback = false;
+  for (auto* info : {&generic, &extended}) {
+    info->SetInputScopes({});
+    EXPECT_FALSE(info->typing_sound_scope_blocked);
+    EXPECT_FALSE(verified());
+    for (const auto scope : {IS_PASSWORD, IS_PRIVATE, IS_NUMERIC_PASSWORD,
+                             IS_NUMERIC_PIN, IS_ALPHANUMERIC_PIN,
+                             IS_ALPHANUMERIC_PIN_SET, IS_PHRASELIST}) {
+      info->SetInputScopes({IS_DEFAULT, scope});
+      EXPECT_TRUE(info->typing_sound_scope_blocked);
+      EXPECT_FALSE(info->allows_empty_context);
+      EXPECT_EQ(info->is_password_input_scope, scope == IS_PASSWORD);
+      EXPECT_EQ(info->is_private_input_scope, scope == IS_PRIVATE);
+      EXPECT_FALSE(verified());
+    }
+    info->SetInputScopes({IS_TEXT});
+    EXPECT_TRUE(verified());
+    info->in_composition = true;
+    EXPECT_FALSE(verified());
+    info->in_composition = false;
+    info->is_password_input_scope = true;
+    EXPECT_FALSE(verified());
+    info->is_password_input_scope = false;
+    info->is_private_input_scope = true;
+    EXPECT_FALSE(verified());
+    info->is_private_input_scope = false;
+    info->has_preceding_text = false;
+    EXPECT_FALSE(verified());
+    info->has_preceding_text = true;
+    info->following_text = L"x";
+    EXPECT_FALSE(verified());
+    info->following_text.clear();
+    EXPECT_TRUE(verified());
+  }
+}
+
 TEST(TipSurroundingTextUtilTest, ExplicitSelectionNeedsTsfProvenance) {
   TipSurroundingTextInfo info;
   EXPECT_FALSE(TipSurroundingTextUtil::HasExplicitlySelectedTextForReconversion(

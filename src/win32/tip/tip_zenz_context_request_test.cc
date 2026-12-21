@@ -203,8 +203,10 @@ TEST(TipZenzContextRequestTest,
   EXPECT_FALSE(context.has_zenz_preceding_text());
   EXPECT_FALSE(context.has_zenz_following_text());
 
+  context.set_verified_empty_surroundings(true);
   SetZenzContextUnavailable(&context);
 
+  EXPECT_FALSE(context.has_verified_empty_surroundings());
   EXPECT_TRUE(context.has_zenz_preceding_text());
   EXPECT_TRUE(context.has_zenz_following_text());
   EXPECT_TRUE(context.zenz_preceding_text().empty());

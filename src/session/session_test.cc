@@ -14366,6 +14366,140 @@ TEST_F(SessionTest, MitsumeManualConversionRespectsInitiallyHiddenWindow) {
   EXPECT_EQ(worker->takes, 1);
 }
 
+TEST_F(SessionTest, MitsumeRanksAtDocumentStartWithAndWithoutZenz) {
+  for (bool zenz : {false, true}) {
+    for (bool empty : {false, true}) {
+      SCOPED_TRACE(zenz);
+      SCOPED_TRACE(empty);
+      MockEngine engine;
+      auto converter = CreateMitsumeConverter(&engine);
+      auto worker = std::make_shared<FakeMitsumeWorker>();
+      Session session(engine, worker);
+      InitSessionToPrecomposition(&session);
+      auto config = MitsumeConfig(true);
+      config.set_live_conversion_delay_msec(228);
+      config.set_use_zenz_live_correction(zenz);
+      config.set_defer_live_conversion_display_until_zenz_result(false);
+      config.set_zenz_live_correction_min_key_length(5);
+      session.SetConfig(config);
+      session.SetKeyMapManager(std::make_shared<keymap::KeyMapManager>(config));
+      auto ctx = MitsumeContext();
+      ctx.set_preceding_text("");
+      if (!empty) ctx.set_following_text("右");
+      if (zenz) {
+        ctx.set_zenz_preceding_text("");
+        ctx.set_zenz_following_text(empty ? "" : "右");
+        if (empty) ctx.set_verified_empty_surroundings(true);
+      }
+      commands::Command command;
+      InsertCharacterCharsWithContext("a", ctx, &session, &command);
+      // IMK only sends the generic prefix and revision after marking starts.
+      commands::Context next;
+      next.set_preceding_text("");
+      next.set_revision(ctx.revision());
+      InsertCharacterCharsWithContext("i", next, &session, &command);
+      ASSERT_NE(worker->active, 0);
+      EXPECT_EQ(worker->last.reading, "あい");
+      EXPECT_TRUE(worker->last.left.empty());
+      ASSERT_TRUE(command.output().has_callback());
+      const auto delayed = command.output().callback().session_command();
+      ASSERT_EQ(delayed.type(), commands::SessionCommand::APPLY_LIVE_CONVERSION);
+      command.Clear();
+      command.mutable_input()->set_type(commands::Input::SEND_COMMAND);
+      *command.mutable_input()->mutable_command() = delayed;
+      command.mutable_input()->mutable_context()->set_revision(ctx.revision());
+      ASSERT_TRUE(session.SendCommand(&command));
+      EXPECT_EQ(worker->takes, 1);
+      EXPECT_SINGLE_SEGMENT("藍", command);
+    }
+  }
+}
+
+TEST_F(SessionTest, MitsumeRechecksEmptySurroundingsOnSpace) {
+  for (bool veto : {false, true}) {
+    SCOPED_TRACE(veto);
+    MockEngine engine;
+    auto converter = CreateMitsumeConverter(&engine);
+    auto worker = std::make_shared<FakeMitsumeWorker>();
+    Session session(engine, worker);
+    InitSessionToPrecomposition(&session);
+    auto config = MitsumeConfig();
+    session.SetConfig(config);
+    session.SetKeyMapManager(std::make_shared<keymap::KeyMapManager>(config));
+    auto ctx = MitsumeContext();
+    ctx.set_preceding_text("");
+    ctx.set_zenz_preceding_text("");
+    ctx.set_zenz_following_text("");
+    ctx.set_verified_empty_surroundings(true);
+    commands::Command command;
+    InsertCharacterCharsWithContext("hashi", ctx, &session, &command);
+    ASSERT_NE(worker->active, 0);
+    ASSERT_TRUE(worker->last.left.empty());
+    ctx.clear_verified_empty_surroundings();
+    if (veto) {
+      ExpectHashiConversion(*converter, session);
+    } else {
+      ctx.clear_zenz_preceding_text();
+      ctx.clear_zenz_following_text();
+    }
+    ASSERT_TRUE(MitsumeSpace(ctx, &session, &command));
+    EXPECT_EQ(worker->takes, veto ? 0 : 1);
+    EXPECT_EQ(worker->active, 0);
+  }
+}
+
+TEST_F(SessionTest, MitsumeEmptySurroundingsCannotOverrideVeto) {
+  for (int scenario = 0; scenario < 9; ++scenario) {
+    SCOPED_TRACE(scenario);
+    MockEngine engine;
+    auto converter = CreateMitsumeConverter(&engine);
+    EXPECT_CALL(*converter, StartConversionWithAlternatives(_, _)).Times(0);
+    auto worker = std::make_shared<FakeMitsumeWorker>();
+    Session session(engine, worker);
+    InitSessionToPrecomposition(&session);
+    auto config = MitsumeConfig();
+    auto ctx = MitsumeContext();
+    ctx.set_preceding_text("");
+    ctx.set_zenz_preceding_text("");
+    ctx.set_zenz_following_text("");
+    ctx.set_verified_empty_surroundings(true);
+    switch (scenario) {
+      case 0:
+        ctx.clear_verified_empty_surroundings();
+        break;
+      case 1:
+        ctx.clear_preceding_text();
+        break;
+      case 2:
+        ctx.set_preceding_text("左");
+        break;
+      case 3:
+        ctx.set_following_text("右");
+        break;
+      case 4:
+        ctx.set_is_private_input(true);
+        break;
+      case 5:
+        ctx.set_input_field_type(commands::Context::PASSWORD);
+        break;
+      case 6:
+        ctx.clear_revision();
+        break;
+      case 7:
+        config.set_incognito_mode(true);
+        break;
+      case 8:
+        config.set_history_learning_level(config::Config::NO_HISTORY);
+        break;
+    }
+    session.SetConfig(config);
+    session.SetKeyMapManager(std::make_shared<keymap::KeyMapManager>(config));
+    commands::Command command;
+    InsertCharacterCharsWithContext("hashi", ctx, &session, &command);
+    EXPECT_EQ(worker->submits, 0);
+  }
+}
+
 TEST_F(SessionTest, MitsumeNoSubmissionForDisabledOrProtectedInput) {
   for (int scenario = 0; scenario < 10; ++scenario) {
     SCOPED_TRACE(scenario);

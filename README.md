@@ -641,7 +641,7 @@ Windows / macOS では、通常の Mozc ライブ変換結果の各文節を細�
 
 ### Mitsume による文脈判断（Windows x64・macOS 開発版）
 
-**Mitsume Nano 同梱の開発版で利用できます。** 標準の MSI と PKG にはモデルと採点用のプログラムを同梱していません。初期設定はオフです。「入力補助」の「Mitsume で Mozc の文脈判断を強化する」で有効にできます。
+**Mitsume Nano 同梱の開発版で利用できます。** 標準の MSI と PKG にはモデルと採点用のプログラムを同梱していません。同梱版では初期設定がオンです。「入力補助」の「Mitsume で Mozc の文脈判断を強化する」でオフにできます。旧版でオフにした場合も設定値が残っていないため、更新後もオフにしたい場合は再度オフにしてください。
 
 たとえば「とる」には「写真を撮る」「休暇を取る」のような使い分けがあります。Mitsume は Mozc が用意した候補を文全体の表記と直前の文脈から評価します。「ここではねる」のように「ここで｜跳ねる」と「ここでは｜寝る」の両方が候補にあるときは、文節の区切りも選択の対象になります。
 
@@ -2033,7 +2033,7 @@ The separate setting to show the candidate window on the first conversion normal
 
 ### Contextual ranking with Mitsume (Windows x64 and macOS development builds)
 
-**Requires a development build that bundles Mitsume Nano.** The regular MSI and PKG omit the model and scoring worker. The feature is off by default. To enable it, select “Use Mitsume to improve how Mozc interprets context” in the input assistance settings.
+**Requires a development build that bundles Mitsume Nano.** The regular MSI and PKG omit the model and scoring worker. Bundled builds enable Mitsume by default. To turn it off, clear “Use Mitsume to improve how Mozc interprets context” in the input assistance settings. Earlier versions cleared the field when switched off, so you may need to disable it once more after upgrading.
 
 For example, とる can mean taking a photo (写真を撮る) or taking time off (休暇を取る). Mitsume scores the full text of each Mozc candidate in its preceding context. When Mozc offers both ここで｜跳ねる (jump here) and ここでは｜寝る (sleep here) for ここではねる, the choice also determines the segment boundaries.
 
