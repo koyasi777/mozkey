@@ -39,11 +39,15 @@ enum InputMode { ASCII, KANA };
 
 @interface KeyCodeMap : NSObject {
  @private
-  // |modifierFlags_| stores the current modifiers
+  // Pending standalone modifier gesture, distinct from Shift used by a key.
   NSUInteger modifierFlags_;
+  BOOL shiftUsedByKey_;
   InputMode inputMode_;
 }
 @property(assign, nonatomic) InputMode inputMode;
+
+// Drop gestures that may have lost their release when the client deactivates.
+- (void)resetModifierState;
 
 // Returns YES if |event| is a special key of mode switching
 // a.k.a. Eisu or Kana key.

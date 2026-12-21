@@ -580,6 +580,7 @@ mozc_cc_library(
         "@com_google_absl//absl/time",
         "@com_google_absl//absl/types:span",
     ] + mozc_select(
+        macos = ["//mitsume:nano_mac"],
         windows = ["//mitsume:nano_win"],
     ) + mozc_select_enable_session_watchdog([
         "//base:process",

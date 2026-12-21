@@ -165,6 +165,7 @@
 #include <TargetConditionals.h>
 
 #include "base/mac/mac_util.h"
+#include "mitsume/mac_runtime.h"
 #endif  // __APPLE__
 
 namespace {
@@ -6996,8 +6997,9 @@ void ConfigDialog::ConvertFromProto(const config::Config &config) {
   SET_CHECKBOX(showLiveConversionRubyWindow,
                show_live_conversion_ruby_window);
 
-#ifdef _WIN32
+#if defined(_WIN32) || (defined(__APPLE__) && TARGET_OS_OSX)
   SET_CHECKBOX(mitsumeRankingCheckBox, use_mitsume_unified_ranking);
+#ifdef _WIN32
   // A normal package has no Nano payload. Keep an existing opt-in reversible
   // even if the separately installed assets have since disappeared.
   const QString directory = QCoreApplication::applicationDirPath();
@@ -7005,6 +7007,12 @@ void ConfigDialog::ConvertFromProto(const config::Config &config) {
       config.use_mitsume_unified_ranking() ||
       (QFileInfo::exists(directory + "/mozkey_mitsume_worker.exe") &&
        QFileInfo::exists(directory + "/mitsume/nano/model.safetensors")));
+#else
+  // ConfigDialog.app is nested separately from MozcConverter.app.
+  mitsumeRankingCheckBox->setVisible(
+      config.use_mitsume_unified_ranking() ||
+      !mitsume::InstalledMacRuntime().worker.empty());
+#endif
 #else
   mitsumeRankingCheckBox->hide();
 #endif
@@ -7419,7 +7427,7 @@ void ConfigDialog::ConvertToProto(config::Config *config) const {
   GET_CHECKBOX(showLiveConversionRubyWindow,
                show_live_conversion_ruby_window);
 
-#ifdef _WIN32
+#if defined(_WIN32) || (defined(__APPLE__) && TARGET_OS_OSX)
   if (mitsumeRankingCheckBox->isChecked()) {
     config->set_use_mitsume_unified_ranking(true);
   } else {

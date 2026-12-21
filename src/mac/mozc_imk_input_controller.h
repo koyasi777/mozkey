@@ -36,6 +36,7 @@
 
 #include <cstdint>
 #include <memory>
+#include <optional>
 #include <string>
 
 // For mozc::commands::CompositionMode
@@ -113,6 +114,13 @@
   bool useConversionStatusIndicator_;
   /** True when a Zenz context-length preflight is useful for this config. */
   bool useZenzContextAcquisition_;
+  // Cache only the generic prefix for this particular marked text. An
+  // available empty prefix and an unavailable prefix have different meanings.
+  bool useMitsume_;
+  int32_t focusRevision_;
+  __weak id mitsumeClient_;
+  std::optional<std::string> mitsumePrefix_;
+
   /** -1 uses Carbon; 0/1 are deterministic test overrides. */
   int secureEventInputStateForTest_;
 

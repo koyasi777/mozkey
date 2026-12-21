@@ -86,11 +86,24 @@ static const unichar kYenMark = 0xA5;
   }
 }
 
+- (void)resetModifierState {
+  modifierFlags_ = 0;
+  shiftUsedByKey_ = NO;
+}
+
 - (BOOL)handleModifierFlagsChange:(NSEvent *)event toMozcKeyEvent:(KeyEvent *)keyEvent {
   NSUInteger newFlags = [event modifierFlags];
   // Clear unused modifier flag bits.
   newFlags = newFlags &
              (NSEventModifierFlagShift | NSEventModifierFlagControl | NSEventModifierFlagOption);
+  // A key-down clears the pending tap. A subsequent flags snapshot with
+  // Shift still held is not a second press. Do not re-arm a Shift tap
+  // until we observe Shift up. Keep existing multi-modifier gestures.
+  if (!(newFlags & NSEventModifierFlagShift)) {
+    shiftUsedByKey_ = NO;
+  } else if (shiftUsedByKey_ && newFlags == NSEventModifierFlagShift) {
+    return NO;
+  }
   if (~modifierFlags_ & newFlags) {
     // New modifier key is pressed: overwrite |modifierFlags_|.
     // Consider the case as follows:
@@ -147,6 +160,7 @@ static const unichar kYenMark = 0xA5;
     return [self handleModifierFlagsChange:event toMozcKeyEvent:keyEvent];
   } else {
     modifierFlags_ = 0;
+    shiftUsedByKey_ = ([event modifierFlags] & NSEventModifierFlagShift) != 0;
   }
 
   NSString *inputString = [event characters];

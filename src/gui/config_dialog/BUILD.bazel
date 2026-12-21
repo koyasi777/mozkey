@@ -292,6 +292,7 @@ mozc_cc_qt_library(
             "//base:coordinates",
             "//base/mac:mac_util",
             "//mac:typing_sound",
+            "//mitsume:mac_runtime",
             "//renderer:table_layout",
             "//typing_sound:core",
         ],
