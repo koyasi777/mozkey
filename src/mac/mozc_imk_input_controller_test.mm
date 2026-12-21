@@ -101,6 +101,9 @@
 @property(readwrite, assign) NSRect expectedCursor;
 @property(readwrite) NSDictionary *expectedAttributes;
 @property(readwrite, assign) NSRange expectedRange;
+@property(nonatomic) BOOL reportZeroLength;
+@property(nonatomic) BOOL truncatePrefix;
+@property(nonatomic) BOOL moveAfterRead;
 @property(readonly) int lastCharacterIndex;
 @property(readonly) NSRange lastMarkedSelectionRange;
 @property(readonly) std::string selectedMode;
@@ -168,7 +171,7 @@
 }
 
 - (NSInteger)length {
-  return [attributedString_ length];
+  return self.reportZeroLength ? 0 : [attributedString_ length];
 }
 
 - (NSAttributedString *)attributedSubstringFromRange:(NSRange)range {
@@ -176,6 +179,8 @@
   counters_[std::string("attributedSubstringFromRange:") +
             std::to_string(range.location) + ":" +
             std::to_string(range.length)]++;
+  if (self.truncatePrefix && range.length > 0) --range.length;
+  if (self.moveAfterRead) ++expectedRange.location;
   return [attributedString_ attributedSubstringFromRange:range];
 }
 
@@ -1975,6 +1980,80 @@ TEST_F(MozcImkInputControllerTest,
   EXPECT_TRUE(context.zenz_preceding_text().empty());
   EXPECT_FALSE(context.has_zenz_following_text());
   EXPECT_EQ([mock_client_ getCounter:"attributedSubstringFromRange:"], 0);
+}
+
+TEST_F(MozcImkInputControllerTest, ZeroReportedLengthWithCaretUsesOnlyLeft) {
+  controller_.mode = commands::HIRAGANA;
+  config::Config config;
+  config.set_use_mitsume_unified_ranking(true);
+  config.set_use_live_conversion(true);
+  config.set_use_zenz_live_correction(true);
+  EXPECT_CALL(*mock_mozc_client_, GetConfig(NotNull()))
+      .WillOnce(DoAll(SetArgPointee<0>(config), Return(true)));
+  [controller_ handleConfig];
+  controller_.useZenzContextAcquisitionForTest = true;
+  [mock_client_ setAttributedString:[[NSAttributedString alloc] initWithString:@"食事の右"]];
+  mock_client_.reportZeroLength = YES;
+  mock_client_.expectedRange = NSMakeRange(3, 0);
+  commands::Output request, output;
+  request.set_zenz_preceding_text_request_length(24);
+  request.set_zenz_following_text_request_length(4);
+  output.set_consumed(true);
+  commands::Context sent;
+  EXPECT_CALL(*mock_mozc_client_, TestSendKeyWithContext(_, _, NotNull()))
+      .WillOnce(DoAll(SetArgPointee<2>(request), Return(true)));
+  EXPECT_CALL(*mock_mozc_client_, SendKeyWithContext(_, _, NotNull()))
+      .WillOnce(DoAll(SaveArg<1>(&sent), SetArgPointee<2>(output), Return(true)));
+  EXPECT_TRUE(SendKeyEvent(kVK_Tab, controller_, mock_client_));
+  EXPECT_EQ(sent.has_revision(), mitsume::MacNanoEnabled());
+  EXPECT_EQ(sent.has_preceding_text(), mitsume::MacNanoEnabled());
+  if (sent.has_revision()) EXPECT_EQ(sent.preceding_text(), "食事の");
+  EXPECT_EQ(sent.zenz_preceding_text(), "食事の");
+  EXPECT_FALSE(sent.has_zenz_following_text());
+  EXPECT_EQ([mock_client_ getCounter:"attributedSubstringFromRange:"],
+            [mock_client_ getCounter:"attributedSubstringFromRange:0:3"]);
+}
+
+TEST_F(MozcImkInputControllerTest, UnmeasuredLeftIsBoundedAndIndependent) {
+  [mock_client_ setAttributedString:[[NSAttributedString alloc] initWithString:@"0123456789食事の右"]];
+  mock_client_.reportZeroLength = YES;
+  mock_client_.expectedRange = NSMakeRange(13, 0);
+  commands::Context context;
+  EXPECT_TRUE([controller_ fillZenzSurroundingContext:&context client:(id)mock_client_
+                                      precedingLength:3 followingLength:2]);
+  EXPECT_EQ(context.zenz_preceding_text(), "食事の");
+  EXPECT_FALSE(context.has_zenz_following_text());
+  EXPECT_EQ([mock_client_ getCounter:"attributedSubstringFromRange:6:7"], 1);
+  context.Clear();
+  EXPECT_FALSE([controller_ fillZenzSurroundingContext:&context client:(id)mock_client_
+                                       precedingLength:0 followingLength:2]);
+  EXPECT_EQ([mock_client_ getCounter:"attributedSubstringFromRange:"], 1);
+}
+
+TEST_F(MozcImkInputControllerTest, UnmeasuredLeftRejectsInvalidSnapshots) {
+  [mock_client_ setAttributedString:[[NSAttributedString alloc] initWithString:@"食事の右"]];
+  mock_client_.reportZeroLength = YES;
+  auto reject = [&]() {
+    commands::Context context;
+    EXPECT_FALSE([controller_ fillZenzSurroundingContext:&context client:(id)mock_client_
+                                         precedingLength:8 followingLength:2]);
+    EXPECT_FALSE(context.has_zenz_preceding_text());
+    EXPECT_FALSE(context.has_zenz_following_text());
+  };
+  mock_client_.expectedRange = NSMakeRange(3, 1);
+  reject();
+  mock_client_.expectedRange = NSMakeRange(NSNotFound, 0);
+  reject();
+  EXPECT_EQ([mock_client_ getCounter:"attributedSubstringFromRange:"], 0);
+  mock_client_.expectedRange = NSMakeRange(3, 0);
+  mock_client_.truncatePrefix = YES;
+  reject();
+  mock_client_.truncatePrefix = NO;
+  mock_client_.moveAfterRead = YES;
+  reject();
+  mock_client_.moveAfterRead = NO;
+  mock_client_.expectedRange = NSMakeRange(50, 0);
+  reject();
 }
 
 TEST_F(MozcImkInputControllerTest, MitsumePrefixAndLiveRevision) {

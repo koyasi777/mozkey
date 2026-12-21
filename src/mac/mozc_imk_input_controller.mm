@@ -320,6 +320,37 @@ NSString *TrimIncompleteSurrogateEdges(NSString *text) {
   return [text substringWithRange:NSMakeRange(begin, end - begin)];
 }
 
+// Some IMK clients report zero document length even at a nonzero
+// insertion point. Only the interval strictly before that caret is known.
+// Do not infer the end of the document or read through a selection.
+std::optional<std::string> ReadLeftOfUnmeasuredCaret(
+    id<IMKTextInput> client, NSRange caret, NSUInteger budget) {
+  if (!client || caret.length != 0 || caret.location == 0 ||
+      caret.location >= static_cast<NSUInteger>(NSNotFound) || !budget) {
+    return std::nullopt;
+  }
+  const NSUInteger count = std::min(caret.location, budget);
+  const NSRange range = NSMakeRange(caret.location - count, count);
+  @try {
+    NSString *raw = [[client attributedSubstringFromRange:range] string];
+    if (!raw || [raw length] != count) return std::nullopt;
+    if (!NSEqualRanges(caret, [client selectedRange])) return std::nullopt;
+    // A leading low surrogate may be the far edge of our bounded window.
+    // A dangling high surrogate at the caret is not a safe suffix.
+    if (IsHighSurrogate([raw characterAtIndex:count - 1])) return std::nullopt;
+    NSString *text = TrimIncompleteSurrogateEdges(raw);
+    const char *bytes = [text UTF8String];
+    if (!bytes || !*bytes || std::char_traits<char>::length(bytes) !=
+                                [text lengthOfBytesUsingEncoding:NSUTF8StringEncoding]) {
+      return std::nullopt;
+    }
+    return std::string(bytes);
+  } @catch (NSException *exception) {
+    (void)exception;
+    return std::nullopt;
+  }
+}
+
 }  // namespace
 
 @implementation MozcImkInputController
@@ -1333,6 +1364,12 @@ NSString *TrimIncompleteSurrogateEdges(NSString *text) {
   if (selectedRange.location == NSNotFound || selectedRange.length == NSNotFound) {
     return false;
   }
+  if (useMitsume_ && totalLength == 0 && selectedRange.location > 0) {
+    const auto prefix = ReadLeftOfUnmeasuredCaret(client, selectedRange, kMaxSurroundingLength);
+    if (!prefix) return NO;
+    context->set_preceding_text(*prefix);
+    return YES;
+  }
   if (selectedRange.location > static_cast<NSUInteger>(totalLength) ||
       selectedRange.length > static_cast<NSUInteger>(totalLength) - selectedRange.location) {
     return NO;
@@ -1378,6 +1415,21 @@ NSString *TrimIncompleteSurrogateEdges(NSString *text) {
   if (selectedRange.location == NSNotFound ||
       selectedRange.length == NSNotFound) {
     return false;
+  }
+
+  if (totalLength == 0 && selectedRange.location > 0) {
+    if (!precedingLength || selectedRange.length != 0 ||
+        selectedRange.location >= static_cast<NSUInteger>(NSNotFound)) return NO;
+    // Compute the existing Zenz budget over the known prefix only. The
+    // following field must remain absent, even for a bidirectional request.
+    const auto left = mozc::mac::GetZenzContextNativeRanges(
+        selectedRange.location, selectedRange.location, 0, precedingLength, 0);
+    if (!left || !left->preceding) return NO;
+    const auto prefix = ReadLeftOfUnmeasuredCaret(client, selectedRange, left->preceding->length);
+    if (!prefix) return NO;
+    context->set_zenz_preceding_text(
+        mozc::mac::TakeTrailingZenzContextCharacters(*prefix, precedingLength));
+    return YES;
   }
 
   const std::optional<mozc::mac::ZenzContextNativeRanges> ranges =
