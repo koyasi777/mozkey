@@ -26,7 +26,6 @@ filegroup(
     name = "runtime",
     srcs = select({
         ":enabled": [
-            ":cpu_licenses",
             "licenses/ggml-LICENSE.txt",
             "licenses/mitsume-engine-LICENSE.txt",
             "mozkey_mitsume_worker",
@@ -35,6 +34,7 @@ filegroup(
             "nano/config.json",
             "nano/model.safetensors",
             "nano/vocab.json",
+            ":cpu_licenses",
         ],
         "//conditions:default": [],
     }),
