@@ -1,8 +1,8 @@
 // Copyright 2026 Mozkey contributors
 // SPDX-License-Identifier: BSD-3-Clause
 
-// Appended to a private build copy of mitsume-ggml. Mozc already provides
-// the paths, so only the vocabulary and the shared character LM are needed.
+// Modified by Mozkey contributors: added direct scoring to mitsume-ggml.
+// Mozc provides the paths. Only the vocabulary and shared character LM are needed.
 pub struct DirectRuntime {
     vocab: Vocab,
     lm: LmHolder,

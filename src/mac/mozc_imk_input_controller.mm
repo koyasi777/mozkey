@@ -1384,13 +1384,18 @@ std::optional<std::string> ReadLeftOfUnmeasuredCaret(
 
 - (BOOL)fillSurroundingContext:(mozc::commands::Context *)context client:(id<IMKTextInput>)client {
   NSInteger totalLength = [client length];
-  if (totalLength < 0 || (totalLength == 0 && !useMitsume_) ||
-      totalLength > kGenericSurroundingTextClientLengthLimit) {
+  const bool overLimit = totalLength > kGenericSurroundingTextClientLengthLimit;
+  if (totalLength < 0 || totalLength == NSNotFound ||
+      (!useMitsume_ && (totalLength == 0 || overLimit))) {
     return false;
   }
   NSRange selectedRange = [client selectedRange];
   if (selectedRange.location == NSNotFound || selectedRange.length == NSNotFound) {
     return false;
+  }
+  // A caret at the start needs no substring, even in a long document.
+  if (overLimit && (selectedRange.location != 0 || selectedRange.length != 0)) {
+    return NO;
   }
   if (useMitsume_ && totalLength == 0 && selectedRange.location > 0) {
     const auto prefix = ReadLeftOfUnmeasuredCaret(client, selectedRange, kMaxSurroundingLength);
@@ -1539,6 +1544,15 @@ std::optional<std::string> ReadLeftOfUnmeasuredCaret(
     }
   }
 
+  // The validated native ranges must describe an empty document, not a
+  // selection spanning the document or a read that returned empty text.
+  // Keep both explicit Zenz fields intact, including their fallback veto.
+  if (useMitsume_ && succeeded && totalLength == 0 &&
+      selectedRange.location == 0 && selectedRange.length == 0 &&
+      precedingLength > 0 && followingLength > 0 && context->has_revision() &&
+      context->has_preceding_text() && context->preceding_text().empty()) {
+    context->set_verified_empty_surroundings(true);
+  }
   return succeeded;
 }
 

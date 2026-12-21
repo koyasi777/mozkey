@@ -1,6 +1,6 @@
 # Mitsume で Mozc の文脈判断を強化する
 
-Windows x64 と macOS の Mitsume Nano 同梱開発版で利用できる。入力補助の独立した設定で、既定はオフ。保存キーは `use_mitsume_unified_ranking` を維持する。ライブ変換のオン・オフにかかわらず最初の変換表示に適用する。自動変換が有効な間は停止する。Zenz ライブ補正の設定とは独立している。
+Windows x64 と macOS の Mitsume Nano 同梱開発版で利用できる。入力補助の独立した設定で、同梱版の既定はオン。保存キーは `use_mitsume_unified_ranking` を維持する。ライブ変換のオン・オフにかかわらず最初の変換表示に適用する。自動変換が有効な間は停止する。Zenz ライブ補正の設定とは独立している。
 
 対象はかなと長音、かなの間にある同一幅の数字1組（3桁以内）で、全体が64文字以内の読み。
 
@@ -115,6 +115,10 @@ flowchart TD
 
 初回変換と表示後の補正を独立して設定できるため、候補の選択だけを強化する使い方と、追加のライブ補正まで行う使い方を選べる。最初に表示する Mozc の変換結果には、間に合った Mitsume の採点が既に反映されている。Zenz はその後にライブ補正を行う。補正の表示を取り消すと保存していた Mozc の結果に戻る。Zenz 待ちの表示を保留する設定もこの順序を変えない。手動変換では Zenz の待ち時間を追加しない。
 
+文頭で確認できた空の左文脈は採点に使える。Zenz の左右両方に空文字列が明示された場合は、周辺文字列の利用を禁止した入力と区別するため、クライアントが空の範囲と選択なしを確認したときだけ `Context.verified_empty_surroundings` を送る。通常の左文脈が明示的に空で、通常の右文脈にも文字がないことを Session が照合する。Zenz 用の値はそのまま維持する。確認情報がない旧クライアントや IMM32 経由では従来どおり両側の明示的な空を拒否する。Zenz 専用の文脈を要求しない場合は、通常の左文脈だけで従来どおり判定する。
+
+macOS では文書長、選択開始位置、選択長がすべて 0 のときだけ空の範囲を確認する。Windows では通常の TSF 読み取りで選択文字列が空であり、通常と拡張の両方で入力欄の属性を取得でき、保護対象でなく、変換中でなく、左右の取得結果がともに空の場合に限る。確認のために本文を追加取得しない。
+
 TSF が未確定文字列を左文脈に含めて返す場合、直前に画面に出ていた文字列と照合する。Zenz 待ちで表示を保留している間は保留中の表示、補正を表示した後は補正結果を使う。照合できた場合に限り、入力開始時の左文脈を引き継ぐ。表示保留中の初回 Space は変換結果を表示する。Mitsume の応答が間に合ったかどうかで、候補一覧を開く操作には切り替えない。
 
 ## 文節履歴と順位の保護
@@ -134,7 +138,7 @@ Mozc の履歴による順位と最終利用時刻の計算、保存キー、記
 
 ## 信頼境界と残る確認
 
-- SEC-001〜009、014、016。既存のサーバーから、明示的に有効化されたときだけインストール先のWorkerを子プロセスとして起動する。TIPは遅延コマンドに現在のフォーカス世代とプライベート指定を添える。追加の文書読み取りは行わない。Workerの実行パスはサーバーのインストール先と実行モジュールの照合に基づく。パイプの両端を親が準備し、継承ハンドルを限定し、専用ジョブで管理する。起動・通信・形式検査に失敗したら通常変換を継続する。
+- SEC-001〜009、014、016。既存のサーバーから、設定が有効で採点条件を満たしたときだけインストール先のWorkerを子プロセスとして起動する。TIPは遅延コマンドに現在のフォーカス世代とプライベート指定を添える。追加の文書読み取りは行わない。Workerの実行パスはサーバーのインストール先と実行モジュールの照合に基づく。パイプの両端を親が準備し、継承ハンドルを限定し、専用ジョブで管理する。起動・通信・形式検査に失敗したら通常変換を継続する。
 - SEC-010、011、013。シークレット、プライベート、非通常欄、学習制限、フォーカス不一致などで使用しない。入力中の読みはサーバー内で長さと種類を検査する。左文脈は既存のフィルターを通した末尾最大24文字に限る。候補は表示表記のみを最大8件渡す。変換対象の読み、右文脈、ユーザー辞書の登録内容、個人履歴のレコードは渡さない。候補には通常の変換履歴に基づく順序や入力に由来する情報が含まれ得る。外部通信と入力ログは追加しない。応答は表記の生成やコマンド実行には使わない。
 - SEC-013。返答のサイズ、プロトコル版、要求ID、候補列、件数、得点の有限性を検査する。サーバーが受け取るのは候補ごとの得点だけであり、適用する候補はサーバー内で保持したものに限る。
 - SEC-015、017〜020。一般配布向けの判断は保留。Windowsでのサンドボックス内起動、署名・実体・ACL・ライセンス、障害時の回復と終了、同一フォーカス内で外部編集された場合の遅延コールバック、実機のIME操作・遅延・精度、MSIの検証が必要。準備スクリプトでのファイル照合は実行時の署名やACLの検証を代替しない。標準MSIへのモデル追加、任意モデル指定、独自の個人学習は範囲外。
@@ -142,6 +146,10 @@ Mozc の履歴による順位と最終利用時刻の計算、保存キー、記
 ## ビルドと確認
 
 Mozc が候補経路を用意するため、Worker は Mitsume の文字言語モデルによる直接採点だけを行う。`DirectRuntime` は Nano の `config.json`、`vocab.json`、`model.safetensors` を開き、上流の語彙・共有言語モデル・順方向と逆方向のバッチ評価を使う。候補生成用の `lexicon.dict` と `english.dat` は読み込まず、同梱もしない。Mozc の辞書、履歴、候補の選択規則、通信形式（V2）は従来どおり。
+
+### 設定と更新
+
+同梱版のビルド条件を ConfigHandler でも参照し、未設定時と設定初期化時にオンを適用する。通常版とリクエスト用の protobuf の既定値はオフのまま。旧版でオフにすると値が削除されたため、未設定と区別できない。更新後はオフも明示的に保存する。通常版で設定欄を非表示にした場合は、他の項目を保存してもこの値を変更しない。
 
 ### Worker の再ビルド
 
@@ -163,6 +171,7 @@ Nano はリビジョン `5a215cb9b37b307a8c61a879e15b4e9a82296b9a` の上記3フ
 python .\tools\mitsume\build_worker.py `
   --engine $engine `
   --nano "$HOME\dev\mitsume-models\mitsume-v1-nano-5a215cb9" `
+  --licenses .\licenses `
   --output .\mozkey_mitsume_worker_direct_v2.exe
 ```
 
@@ -170,9 +179,13 @@ python .\tools\mitsume\build_worker.py `
 
 ### Windows での同梱
 
-Nano 同梱の Windows x64 開発用 MSI（`--define=mozkey_mitsume_nano=1`）では、辞書を必要とする旧 V2 Worker の混入を防ぐため、ビルド入力を `src/win32/installer/mitsume/mozkey_mitsume_worker_direct_v2.exe` とする。同じディレクトリの `nano/` には上記3ファイルと LICENSE、README.md を、`licenses/` には Mitsume と ggml のライセンスを置く。インストール後の名前は `mozkey_mitsume_worker.exe`。標準 MSI には同梱しない。
+Nano 同梱の Windows x64 開発用 MSI（`--define=mozkey_mitsume_nano=1`）では、辞書を必要とする旧 V2 Worker の混入を防ぐため、ビルド入力を `src/win32/installer/mitsume/mozkey_mitsume_worker_direct_v2.exe` とする。同じディレクトリの `nano/` には上記3ファイルと LICENSE、README.md を、`licenses/` には上記の新規出力ディレクトリの3ファイルを置く（エンジン、ggml、Mitsume-notices.txt）。インストール後の名前は `mozkey_mitsume_worker.exe`。標準 MSI には同梱しない。
 
 候補の準備は入力スレッドで行うため、途中入力の処理時間とラティスを保持する期間は実機でも計測する。固定入力によるセッション試験では、稼働中の TSF、実際のキー間隔、Zenz の実応答、Windows 上のプロセス起動を網羅しない。
+
+### 配布物の表記
+
+[Third-party notices](../../THIRD_PARTY_NOTICES.md) を参照。Worker のビルドに使う Cargo のキャッシュに、固定版 Cargo.lock の各 .crate が必要。通常の cargo fetch --locked で取得できる。依存更新時にはロックの差分とライセンス条件を確認し、notices.py の検査とテストも更新する。macOS の検証はステージング済みの一覧と配布物を照合する。Windows では MSI 展開後に licenses/ の3ファイルをビルド出力と照合する。
 
 ### macOS
 
@@ -182,13 +195,13 @@ Nano 同梱の Windows x64 開発用 MSI（`--define=mozkey_mitsume_nano=1`）�
 python3 tools/mitsume/stage_macos.py
 python3 -m unittest discover -s tools/mitsume -p test_macos.py
 cd src
-options=(--config=oss_macos --config=release_build --macos_cpus="$(uname -m)"
+mozkey_bazel_flags=(--config=oss_macos --config=release_build --macos_cpus="$(uname -m)"
          --define=macos_mitsume_runtime=1 --define=MOZKEY_INSTALLABLE=1)
-bazelisk test "${options[@]}" --test_output=errors \
+bazelisk test "${mozkey_bazel_flags[@]}" --test_output=errors \
   //mitsume:nano_process_test //mitsume:worker_test \
   //engine:mitsume_ranking_test //engine:mitsume_conversion_test \
   //session:session_test //mac:mozc_imk_input_controller_test
-bazelisk build "${options[@]}" //mac:package //mitsume:nano_process_test
+bazelisk build "${mozkey_bazel_flags[@]}" //mac:package //mitsume:nano_process_test
 python3 ../tools/mitsume/verify_macos.py bazel-bin/mac/Mozc.pkg \
   bazel-bin/mitsume/nano_process_test
 ```
@@ -203,7 +216,7 @@ python3 ../tools/mitsume/verify_macos.py bazel-bin/mac/Mozc.pkg \
 
 IMK が文書長を 0 と報告し、空の選択範囲の位置が正の場合、カーソル直前の範囲だけを取得する。Mitsume は通常の上限、Zenz は事前要求の左側の上限を守る。取得後の選択位置が変化した場合、要求長に満たない場合や例外時は取得失敗とする。右側は不明のままとし、空文字列を設定しない。
 
-IMK は未確定文字列のない時点で取得した通常の左文脈（最大20 UTF-16コード単位）を同じクライアントの変換中だけ再利用する。文頭では空の文脈も有効。取得非対応のアプリ、範囲が無効な場合、既存の文書長制限（1,000 UTF-16コード単位）を超える場合は採点を見送る。追加の本文取得や Zenz 専用文脈の流用はしない。フォーカス変更や Secure Event Input への移行時に無効化する。遅延ライブ変換は現在のフォーカス世代だけを送る。入力対象や履歴の制限、左文脈のフィルター、採点結果の採否は共通の Session が判定する。
+IMK は未確定文字列のない時点で取得した通常の左文脈（最大20 UTF-16コード単位）を同じクライアントの変換中だけ再利用する。文頭で選択がなければ、文書長が 1,000 UTF-16 コード単位を超えても本文を読まずに空の左文脈を使う。それ以外では従来の文書長制限を維持する。取得非対応のアプリや無効な範囲では採点を見送る。追加の本文取得や Zenz 専用文脈の流用はしない。フォーカス変更や Secure Event Input への移行時に無効化する。遅延ライブ変換は現在のフォーカス世代だけを送る。入力対象や履歴の制限、左文脈のフィルター、採点結果の採否は共通の Session が判定する。
 
 SEC-001、002、004〜008、010、011、013、014、016 に関し、既存の IMK と Converter 間の通信を維持する。実行中の Converter のパスを確認し、システムにインストールされた Mozc.app の `Contents/Resources/MitsumeRuntime` 配下を使う。実行時のパス、所有者、モード、ファイル種別の確認とパッケージ検証時の署名・ハッシュ照合は別の検査。Worker の標準入出力には親子間の無名の Unix ソケットペアを使い、標準エラーは破棄する。ネットワークの待受や任意のモデルパス指定は追加しない。起動の応答期限は5秒、採点通信は往復1秒。推論を待つのは非同期スレッドだけで、初回変換に間に合わなければ通常変換を続ける。
 
@@ -220,4 +233,5 @@ python3 ../tools/mitsume/verify_macos.py --installed bazel-bin/mitsume/nano_proc
 1. 「入力補助」で自動変換をオフ、Mitsume をオンにして適用する。最初は Zenz とライブ変換をオフにする。
 2. TextEdit の新規文書で一度変換して起動を済ませる。続けて「しゃしんをとる」「きゅうかをとる」「くるま1だい」を入力し、末尾で少し間を置いて Space を押す。変換中に候補が勝手に入れ替わらないことを確認する。学習履歴などにより出力は変わる。
 3. 「食事の」「川に架かる」をそれぞれ先に確定して「はし」を入力する。ライブ変換のオン・オフ、設定済みのブラウザでも同じ操作を行う。Zenz 同梱時は補正と補正の取り消しも試す。
-4. 変換途中で入力先を切り替え、古い候補が別の入力欄に出ないことを確認する。実機での変換結果だけから採点の有無は断定できない。実際の Converter による子プロセス起動、待ち時間、入力先ごとの Secure Event Input 通知と、同一フォーカス内で外部から文書が編集された場合の挙動は個別に確認する。
+4. ライブ変換をオンにし、Zenz ライブ補正のオン・オフそれぞれで、空の文書と既存文書の先頭に「あい」を入力する。右文脈の利用をオンにした場合も試す。
+5. 変換途中で入力先を切り替え、古い候補が別の入力欄に出ないことを確認する。実機での変換結果だけから採点の有無は断定できない。実際の Converter による子プロセス起動、待ち時間、入力先ごとの Secure Event Input 通知と、同一フォーカス内で外部から文書が編集された場合の挙動は個別に確認する。

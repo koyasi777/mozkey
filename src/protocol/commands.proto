@@ -562,6 +562,12 @@ message Context {
   // This is not a persistent preference or a conversion/learning parameter.
   optional uint32 app_owned_candidate_page_size = 1006 [default = 0];
 
+  // Both explicit empty Zenz fields came from a verified empty surrounding
+  // range with no selection. Only Mitsume may use this distinction, and only
+  // with a present, empty generic prefix. Never set for an access veto,
+  // fallback or failed read. This does not change Zenz fallback semantics.
+  optional bool verified_empty_surroundings = 1007 [default = false];
+
   // If this is true, suggestion feature is disabled regardless the
   // configuration.  If this is false, suggestion feature is followed
   // by the user's configuration.  If you want to omit interim

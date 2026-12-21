@@ -105,21 +105,28 @@ class PackageTest(unittest.TestCase):
         asset.parent.mkdir()
         asset.write_bytes(b"{}")
         (self.root / "licenses").mkdir()
+        notice = self.root / "licenses" / stage.notices.NAME
+        notice.write_bytes(b"notices")
+        notice_sha = stage.digest(notice)
         with mock.patch.object(stage.mw, "NANO_FILES", {"config.json": stage.digest(asset)}), \
                 mock.patch.object(stage, "LICENSES", {}):
-            stage.validate_assets(self.root)
+            stage.validate_assets(self.root, notice_sha)
+            notice.write_bytes(b"changed")
+            with self.assertRaises(ValueError):
+                stage.validate_assets(self.root, notice_sha)
+            notice.write_bytes(b"notices")
             extra = asset.parent / "lexicon.dict"
             extra.touch()
             with self.assertRaises(ValueError):
-                stage.validate_assets(self.root)
+                stage.validate_assets(self.root, notice_sha)
             extra.unlink()
             asset.write_bytes(b"changed")
             with self.assertRaises(ValueError):
-                stage.validate_assets(self.root)
+                stage.validate_assets(self.root, notice_sha)
             asset.unlink()
             asset.symlink_to(self.xml)
             with self.assertRaises(ValueError):
-                stage.validate_assets(self.root)
+                stage.validate_assets(self.root, notice_sha)
 
 
 if __name__ == "__main__":

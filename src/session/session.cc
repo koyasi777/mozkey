@@ -5764,9 +5764,17 @@ std::optional<mitsume::Query> Session::MitsumeQuery(
   const bool delayed =
       input.type() == commands::Input::SEND_COMMAND &&
       input.command().type() == commands::SessionCommand::APPLY_LIVE_CONVERSION;
-  const auto unavailable = [](const commands::Context& ctx) {
-    return ctx.has_zenz_preceding_text() && ctx.zenz_preceding_text().empty() &&
-           ctx.has_zenz_following_text() && ctx.zenz_following_text().empty();
+  const auto unavailable = [&client](const commands::Context& ctx) {
+    if (!ctx.has_zenz_preceding_text() || !ctx.zenz_preceding_text().empty() ||
+        !ctx.has_zenz_following_text() || !ctx.zenz_following_text().empty()) {
+      return false;
+    }
+    // An explicit double empty is also used for a platform veto (e.g.
+    // IMM32). Check each snapshot independently. A verified empty range
+    // must never authorize sending text from a different snapshot.
+    return !ctx.verified_empty_surroundings() || !ctx.has_preceding_text() ||
+           !ctx.preceding_text().empty() || !ctx.following_text().empty() ||
+           !client.preceding_text().empty();
   };
   if (!client.has_preceding_text() || unavailable(client) || unavailable(now) ||
       (!delayed && !now.has_preceding_text()) ||

@@ -13,6 +13,31 @@ Platform-specific notices for bundled Zenz runtime and model files are maintaine
 These notices cover the bundled Zenz GGUF model, llama.cpp / ggml runtime
 components, and the local inference privacy note.
 
+### Mitsume Nano development builds
+
+Only builds that opt into the Nano payload include the scoring worker and model.
+Look under `mitsume/licenses/` on Windows or
+`Mozc.app/Contents/Resources/MitsumeRuntime/licenses/` on macOS.
+
+- [mitsume-engine](https://github.com/sizumita/mitsume-engine/tree/0aa24b877a9fb38aed7cc577715f8633f8ad75d5)
+  (Apache-2.0, sizumita). Mozkey adds direct character LM scoring to
+  `mitsume-ggml/src/lib.rs` and supplies the worker. The license is in
+  `mitsume-LICENSE.txt` on Windows and `mitsume-engine-LICENSE.txt` on macOS.
+- [Mitsume v1 Nano](https://huggingface.co/sizumita/mitsume-v1-nano/tree/5a215cb9b37b307a8c61a879e15b4e9a82296b9a)
+  (Apache-2.0, sizumita). The adjacent `nano/` directory contains the original
+  weights, configuration, vocabulary, LICENSE and README.md. The conversion
+  dictionaries `lexicon.dict` and `english.dat` are excluded.
+- [ggml](https://github.com/ggml-org/ggml/tree/4b326040f9303c302abf1ab9703261be2286b167)
+  (MIT, the ggml authors). See `ggml-LICENSE.txt`.
+- On Apple Silicon, Mozkey changes the engine's CMake input to select a local
+  [KleidiAI](https://github.com/ARM-software/kleidiai/tree/c80157210987eedaab2509638ef5e15950c53a8c)
+  checkout. See `kleidiai-Apache-2.0.txt`, `kleidiai-BSD-3-Clause.txt` and
+  the source attributions in `Mitsume-notices.txt`.
+
+[The notice generator](tools/mitsume/notices.py) includes the Mozkey BSD terms,
+modification notes and license files from the locked Rust registry archives
+in `Mitsume-notices.txt`. Its inventory includes build dependencies.
+
 ## Qt Base
 
 Mozkey uses Qt Base under LGPLv3. Both LGPLv3 and GPLv3 license texts

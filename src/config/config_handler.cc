@@ -361,6 +361,11 @@ void ApplyMozkeyProductDefaults(Config* config) {
   if (!config->has_direct_commit_key()) {
     config->set_direct_commit_key(kMozkeyDefaultDirectCommitKey);
   }
+#ifdef MOZKEY_MITSUME_DEFAULT_ON
+  if (!config->has_use_mitsume_unified_ranking()) {
+    config->set_use_mitsume_unified_ranking(true);
+  }
+#endif  // MOZKEY_MITSUME_DEFAULT_ON
   if (!config->has_use_zenz_live_correction()) {
     config->set_use_zenz_live_correction(true);
   }

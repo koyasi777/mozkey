@@ -13,10 +13,11 @@ import subprocess
 import tempfile
 
 import build_worker as mw
+import notices
 
 STAGE = mw.TOOLS.parents[1] / "src/mac/installer/mitsume_runtime"
 # ggml at 4b326040 selects KleidiAI v1.32.0 on Apple Silicon.
-KLEIDIAI = "c80157210987eedaab2509638ef5e15950c53a8c"
+KLEIDIAI = notices.KLEIDIAI
 LICENSES = {
     "mitsume-engine-LICENSE.txt": mw.NANO_FILES["LICENSE"],
     "ggml-LICENSE.txt": "94f29bbed6a22c35b992c5c6ebf0e7c92f13b836b90f36f461c9cf2f0f1d010d",
@@ -83,14 +84,18 @@ def prepare_kleidiai(source, cache, offline):
     original = cmake.read_text(encoding="utf-8")
     anchor = 'add_subdirectory("${MITSUME_ENGINE_ROOT}/third_party/ggml"'
     require(original.count(anchor) == 1, "Unexpected upstream ggml integration")
-    local = ('set(FETCHCONTENT_SOURCE_DIR_KLEIDIAI '
+    local = ('# Modified by Mozkey contributors: use a pinned local KleidiAI copy.\n'
+             'set(FETCHCONTENT_SOURCE_DIR_KLEIDIAI '
              '"${MITSUME_ENGINE_ROOT}/third_party/kleidiai" CACHE PATH "" FORCE)\n'
              'set(FETCHCONTENT_FULLY_DISCONNECTED ON CACHE BOOL "" FORCE)\n')
     cmake.write_text(original.replace(anchor, local + anchor), encoding="utf-8")
 
 
-def validate_assets(runtime):
-    for folder, hashes in (("nano", mw.NANO_FILES), ("licenses", LICENSES)):
+def validate_assets(runtime, notice_hash=None):
+    if notice_hash is None:
+        notice_hash = digest(STAGE / "licenses" / notices.NAME)
+    licenses = {**LICENSES, notices.NAME: notice_hash}
+    for folder, hashes in (("nano", mw.NANO_FILES), ("licenses", licenses)):
         parent = runtime / folder
         require(not parent.is_symlink() and set(p.name for p in parent.iterdir()) == set(hashes),
                 f"Unexpected {folder} contents")
@@ -136,7 +141,10 @@ def stage(cache, offline):
             for name in ("Apache-2.0.txt", "BSD-3-Clause.txt"):
                 shutil.copyfile(src / "third_party/kleidiai/LICENSES" / name,
                                 licenses / ("kleidiai-" + name))
-        validate_assets(root)
+        content = notices.render(src, mw.ENGINE, mw.GGML, mw.NANO)
+        notice_hash = hashlib.sha256(content).hexdigest()
+        (licenses / notices.NAME).write_bytes(content)
+        validate_assets(root, notice_hash)
         # Files are individually replaced only after both Rust tests pass.
         # The executable is the last file published.
         for folder in ("nano", "licenses"):
@@ -151,7 +159,7 @@ def stage(cache, offline):
                     shutil.copyfile(path, output)
                     output.chmod(0o644)
                     output.replace(STAGE / folder / path.name)
-            validate_assets(STAGE)
+            validate_assets(STAGE, notice_hash)
             output = Path(temp) / mw.WORKER
             shutil.copyfile(binary, output)
             output.chmod(0o755)
