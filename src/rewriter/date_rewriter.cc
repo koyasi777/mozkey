@@ -38,14 +38,17 @@
 #include "rewriter/date_rewriter.h"
 
 #include <algorithm>
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
+#include <istream>
 #include <iterator>
 #include <limits>
 #include <memory>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -62,6 +65,7 @@
 #include "absl/time/time.h"
 #include "absl/types/span.h"
 #include "base/clock.h"
+#include "base/config_file_stream.h"
 #include "base/date_util.h"
 #include "base/japanese_util.h"
 #include "base/number_util.h"
@@ -78,11 +82,13 @@
 #include "protocol/config.pb.h"
 #include "request/conversion_request.h"
 #include "request/options.h"
+#include "rewriter/date_format_history.h"
 #include "rewriter/rewriter_interface.h"
 
 namespace mozc {
 namespace {
 using ::mozc::date_rewriter_internal::DateCandidate;
+using ::mozc::date_rewriter_internal::DateFormat;
 
 enum {
   YEAR,
@@ -881,10 +887,6 @@ absl::CivilMinute GetCivilMinuteWithDiff(int type, int diff,
                                          absl::TimeZone tz) {
   const absl::Time at = Clock::GetAbslTime();
 
-  if (type == DATE) {
-    const absl::CivilDay c_day = absl::ToCivilDay(at, tz) + diff;
-    return absl::CivilMinute(c_day);
-  }
   if (type == MONTH) {
     const absl::CivilMonth c_mon = absl::ToCivilMonth(at, tz) + diff;
     return absl::CivilMinute(c_mon);
@@ -893,30 +895,16 @@ absl::CivilMinute GetCivilMinuteWithDiff(int type, int diff,
     const absl::CivilYear c_year = absl::ToCivilYear(at, tz) + diff;
     return absl::CivilMinute(c_year);
   }
-  if (type == WEEKDAY) {
-    const absl::CivilDay c_day = absl::ToCivilDay(at, tz);
-    const int weekday = static_cast<int>(absl::GetWeekday(c_day));
-    const int weekday_diff = (diff + 7 - weekday) % 7;
-    return c_day + weekday_diff;
-  }
-
   return absl::ToCivilMinute(at, tz);
 }
 
 std::vector<std::string> GetConversions(
     const DateRewriter::DateData& data,
-    absl::Span<const std::string> extra_date_formats,
     absl::Span<const std::string> extra_datetime_formats) {
   std::vector<std::string> results;
   const absl::TimeZone tz = Clock::GetTimeZone();
   const absl::CivilMinute cm = GetCivilMinuteWithDiff(data.type, data.diff, tz);
 
-  if (data.type == DATE) {
-    const absl::Time at = absl::FromCivil(cm, tz);
-    for (const absl::string_view date_format : extra_date_formats) {
-      results.push_back(absl::FormatTime(date_format, at, tz));
-    }
-  }
   if (data.type == DATE_AND_CURRENT_TIME) {
     const absl::Time at = absl::FromCivil(cm, tz);
     for (const absl::string_view datetime_format : extra_datetime_formats) {
@@ -925,50 +913,6 @@ std::vector<std::string> GetConversions(
   }
 
   switch (data.type) {
-    case DATE:
-    case WEEKDAY: {
-      // Keep each weekday variant next to its date representation.  The
-      // WEEKDAY path retains its compact, legacy candidates.
-      std::vector<std::string> date_formats =
-          DateRewriter::ConvertDateWithYear(cm.year(), cm.month(), cm.day());
-      const absl::string_view weekday =
-          date_util::GetShortWeekdayString(absl::GetWeekday(cm));
-      for (size_t i = 0; i < date_formats.size(); ++i) {
-        results.push_back(std::move(date_formats[i]));
-        if (data.type != DATE) {
-          continue;
-        }
-        if (i == 0) {
-          results.push_back(absl::StrFormat("%d/%02d/%02d(%s)", cm.year(),
-                                            cm.month(), cm.day(), weekday));
-          results.push_back(absl::StrFormat("%d/%02d/%02d（%s）", cm.year(),
-                                            cm.month(), cm.day(), weekday));
-          results.push_back(absl::StrFormat("%d月%d日(%s)", cm.month(),
-                                            cm.day(), weekday));
-          results.push_back(absl::StrFormat("%d月%d日（%s）", cm.month(),
-                                            cm.day(), weekday));
-        } else if (i == 2) {
-          results.push_back(absl::StrFormat("%d年%d月%d日(%s)", cm.year(),
-                                            cm.month(), cm.day(), weekday));
-          results.push_back(absl::StrFormat("%d年%d月%d日（%s）", cm.year(),
-                                            cm.month(), cm.day(), weekday));
-        }
-      }
-      std::vector<std::string> era;
-      if (DateRewriter::AdToEra(cm.year(), cm.month(), &era) && !era.empty()) {
-        results.push_back(
-            absl::StrFormat("%s年%d月%d日", era[0], cm.month(), cm.day()));
-        if (data.type == DATE) {
-          results.push_back(absl::StrFormat("%s年%d月%d日(%s)", era[0],
-                                            cm.month(), cm.day(), weekday));
-          results.push_back(absl::StrFormat("%s年%d月%d日（%s）", era[0],
-                                            cm.month(), cm.day(), weekday));
-        }
-      }
-      results.push_back(absl::StrFormat("%s曜日", weekday));
-      break;
-    }
-
     case CURRENT_WEEKDAY: {
       // Unlike an individual weekday name, "ようび" means the weekday of today,
       // not the matching dates in the current/next/previous weeks.
@@ -1018,82 +962,266 @@ std::vector<std::string> GetConversions(
     }
   }
 
-  if (data.type == DATE) {
-    // Extra user formats may coincide with a standard date representation.
-    std::vector<std::string> unique_results;
-    unique_results.reserve(results.size());
-    for (std::string& result : results) {
-      if (absl::c_find(unique_results, result) == unique_results.end()) {
-        unique_results.push_back(std::move(result));
-      }
-    }
-    return unique_results;
-  }
   return results;
 }
 
-void AppendDateCandidateIfMissing(
-    std::string candidate, absl::string_view description,
-    std::vector<DateCandidate>* results) {
-  if (candidate.empty()) {
-    return;
+enum class DateSource { kRelative, kWeekday, kExplicit, kMonthDay };
+
+std::string KanjiDateNumber(int value, bool digits = false) {
+  std::vector<NumberUtil::NumberString> forms;
+  if (digits) {
+    NumberUtil::ArabicToWideArabic(std::to_string(value), &forms);
+  } else {
+    NumberUtil::ArabicToKanji(std::to_string(value), &forms);
   }
-  const bool exists = std::any_of(
-      results->begin(), results->end(), [&](const DateCandidate& item) {
-        return item.candidate == candidate;
-      });
-  if (!exists) {
-    results->emplace_back(std::move(candidate), description);
+  const auto style = digits ? NumberUtil::NumberString::NUMBER_KANJI_ARABIC
+                            : NumberUtil::NumberString::NUMBER_KANJI;
+  for (auto& form : forms) {
+    if (form.style == style) return std::move(form.value);
+  }
+  return {};
+}
+
+// Generate each built-in surface and its stable ID together. Different input
+// paths share formats without conflating a date with its particular spelling.
+void AppendDate(const absl::CivilDay& day, DateSource source,
+                absl::string_view description,
+                absl::Span<const std::string> extra_date_formats,
+                std::vector<DateCandidate>* results) {
+  const int year = day.year();
+  const int month = day.month();
+  const int date = day.day();
+  const auto weekday = date_util::GetShortWeekdayString(absl::GetWeekday(day));
+  const auto add = [&](DateFormat format, std::string value) {
+    if (value.empty() || std::any_of(
+            results->begin(), results->end(), [&](const DateCandidate& item) {
+              return item.candidate == value;
+            })) {
+      return;
+    }
+    results->emplace_back(std::move(value), description);
+    results->back().format = format;
+  };
+  const auto with_weekday = [&](const std::string& value, DateFormat half,
+                                DateFormat full) {
+    add(half, absl::StrCat(value, "(", weekday, ")"));
+    add(full, absl::StrCat(value, "（", weekday, "）"));
+  };
+
+  if (!extra_date_formats.empty()) {
+    const absl::TimeZone tz = Clock::GetTimeZone();
+    const absl::Time time = absl::FromCivil(absl::CivilSecond(day), tz);
+    for (const auto& format : extra_date_formats) {
+      add(DateFormat::kNone, absl::FormatTime(format, time, tz));
+    }
+  }
+
+  const std::string md = absl::StrCat(month, "月", date, "日");
+  if (source == DateSource::kMonthDay) {
+    add(DateFormat::kMonthDay, md);
+    with_weekday(md, DateFormat::kMonthDayHalf, DateFormat::kMonthDayFull);
+    add(DateFormat::kShortSlash, absl::StrFormat("%02d/%02d", month, date));
+  }
+  const bool compact = source == DateSource::kWeekday;
+  const auto forms = DateRewriter::ConvertDateWithYear(year, month, date);
+  if (forms.size() == 3) {
+    const auto& slash = forms[0];
+    add(DateFormat::kSlash, slash);
+    if (!compact) {
+      with_weekday(slash, DateFormat::kSlashHalf, DateFormat::kSlashFull);
+    }
+    if (source == DateSource::kRelative) {
+      with_weekday(md, DateFormat::kMonthDayHalf, DateFormat::kMonthDayFull);
+    }
+    add(DateFormat::kHyphen, forms[1]);
+    const auto& western = forms[2];
+    add(DateFormat::kWestern, western);
+    if (!compact) {
+      with_weekday(western, DateFormat::kWesternHalf, DateFormat::kWesternFull);
+    }
+  }
+  const auto era = DateRewriter::AdToEra(year, month);
+  if (!era.empty()) {
+    const std::string japanese = absl::StrCat(era.front(), "年", md);
+    add(DateFormat::kEra, japanese);
+    if (!compact) {
+      with_weekday(japanese, DateFormat::kEraHalf, DateFormat::kEraFull);
+    }
+  }
+  if (source == DateSource::kRelative) {
+    add(DateFormat::kWeekday, absl::StrCat(weekday, "曜日"));
+    add(DateFormat::kMonthDay, md);
+  }
+
+  const std::string kanji_md =
+      absl::StrCat(KanjiDateNumber(month), "月", KanjiDateNumber(date), "日");
+  if (source == DateSource::kMonthDay) {
+    add(DateFormat::kKanjiMonthDay, kanji_md);
+  }
+  add(DateFormat::kKanjiWestern,
+      absl::StrCat(KanjiDateNumber(year, true), "年", kanji_md));
+  // ExpandYear emits a single 元 in the first year. In other years the
+  // numeric year is immediately followed by its kanji form.
+  if (!era.empty() && (era.front().ends_with("元") || era.size() >= 2)) {
+    const auto& kanji_era = era.front().ends_with("元") ? era[0] : era[1];
+    add(DateFormat::kKanjiEra, absl::StrCat(kanji_era, "年", kanji_md));
+  }
+  if (source == DateSource::kRelative) {
+    add(DateFormat::kKanjiMonthDay, kanji_md);
   }
 }
 
-std::vector<DateCandidate> GetWeekdayConversions(
+std::vector<DateCandidate> GetDateConversions(
     const DateRewriter::DateData& data,
     absl::Span<const std::string> extra_date_formats) {
-  DCHECK_EQ(data.type, WEEKDAY);
-
   const absl::TimeZone tz = Clock::GetTimeZone();
   const absl::CivilDay today = absl::ToCivilDay(Clock::GetAbslTime(), tz);
-  const int today_weekday = static_cast<int>(absl::GetWeekday(today));
-  const absl::CivilDay weekday_in_current_week =
-      today + (data.diff - today_weekday);
-
+  std::vector<DateCandidate> results;
+  if (data.type == DATE) {
+    AppendDate(today + data.diff, DateSource::kRelative, data.description,
+               extra_date_formats, &results);
+    return results;
+  }
+  const auto current =
+      today + (data.diff - static_cast<int>(absl::GetWeekday(today)));
   constexpr int kWeekOffsets[] = {0, 7, -7};
   constexpr absl::string_view kDescriptions[] = {
       "今週の日付", "来週の日付", "先週の日付"};
-
-  std::vector<DateCandidate> results;
   for (size_t i = 0; i < std::size(kWeekOffsets); ++i) {
-    const absl::CivilDay day = weekday_in_current_week + kWeekOffsets[i];
-    const absl::Time at = absl::FromCivil(
-        absl::CivilSecond(day.year(), day.month(), day.day(), 0, 0, 0), tz);
-
-    for (const absl::string_view date_format : extra_date_formats) {
-      AppendDateCandidateIfMissing(absl::FormatTime(date_format, at, tz),
-                                   kDescriptions[i], &results);
-    }
-    for (std::string conversion : DateRewriter::ConvertDateWithYear(
-             day.year(), day.month(), day.day())) {
-      AppendDateCandidateIfMissing(std::move(conversion), kDescriptions[i],
-                                   &results);
-    }
-
-    std::vector<std::string> era;
-    if (DateRewriter::AdToEra(day.year(), day.month(), &era) && !era.empty()) {
-      AppendDateCandidateIfMissing(
-          absl::StrFormat("%s年%d月%d日", era[0], day.month(), day.day()),
-          kDescriptions[i], &results);
-    }
+    AppendDate(current + kWeekOffsets[i], DateSource::kWeekday,
+               kDescriptions[i], extra_date_formats, &results);
   }
-
   return results;
+}
+
+std::unique_ptr<converter::Candidate> MakeDateCandidate(
+    const converter::Candidate& base, DateCandidate& date,
+    bool learn, bool vertical) {
+  auto candidate = CreateCandidate(base, std::move(date.candidate),
+                                   std::string(date.description));
+  if (learn && date.format != DateFormat::kNone) {
+    candidate->date_format_id = static_cast<uint8_t>(date.format);
+    candidate->date_vertical = vertical;
+  }
+  return candidate;
 }
 }  // namespace
 
+namespace {
+constexpr absl::string_view kHistoryFile = "user://date_format_v1.db";
+
+bool IsKanjiDate(DateFormat format) {
+  return format == DateFormat::kKanjiWestern ||
+         format == DateFormat::kKanjiEra ||
+         format == DateFormat::kKanjiMonthDay;
+}
+}  // namespace
+
+bool DateRewriter::CanUseHistory(const ConversionRequest& request) const {
+  return history_enabled_ &&
+         request.request_type() == ConversionRequest::CONVERSION &&
+         request.config().use_date_conversion() && !request.incognito_mode() &&
+         request.config().history_learning_level() != config::Config::NO_HISTORY &&
+         request.options().enable_user_history_for_conversion &&
+         !request.options().used_in_predictor_realtime_conversion &&
+         !request.options().reversible_external_learning &&
+         request.context().input_field_type() == commands::Context::NORMAL &&
+         request.composer().GetInputFieldType() == commands::Context::NORMAL;
+}
+
+bool DateRewriter::CanLearn(const ConversionRequest& request) const {
+  return CanUseHistory(request) && !request.context().is_private_input() &&
+         request.config().history_learning_level() ==
+             config::Config::DEFAULT_HISTORY;
+}
+
+void DateRewriter::RankDates(const ConversionRequest& request,
+                             std::vector<DateCandidate>* dates) const {
+  const bool vertical = request.context().vertical_writing();
+  const bool use_history = CanUseHistory(request);
+  // Keep each week together. User-defined DATE_FORMAT entries remain pinned
+  // at the beginning of their group, even if also generated by a built-in.
+  for (auto first = dates->begin(); first != dates->end();) {
+    const auto last = std::find_if(first, dates->end(), [&](const auto& item) {
+      return item.description != first->description;
+    });
+    const auto begin = std::find_if(first, last, [](const auto& item) {
+      return item.format != DateFormat::kNone;
+    });
+    const auto score = [&](DateFormat format) {
+      const int count = use_history ? history_.Score(format, vertical) : 0;
+      return 2 * count + (vertical && IsKanjiDate(format));
+    };
+    std::stable_sort(begin, last, [&](const auto& lhs, const auto& rhs) {
+      return score(lhs.format) > score(rhs.format);
+    });
+    first = last;
+  }
+}
+
+void DateRewriter::Finish(const ConversionRequest& request,
+                          const Segments& segments) {
+  if (!CanLearn(request)) return;
+  for (const Segment& segment : segments.conversion_segments()) {
+    if (segment.segment_type() != Segment::FIXED_VALUE ||
+        segment.candidates_size() == 0) {
+      continue;
+    }
+    const auto& selected = segment.candidate(0);
+    if (selected.date_format_id != 0 &&
+        (selected.attributes & converter::Attribute::RERANKED)) {
+      dirty_ |= history_.Record(selected.date_format_id, selected.date_vertical,
+                                segments.revert_id());
+    }
+  }
+}
+
+void DateRewriter::Revert(const Segments& segments) {
+  dirty_ |= history_.Revert(segments.revert_id());
+}
+
+void DateRewriter::DiscardRevert(const Segments& segments) {
+  history_.Discard(segments.revert_id());
+}
+
+void DateRewriter::Clear() {
+  if (!history_enabled_) return;
+  history_ = {};
+  dirty_ = true;
+  Sync();
+}
+
+bool DateRewriter::Sync() {
+  if (!dirty_) return true;
+  const auto& counts = history_.counts();
+  if (!ConfigFileStream::AtomicUpdate(
+          kHistoryFile, absl::string_view(counts.data(), counts.size()))) {
+    return false;
+  }
+  dirty_ = false;
+  return true;
+}
+
+bool DateRewriter::Reload() {
+  if (!history_enabled_) return true;
+  if (dirty_) return Sync();
+  history_ = {};
+  if (auto input = ConfigFileStream::OpenReadBinary(kHistoryFile)) {
+    std::array<char, date_rewriter_internal::DateFormatHistory::kBytes> bytes;
+    if (!input->read(bytes.data(), bytes.size()) ||
+        input->peek() != std::char_traits<char>::eof() ||
+        !history_.Load(std::string_view(bytes.data(), bytes.size()))) {
+      return false;
+    }
+  }
+  return true;
+}
+
 bool DateRewriter::RewriteDate(
-    Segment* segment, absl::Span<const std::string> extra_date_formats,
+    const ConversionRequest& request, Segment* segment,
+    absl::Span<const std::string> extra_date_formats,
     absl::Span<const std::string> extra_datetime_formats,
-    size_t& num_done_out) {
+    size_t& num_done_out) const {
   absl::string_view key = segment->key();
   auto rit = std::find_if(std::begin(kDateData), std::end(kDateData),
                           [&key](auto data) { return key == data.key; });
@@ -1103,11 +1231,12 @@ bool DateRewriter::RewriteDate(
 
   const DateData& data = *rit;
   std::vector<DateCandidate> conversions;
-  if (data.type == WEEKDAY) {
-    conversions = GetWeekdayConversions(data, extra_date_formats);
+  if (data.type == DATE || data.type == WEEKDAY) {
+    conversions = GetDateConversions(data, extra_date_formats);
+    RankDates(request, &conversions);
   } else {
     for (std::string conversion :
-         GetConversions(data, extra_date_formats, extra_datetime_formats)) {
+         GetConversions(data, extra_datetime_formats)) {
       conversions.emplace_back(std::move(conversion), data.description);
     }
   }
@@ -1133,14 +1262,13 @@ bool DateRewriter::RewriteDate(
   const converter::Candidate& base_cand = segment->candidate(cand_idx);
   std::vector<std::unique_ptr<converter::Candidate>> candidates;
   candidates.reserve(conversions.size());
+  const bool learn = CanLearn(request);
   for (DateCandidate& conversion : conversions) {
-    candidates.push_back(CreateCandidate(
-        base_cand, std::move(conversion.candidate),
-        std::string(conversion.description)));
+    candidates.push_back(MakeDateCandidate(
+        base_cand, conversion, learn, request.context().vertical_writing()));
   }
 
-  // Date candidates are too many, therefore highest candidate show at most 3rd.
-  // TODO(nona): learn date candidate even if the date is changed.
+  // Preserve the insertion point of the entire date block.
   const size_t min_idx = std::min<size_t>(3, end_idx);
   const size_t insert_idx = std::clamp(cand_idx + 1, min_idx, end_idx);
   segment->insert_candidates(insert_idx, std::move(candidates));
@@ -1680,66 +1808,10 @@ bool AppendFullDateCandidates(
     return false;
   }
 
-  const absl::TimeZone tz = Clock::GetTimeZone();
-  const absl::Time at =
-      absl::FromCivil(absl::CivilSecond(year, month, day, 0, 0, 0), tz);
-
-  for (const absl::string_view date_format : extra_date_formats) {
-    AppendDateCandidateIfMissing(absl::FormatTime(date_format, at, tz),
-                                 kDateDescription, results);
-  }
-
-  const absl::CivilDay civil_day(year, month, day);
-  const absl::string_view weekday_text =
-      date_util::GetShortWeekdayString(absl::GetWeekday(civil_day));
-  if (include_month_day_candidates) {
-    AppendDateCandidateIfMissing(absl::StrFormat("%d月%d日", month, day),
-                                 kDateDescription, results);
-    AppendDateCandidateIfMissing(
-        absl::StrFormat("%d月%d日(%s)", month, day, weekday_text),
-        kDateDescription, results);
-    AppendDateCandidateIfMissing(
-        absl::StrFormat("%d月%d日（%s）", month, day, weekday_text),
-        kDateDescription, results);
-    AppendDateCandidateIfMissing(absl::StrFormat("%02d/%02d", month, day),
-                                 kDateDescription, results);
-  }
-
-  std::vector<std::string> date_formats =
-      DateRewriter::ConvertDateWithYear(year, month, day);
-  for (size_t i = 0; i < date_formats.size(); ++i) {
-    AppendDateCandidateIfMissing(std::move(date_formats[i]), kDateDescription,
-                                 results);
-    if (i == 0) {
-      AppendDateCandidateIfMissing(
-          absl::StrFormat("%d/%02d/%02d(%s)", year, month, day, weekday_text),
-          kDateDescription, results);
-      AppendDateCandidateIfMissing(
-          absl::StrFormat("%d/%02d/%02d（%s）", year, month, day, weekday_text),
-          kDateDescription, results);
-    } else if (i == 2) {
-      AppendDateCandidateIfMissing(
-          absl::StrFormat("%d年%d月%d日(%s)", year, month, day, weekday_text),
-          kDateDescription, results);
-      AppendDateCandidateIfMissing(
-          absl::StrFormat("%d年%d月%d日（%s）", year, month, day, weekday_text),
-          kDateDescription, results);
-    }
-  }
-
-  std::vector<std::string> era;
-  if (DateRewriter::AdToEra(year, month, &era) && !era.empty()) {
-    AppendDateCandidateIfMissing(
-        absl::StrFormat("%s年%d月%d日", era[0], month, day), kDateDescription,
-        results);
-    AppendDateCandidateIfMissing(
-        absl::StrFormat("%s年%d月%d日(%s)", era[0], month, day, weekday_text),
-        kDateDescription, results);
-    AppendDateCandidateIfMissing(
-        absl::StrFormat("%s年%d月%d日（%s）", era[0], month, day, weekday_text),
-        kDateDescription, results);
-  }
-
+  AppendDate(absl::CivilDay(year, month, day),
+             include_month_day_candidates ? DateSource::kMonthDay
+                                          : DateSource::kExplicit,
+             kDateDescription, extra_date_formats, results);
   return true;
 }
 
@@ -1764,9 +1836,10 @@ bool RewriteConsecutiveEightDigits(
 }  // namespace
 
 bool DateRewriter::RewriteConsecutiveDigits(
-    const composer::ComposerData& composer,
+    const ConversionRequest& request,
     absl::Span<const std::string> extra_date_formats, int insert_position,
-    Segments* segments) {
+    Segments* segments) const {
+  const auto& composer = request.composer();
   if (segments->conversion_segments_size() != 1) {
     // This method rewrites a segment only when the segments has only
     // one conversion segment.
@@ -1832,6 +1905,11 @@ bool DateRewriter::RewriteConsecutiveDigits(
     return false;
   }
 
+  // Never reorder ambiguous two- to four-digit date/time alternatives.
+  if (!number_str || number_str->size() == 8) {
+    RankDates(request, &results);
+  }
+
   // An explicitly typed date is a strong surface-form signal.  Keep the
   // literal input first, then place the semantic date expansions immediately
   // after it.  This also restores '/' if the converter normalized it to '・'.
@@ -1891,9 +1969,10 @@ bool DateRewriter::RewriteConsecutiveDigits(
                                              : segment->meta_candidate(0);
   std::vector<std::unique_ptr<converter::Candidate>> candidates;
   candidates.reserve(results.size());
+  const bool learn = CanLearn(request);
   for (DateCandidate& result : results) {
-    candidates.push_back(CreateCandidate(top_cand, std::move(result.candidate),
-                                         std::string(result.description)));
+    candidates.push_back(MakeDateCandidate(
+        top_cand, result, learn, request.context().vertical_writing()));
   }
 
   if (insert_position < 0) {
@@ -2151,7 +2230,7 @@ bool DateRewriter::Rewrite(const ConversionRequest& request,
     }
 
     if (RewriteAd(request, rest_segments, num_done) ||
-        RewriteDate(seg, extra_date_formats, extra_datetime_formats,
+        RewriteDate(request, seg, extra_date_formats, extra_datetime_formats,
                     num_done) ||
         RewriteEra(rest_segments, num_done)) {
       modified = true;
@@ -2177,7 +2256,7 @@ bool DateRewriter::Rewrite(const ConversionRequest& request,
       break;
   }
   modified |= RewriteConsecutiveDigits(
-      request.composer(), extra_date_formats, insert_pos, segments);
+      request, extra_date_formats, insert_pos, segments);
 
   return modified;
 }

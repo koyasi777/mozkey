@@ -356,6 +356,7 @@ class Session {
       const commands::Input& input) const;
   void PrepareMitsume(const commands::Input& input);
   void DiscardMitsume();
+  void UpdateCompositionDirection(const commands::Context& context);
   // Eligibility, not arrival time, determines the next Space action.
   bool TakeMitsume(const commands::Input& input,
                    engine::ConversionPreferences* preferences);

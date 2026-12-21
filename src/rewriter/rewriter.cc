@@ -178,7 +178,8 @@ Rewriter::Rewriter(const engine::Modules& modules) {
   }
 
 #ifdef MOZC_DATE_REWRITER
-  AddRewriter(std::make_unique<DateRewriter>(dictionary));
+  AddRewriter(std::make_unique<DateRewriter>(
+      dictionary, absl::GetFlag(FLAGS_use_history_rewriter)));
 #endif  // MOZC_DATE_REWRITER
 
 #ifdef MOZC_FORTUNE_REWRITER

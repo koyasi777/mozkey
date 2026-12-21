@@ -30776,6 +30776,69 @@ TEST_F(SessionTest, ZenzV12UnpositionedNameFallsBackToOrdinaryPrompt) {
   std::cout << "SESSION_V12_INVALID_OFFSETS_BYPASS=YES\n";
 }
 
+// IMK may supply the orientation for the first time on Space.
+TEST_F(SessionTest, DateFormatLateDirectionAndCommit) {
+  auto engine = EngineFactory::Create().value();
+  ASSERT_TRUE(engine);
+  engine->ClearUserHistory();
+  engine->ClearUserPrediction();
+  engine->Wait();
+  Session session(*engine);
+  InitSessionToPrecomposition(&session);
+  config::Config config;
+  config::ConfigHandler::GetDefaultConfig(&config);
+  config.set_session_keymap(config::Config::MSIME);
+  config.set_use_live_conversion(false);
+  config.set_use_zenz_live_correction(false);
+  config.set_use_auto_conversion(false);
+  config.set_use_direct_commit(false);
+  config.set_show_candidate_window_on_initial_conversion(true);
+  session.SetConfig(config);
+  session.SetKeyMapManager(std::make_shared<keymap::KeyMapManager>(config));
+
+  commands::Command command;
+  commands::Context initial;
+  initial.set_preceding_text("前文。");
+  initial.set_revision(123);
+  commands::Context space;
+  space.set_vertical_writing(true);
+  space.set_preceding_text("前文。きょう");
+  space.set_revision(124);
+  InsertCharacterCharsWithContext("kyou", initial, &session, &command);
+  ASSERT_TRUE(MitsumeSpace(space, &session, &command));
+  EXPECT_EQ(session.context().client_context().preceding_text(), "前文。");
+  EXPECT_EQ(session.context().client_context().revision(), 123);
+  EXPECT_TRUE(session.context().client_context().vertical_writing());
+  int id = -1;
+  std::string era;
+  for (const auto& candidate : command.output().candidate_window().candidate()) {
+    if (candidate.value().starts_with("令和") && candidate.value().ends_with("日") &&
+        candidate.value().find_first_of("0123456789") == std::string::npos) {
+      id = candidate.id();
+      era = candidate.value();
+      break;
+    }
+  }
+  ASSERT_GE(id, 0);
+  SetSendCommandCommand(commands::SessionCommand::SELECT_CANDIDATE, &command);
+  command.mutable_input()->mutable_command()->set_id(id);
+  ASSERT_TRUE(session.SendCommand(&command));
+  ASSERT_TRUE(SendSpecialKey(commands::KeyEvent::ENTER, &session, &command));
+  EXPECT_EQ(command.output().result().value(), era);
+  InsertCharacterCharsWithContext("kyou", initial, &session, &command);
+  ASSERT_TRUE(MitsumeSpace(space, &session, &command));
+  bool found = false;
+  for (const auto& candidate : command.output().candidate_window().candidate()) {
+    if (candidate.value().find("年") != std::string::npos &&
+        candidate.value().ends_with("日")) {
+      EXPECT_EQ(candidate.value(), era);
+      found = true;
+      break;
+    }
+  }
+  EXPECT_TRUE(found);
+}
+
 // Regression test using the real engine and production dictionary.
 // Covers explicit Enter commits and implicit commits on the next keypress.
 TEST_F(SessionTest, SelectedDateNextKeyCommitPreservesParticleContext) {
