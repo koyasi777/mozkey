@@ -27,7 +27,7 @@ def read_lock(path: Path) -> dict:
             raise ValueError('Unexpected child repository name')
         if child['repository'] != 'utuhiro78/' + child['name']:
             raise ValueError('Unexpected child repository identity')
-    for name in ('wikipedia', 'nico_pixiv', 'personal_names'):
+    for name in ('wikipedia', 'personal_names'):
         if not re.fullmatch('[0-9A-Fa-f]{64}', data[name]['sha256']):
             raise ValueError(f'Malformed {name} SHA256')
         if not isinstance(data[name]['bytes'], int) or data[name]['bytes'] <= 0:

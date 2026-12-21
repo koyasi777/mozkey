@@ -23,13 +23,6 @@
     "sha256": "8A040564302DC0BA57160172ABEF3D4F69CC7CA36EA67B6439959D441CD037E7",
     "bytes": 31437876
   },
-  "nico_pixiv": {
-    "repository": "Niccori250k/dic-nico-intersection-pixiv",
-    "revision": "4f0e88462bf4e864cd94ced5cab3242d21c503c0",
-    "path": "public/dic-nico-intersection-pixiv-google.txt",
-    "sha256": "E4787127735E78768B111DFD8E64C15D1EAA7C91B89ABA450A023D15689B83B9",
-    "bytes": 7683617
-  },
   "personal_names": {
     "repository": "utuhiro78/mozcdic-ut-personal-names",
     "revision": "b557dd4c1548cc7c2164d5f8b14170c40cbb6f81",

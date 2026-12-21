@@ -43,8 +43,12 @@ def collect(repo: pathlib.Path) -> dict:
                 continue
             if not file.resolve().is_relative_to(repo):
                 raise ValueError(f"Generated dictionary escapes repository: {file}")
+            # The Windows workflow uploads the complete generated directories.
+            relative = file.relative_to(repo).as_posix()
+            if "nico_pixiv" in relative.lower() or "dic-nico-" in file.name.lower():
+                raise ValueError(f"Standalone dictionary in release inputs: {relative}")
             result.append({
-                "path": file.relative_to(repo).as_posix(),
+                "path": relative,
                 "bytes": file.stat().st_size,
                 "sha256": digest(file),
             })

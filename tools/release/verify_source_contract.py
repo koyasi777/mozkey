@@ -62,7 +62,7 @@ def check_dictionary_notices(repo: pathlib.Path) -> None:
         encoding="utf-8-sig"))
     require(isinstance(lock, dict) and lock.get("schema_version") == 1 and
             set(lock) == {"schema_version", "purpose", "merge_ut", "wikipedia",
-                          "nico_pixiv", "personal_names"},
+                          "personal_names"},
             "Daily dictionary lock schema changed; review notices")
     notice = (repo / "src/data/installer/DICTIONARY_NOTICES.md").read_text(
         encoding="utf-8-sig")
@@ -102,8 +102,6 @@ def check_dictionary_notices(repo: pathlib.Path) -> None:
         heading, label = child_sections[child["name"]]
         source(heading, label, child)
     source("Personal names", "Source", lock["personal_names"])
-    source("Nico Nico Encyclopedia / pixiv Encyclopedia intersection",
-           "Imported source", lock["nico_pixiv"])
 
     heading = "Japanese Wikipedia index used for cost calculation"
     wiki = lock["wikipedia"]

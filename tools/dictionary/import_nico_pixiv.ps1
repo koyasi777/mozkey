@@ -9,11 +9,11 @@ $RepoRoot = (Resolve-Path (Join-Path $PSScriptRoot "..\..")).Path
 $OutDir = Join-Path $RepoRoot "src\data\dictionary_koyasi\generated\nico_pixiv"
 $OutFile = Join-Path $OutDir "dic-nico-intersection-pixiv-google.txt"
 
-# Daily builds must never resolve a moving branch.
-$LockFile = Join-Path $PSScriptRoot "locks\daily_sources.json"
+# Standalone imports must never resolve a moving branch.
+$LockFile = Join-Path $PSScriptRoot "locks\optional_nico_pixiv.json"
 $Lock = Get-Content -LiteralPath $LockFile -Encoding UTF8 -Raw | ConvertFrom-Json
 if ($Source -ne "Niccori250k") {
-    throw "Only Niccori250k is supported by the reviewed daily lock. Update lock via separate review."
+    throw "Only Niccori250k is supported by the standalone lock. Update lock via separate review."
 }
 $Repository = [string]$Lock.nico_pixiv.repository
 $Revision = [string]$Lock.nico_pixiv.revision
