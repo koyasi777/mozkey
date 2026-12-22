@@ -914,7 +914,7 @@ void SystemDictionary::LookupPrefix(absl::string_view key,
 
   if (!callback->IsKanaModifierInsensitiveConversion()) {
     RunCallbackOnEachPrefix(key_trie_, value_trie_, token_array_, *codec_,
-                            frequent_pos_, key.data(), encoded_key, callback,
+                            frequent_pos_, key, encoded_key, callback,
                             // Select all tokens.
                             [](const TokenInfo& token_info) { return true; });
     return;
@@ -923,9 +923,9 @@ void SystemDictionary::LookupPrefix(absl::string_view key,
   char actual_key_buffer[LoudsTrie::kMaxDepth + 1];
   std::string actual_prefix;
   actual_prefix.reserve(key.size() * 3);
-  LookupPrefixWithKeyExpansionImpl(
-      key.data(), encoded_key, hiragana_expansion_table_, callback,
-      LoudsTrie::Node(), 0, false, actual_key_buffer, &actual_prefix);
+  LookupPrefixWithKeyExpansionImpl(key, encoded_key, hiragana_expansion_table_,
+                                   callback, LoudsTrie::Node(), 0, false,
+                                   actual_key_buffer, &actual_prefix);
 }
 
 void SystemDictionary::LookupExact(absl::string_view key,
