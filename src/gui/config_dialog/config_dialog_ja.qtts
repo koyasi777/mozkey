@@ -4,6 +4,38 @@
 <context>
     <name>ConfigDialog</name>
     <message>
+        <source>Show the edited clause in hiragana after Backspace</source>
+        <translation>Backspace で編集中の文節をひらがなに戻す</translation>
+    </message>
+    <message>
+        <source>During live conversion, press Backspace at the end of the text to delete one kana.
+The part you are editing returns to hiragana. Earlier text stays converted when possible.
+Example: 東京に → 東京 → とうきょ
+This also works with other keys assigned to the Backspace command.</source>
+        <translation>ライブ変換中に文字列の末尾で Backspace を押すと、読みを1文字削除します。
+打ち直す部分をひらがなに戻し、その前の変換結果はできるだけ残します。
+例：「東京に」→「東京」→「とうきょ」
+キー設定で「左の文字を削除」（Backspace）を割り当てた別のキーでも使えます。</translation>
+    </message>
+    <message>
+        <source>Resume live conversion after</source>
+        <translation>指定時間後にライブ変換を再開する</translation>
+    </message>
+    <message>
+        <source>When text returns to hiragana, the delay starts from the last deletion. Live conversion then resumes.
+Turn this off to keep the hiragana until you type or convert it yourself.</source>
+        <translation>ひらがなに戻ったときだけ、最後の削除から指定した時間が経つとライブ変換を再開します。
+オフにすると、次に文字を入力するか変換するまで、ひらがなのままです。</translation>
+    </message>
+    <message>
+        <source>Set how long to wait after the last deletion.
+A shorter delay resumes conversion sooner. A longer delay gives you more time to edit.
+Default: 700 ms (0.7 seconds).</source>
+        <translation>最後の削除からライブ変換を再開するまでの待ち時間です。
+短くすると早く変換され、長くすると打ち直す時間に余裕ができます。
+初期値は 700 ms（0.7 秒）です。</translation>
+    </message>
+    <message>
         <source>Use Mitsume to improve how Mozc interprets context</source>
         <translation>Mitsume で Mozc の文脈判断を強化する</translation>
     </message>
@@ -419,8 +451,8 @@
     </message>
     <message>
         <location filename="config_dialog.ui" line="0"/>
-        <source>Shows the typed reading near the candidate window during live conversion.</source>
-        <translation>ライブ変換中に、入力した読みを候補付近のルビ表示で示します。</translation>
+        <source>Show the original reading in a separate window so you can check what you typed even after conversion to kanji.</source>
+        <translation>ライブ変換中に、入力した読みを別ウィンドウに表示します。漢字に変換された後も、元の読みを確認できます。</translation>
     </message>
     <message>
         <location filename="config_dialog.cc" line="0"/>

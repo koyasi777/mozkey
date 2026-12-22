@@ -729,6 +729,10 @@ ConfigDialog::ConfigDialog()
                    pendingRomanDimnessSpinBox, SLOT(setEnabled(bool)));
   QObject::connect(liveConversionCheckBox, SIGNAL(stateChanged(int)), this,
                    SLOT(SelectLiveConversionSetting(int)));
+  connect(liveBackspaceReadingCheckBox, &QCheckBox::toggled, this,
+          &ConfigDialog::UpdateLiveBackspaceControls);
+  connect(liveBackspaceResumeCheckBox, &QCheckBox::toggled, this,
+          &ConfigDialog::UpdateLiveBackspaceControls);
   QObject::connect(zenzLiveCorrectionCheckBox, SIGNAL(stateChanged(int)), this,
                    SLOT(SelectZenzLiveCorrectionSetting(int)));
   QObject::connect(zenzDeferLiveConversionDisplayCheckBox,
@@ -6993,6 +6997,11 @@ void ConfigDialog::ConvertFromProto(const config::Config &config) {
 
   SET_CHECKBOX(showLiveConversionRubyWindow,
                show_live_conversion_ruby_window);
+  SET_CHECKBOX(liveBackspaceReadingCheckBox, use_live_backspace_reading);
+  SET_CHECKBOX(liveBackspaceResumeCheckBox,
+               resume_live_conversion_after_backspace);
+  liveBackspaceDelaySpinBox->setValue(static_cast<int>(std::min<uint32_t>(
+      config.live_backspace_delay_msec(), liveBackspaceDelaySpinBox->maximum())));
 
 #if defined(_WIN32) || (defined(__APPLE__) && TARGET_OS_OSX)
   SET_CHECKBOX(mitsumeRankingCheckBox, use_mitsume_unified_ranking);
@@ -7419,6 +7428,11 @@ void ConfigDialog::ConvertToProto(config::Config *config) const {
       static_cast<uint32_t>(liveConversionMinKeyLengthSpinBox->value()));
   GET_CHECKBOX(showLiveConversionRubyWindow,
                show_live_conversion_ruby_window);
+  GET_CHECKBOX(liveBackspaceReadingCheckBox, use_live_backspace_reading);
+  GET_CHECKBOX(liveBackspaceResumeCheckBox,
+               resume_live_conversion_after_backspace);
+  config->set_live_backspace_delay_msec(
+      static_cast<uint32_t>(liveBackspaceDelaySpinBox->value()));
 
 #if defined(_WIN32) || (defined(__APPLE__) && TARGET_OS_OSX)
   // Off is an explicit preference. A hidden control in a normal build
@@ -8988,6 +9002,15 @@ void ConfigDialog::SelectInputModeSetting(int index) {
   pendingRomanDimnessSpinBox->setEnabled(dimness_enabled);
 }
 
+void ConfigDialog::UpdateLiveBackspaceControls() {
+  const bool live = liveConversionCheckBox->isChecked();
+  const bool editing = live && liveBackspaceReadingCheckBox->isChecked();
+  liveBackspaceReadingCheckBox->setEnabled(live);
+  liveBackspaceResumeCheckBox->setEnabled(editing);
+  liveBackspaceDelaySpinBox->setEnabled(
+      editing && liveBackspaceResumeCheckBox->isChecked());
+}
+
 void ConfigDialog::SelectLiveConversionSetting(int state) {
   const bool enabled = static_cast<bool>(state);
 
@@ -9000,6 +9023,7 @@ void ConfigDialog::SelectLiveConversionSetting(int state) {
   liveConversionMinKeyLengthLabel->setEnabled(enabled);
   liveConversionMinKeyLengthSpinBox->setEnabled(enabled);
   showLiveConversionRubyWindow->setEnabled(enabled);
+  UpdateLiveBackspaceControls();
   showCandidateWindowOnInitialConversionCheckBox->setEnabled(!enabled);
 
   zenzLiveCorrectionCheckBox->setEnabled(enabled);

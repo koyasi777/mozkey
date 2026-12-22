@@ -108,6 +108,7 @@ class ConfigDialog : public QDialog, private Ui::ConfigDialog {
   bool eventFilter(QObject *obj, QEvent *event) override;
 
  private:
+  void UpdateLiveBackspaceControls();
   bool GetConfig(config::Config *config);
   commands::Output::ConfigUpdateResult SetConfig(
       const config::Config& config, config::Config* committed);

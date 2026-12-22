@@ -45,6 +45,7 @@
 #include "converter/candidate.h"
 #include "converter/converter_interface.h"
 #include "converter/segments.h"
+#include "dictionary/pos_matcher.h"
 #include "engine/candidate_list.h"
 #include "engine/engine_converter_interface.h"
 #include "protocol/commands.pb.h"
@@ -62,7 +63,9 @@ class EngineConverter : public EngineConverterInterface {
   EngineConverter(std::shared_ptr<const ConverterInterface> converter,
                   std::shared_ptr<const commands::Request> request,
                   std::shared_ptr<const config::Config> config);
-  explicit EngineConverter(std::shared_ptr<const ConverterInterface> converter);
+  explicit EngineConverter(
+      std::shared_ptr<const ConverterInterface> converter,
+      std::optional<dictionary::PosMatcher> pos_matcher = std::nullopt);
   EngineConverter(const EngineConverter&) = delete;
 
   // Checks if the current state is in the state bitmap.
@@ -246,6 +249,8 @@ class EngineConverter : public EngineConverterInterface {
                        absl::string_view value) const override;
   bool PromotePinnedCandidate(int candidate_id, absl::string_view reading,
                               absl::string_view value) override;
+  bool BuildLiveBackspacePreedit(const commands::Preedit& shown,
+                                  commands::Preedit* out) const override;
   bool GetSelectedProperNounSpans(
       std::vector<converter::ProperNounSpan>* spans) const override;
   bool GetSelectedUserDictionarySpans(
@@ -472,6 +477,8 @@ class EngineConverter : public EngineConverterInterface {
   static constexpr size_t kMaxExternalLearningRevertEntries = 1;
 
   std::shared_ptr<const ConverterInterface> converter_;
+  // Non-owning view of this converter's own data. Clones share converter_.
+  std::optional<dictionary::PosMatcher> pos_matcher_;
 
   // Revert snapshots for external learning. These are deliberately separate
   // from |segments_| so external history learning never changes visible

@@ -388,7 +388,7 @@ class Session {
   // or delayed response still leaves an explicitly requested Mozc conversion.
   bool manual_zenz_commit_on_next_input_ = false;
 
-  // True while a live conversion request has been scheduled but not applied yet.
+  // A pending display can also be held without a timer after Backspace.
   bool live_conversion_pending_ = false;
 
   // Monotonically increasing generation used to ignore stale delayed callbacks.
@@ -474,6 +474,10 @@ class Session {
     // spans may survive a later converter re-segmentation as long as their
     // reading still matches the current composition at the same position.
     std::vector<StablePresentationSpan> stable_spans;
+
+    // Absent for ordinary input. Zero holds the display until the next
+    // operation. A positive delay resumes live conversion after an edit.
+    std::optional<uint32_t> backspace_delay_msec;
   };
   std::optional<PendingLiveConversionPresentation>
       pending_live_conversion_presentation_;
@@ -787,6 +791,11 @@ class Session {
       PassiveSuggestionSnapshot* held_suggestion = nullptr);
   bool ApplyDelayedLiveConversion(mozc::commands::Command* command);
   bool IgnoreStaleDelayedLiveConversion(mozc::commands::Command* command);
+  bool IsLiveBackspacePending() const;
+  void CancelLiveBackspace();
+  std::optional<PendingLiveConversionPresentation> PrepareLiveBackspace(
+      const commands::Context& input_context, std::string* expected_key,
+      std::string* expected_raw);
   void CancelPendingLiveConversion();
   void ClearLiveConversionState();
   void CancelLiveConversionForEditing();

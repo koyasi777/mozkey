@@ -57,6 +57,7 @@
 #include "converter/candidate.h"
 #include "converter/converter_interface.h"
 #include "converter/segments.h"
+#include "dictionary/pos_matcher.h"
 #include "engine/candidate_deletion.h"
 #include "engine/candidate_list.h"
 #include "engine/contextual_candidate_reranker.h"
@@ -256,9 +257,12 @@ int32_t CalculateCursorOffset(absl::string_view committed_text) {
 }  // namespace
 
 EngineConverter::EngineConverter(
-    std::shared_ptr<const ConverterInterface> converter)
+    std::shared_ptr<const ConverterInterface> converter,
+    std::optional<dictionary::PosMatcher> pos_matcher)
     : EngineConverter(std::move(converter), composer::GetSharedDefaultRequest(),
-                      config::ConfigHandler::GetSharedDefaultConfig()) {}
+                      config::ConfigHandler::GetSharedDefaultConfig()) {
+  pos_matcher_ = pos_matcher;
+}
 
 EngineConverter::EngineConverter(
     std::shared_ptr<const ConverterInterface> converter,
@@ -2158,6 +2162,118 @@ bool EngineConverter::GetConversionSegmentKeys(
   }
 
   return !segment_keys->empty();
+}
+
+namespace {
+
+// The whole trailing kana run must match. Never cut the last three characters
+// off a longer run, split a code point, or infer a reading from a kanji.
+size_t LiteralKanaTailBytes(absl::string_view key, absl::string_view value) {
+  absl::string_view stem = value;
+  for (int n = 0; n <= 3; ++n) {
+    char32_t ch;
+    absl::string_view rest;
+    if (!Util::SplitLastChar32(stem, &rest, &ch)) return 0;
+    if (ch < U'ぁ' || ch > U'ゖ') {
+      const absl::string_view tail = value.substr(stem.size());
+      return n > 0 && Util::GetScriptType(ch) == Util::KANJI &&
+                     key.size() > tail.size() && key.ends_with(tail)
+                 ? tail.size()
+                 : 0;
+    }
+    stem = rest;
+  }
+  return 0;
+}
+
+// These are display-only units for repeated deletion. They are never installed
+// in Segments, submitted to FinishConversion, or used as learning boundaries.
+bool AppendBackspaceUnits(const converter::Candidate& c,
+                          dictionary::PosMatcher pos, bool last,
+                          commands::Preedit* out) {
+  auto append = [out](absl::string_view key, absl::string_view value) {
+    auto* s = out->add_segment();
+    s->set_key(std::string(key));
+    s->set_value(std::string(value));
+    s->set_value_length(Util::CharsLen(value));
+    s->set_annotation(commands::Preedit::Segment::UNDERLINE);
+    s->set_is_stable_mozc_clause(key != value);
+  };
+  const absl::string_view key = c.key, value = c.value;
+  const absl::string_view ck = c.content_key, cv = c.content_value;
+  const bool nominal = pos.IsContentNoun(c.lid) || pos.IsPronoun(c.lid);
+  if (!ck.empty() && !cv.empty() && key.starts_with(ck) &&
+      value.starts_with(cv) && pos.IsFunctional(c.rid) &&
+      pos.IsSuffixWord(c.rid) && !pos.IsVerbSuffix(c.rid)) {
+    const absl::string_view suffix = key.substr(ck.size());
+    if ((nominal || pos.IsKanjiNumber(c.lid)) && !suffix.empty() &&
+        suffix == value.substr(cv.size()) &&
+        Util::IsScriptType(suffix, Util::HIRAGANA)) {
+      append(ck, cv);
+      append(suffix, suffix);
+      return true;
+    }
+    const size_t n = LiteralKanaTailBytes(key, value);
+    if (n != 0) {
+      const auto k = key.substr(0, key.size() - n);
+      const auto v = value.substr(0, value.size() - n);
+      if (nominal && ck.size() < k.size() && cv.size() < v.size()) {
+        // 東京 | 駅 | まで. Once a deletion reaches 駅, retain only 東京.
+        append(ck, cv);
+        append(k.substr(ck.size()), v.substr(cv.size()));
+      } else if (ck == key && cv == value) {
+        // A separate counter can include a particle in its content (人で).
+        // For unclassified suffixes (発で, 先生に), leave the original
+        // end-of-input conversion path in charge instead of guessing.
+        if (!pos.IsCounterSuffixWord(c.lid)) {
+          if (last && pos.IsFunctional(c.lid)) return false;
+          append(key, value);
+          return true;
+        }
+        append(k, v);
+      } else {
+        append(key, value);
+        return true;
+      }
+      const auto tail = key.substr(k.size());
+      append(tail, tail);
+      return true;
+    }
+  }
+  append(key, value);
+  return true;
+}
+
+}  // namespace
+
+bool EngineConverter::BuildLiveBackspacePreedit(
+    const commands::Preedit& shown, commands::Preedit* out) const {
+  const size_t count = segments_.conversion_segments_size();
+  if (!pos_matcher_ || !CheckState(CONVERSION) || count == 0 ||
+      count != static_cast<size_t>(shown.segment_size())) {
+    return false;
+  }
+  using A = converter::Attribute;
+  constexpr uint32_t kUnsafe =
+      A::SPELLING_CORRECTION | A::USER_DICTIONARY | A::COMMAND_CANDIDATE |
+      A::PARTIALLY_KEY_CONSUMED | A::TYPING_CORRECTION |
+      A::KEY_EXPANDED_IN_DICTIONARY | A::AUTO_PARTIAL_SUGGESTION |
+      A::TYPING_COMPLETION | A::POST_CORRECTION;
+  out->Clear();
+  for (size_t i = 0; i < count; ++i) {
+    const auto& p = shown.segment(i);
+    const auto& c = GetSelectedCandidate(i);
+    if (GetSegmentSpan(i) != 1 || c.effective_converted_segment_count() != 1 ||
+        (c.attributes & kUnsafe) != 0 || !c.user_dictionary_spans.empty() ||
+        c.key.empty() || c.value.empty() || p.is_pending_roman() ||
+        c.key != segments_.conversion_segment(i).key() ||
+        c.key != p.key() || c.value != p.value() ||
+        !AppendBackspaceUnits(c, *pos_matcher_, i + 1 == count, out)) {
+      return false;
+    }
+  }
+  out->set_cursor(shown.cursor());
+  return true;
 }
 
 bool EngineConverter::GetSelectedProperNounSpans(

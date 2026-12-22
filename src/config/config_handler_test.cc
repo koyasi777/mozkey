@@ -92,7 +92,8 @@ void SetMozkeyProductDefaultsForTesting(Config* config) {
     config->set_use_mitsume_unified_ranking(true);
   }
   config->set_use_live_conversion(true);
-  config->set_show_live_conversion_ruby_window(true);
+  config->set_use_live_backspace_reading(true);
+  config->set_resume_live_conversion_after_backspace(true);
   config->set_show_candidate_window_on_initial_conversion(true);
   config->set_use_direct_commit(false);
   config->set_direct_commit_key(kExpectedMozkeyDirectCommitKey);
@@ -135,7 +136,10 @@ void ExpectMozkeyProductDefaults(const Config& config) {
   EXPECT_FALSE(config.candidate_window_presentation().fixed_pages());
   EXPECT_EQ(config.candidate_window_presentation().scroll_margin(), 1u);
   EXPECT_EQ(config.live_conversion_min_key_length(), 2);
-  EXPECT_TRUE(config.show_live_conversion_ruby_window());
+  EXPECT_TRUE(config.use_live_backspace_reading());
+  EXPECT_TRUE(config.resume_live_conversion_after_backspace());
+  EXPECT_EQ(config.live_backspace_delay_msec(), 700u);
+  EXPECT_FALSE(config.show_live_conversion_ruby_window());
   EXPECT_TRUE(config.show_candidate_window_on_initial_conversion());
 
   EXPECT_TRUE(config.has_use_direct_commit());
@@ -1144,7 +1148,10 @@ TEST_F(ConfigHandlerTest, MozkeyProductDefaultsPreserveExplicitSettings) {
 
   Config input;
   input.set_use_live_conversion(false);
-  input.set_show_live_conversion_ruby_window(false);
+  input.set_use_live_backspace_reading(false);
+  input.set_resume_live_conversion_after_backspace(false);
+  input.set_live_backspace_delay_msec(1000);
+  input.set_show_live_conversion_ruby_window(true);
   input.set_show_candidate_window_on_initial_conversion(false);
   input.set_use_direct_commit(false);
   input.set_direct_commit_key(0);
@@ -1175,7 +1182,10 @@ TEST_F(ConfigHandlerTest, MozkeyProductDefaultsPreserveExplicitSettings) {
   const Config output = ConfigHandler::GetCopiedConfig();
 
   EXPECT_FALSE(output.use_live_conversion());
-  EXPECT_FALSE(output.show_live_conversion_ruby_window());
+  EXPECT_FALSE(output.use_live_backspace_reading());
+  EXPECT_FALSE(output.resume_live_conversion_after_backspace());
+  EXPECT_EQ(output.live_backspace_delay_msec(), 1000u);
+  EXPECT_TRUE(output.show_live_conversion_ruby_window());
   EXPECT_FALSE(output.show_candidate_window_on_initial_conversion());
   EXPECT_FALSE(output.use_direct_commit());
   EXPECT_EQ(output.direct_commit_key(), 0);

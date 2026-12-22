@@ -349,8 +349,11 @@ void ApplyMozkeyProductDefaults(Config* config) {
   if (!config->has_use_live_conversion()) {
     config->set_use_live_conversion(true);
   }
-  if (!config->has_show_live_conversion_ruby_window()) {
-    config->set_show_live_conversion_ruby_window(true);
+  if (!config->has_use_live_backspace_reading()) {
+    config->set_use_live_backspace_reading(true);
+  }
+  if (!config->has_resume_live_conversion_after_backspace()) {
+    config->set_resume_live_conversion_after_backspace(true);
   }
   if (!config->has_show_candidate_window_on_initial_conversion()) {
     config->set_show_candidate_window_on_initial_conversion(true);

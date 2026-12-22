@@ -424,6 +424,12 @@ message Config {
   // 「を」, and 「が」 from being converted too eagerly while typing.
   optional uint32 live_conversion_min_key_length = 71 [default = 2];
 
+  // Hold the edited live clause as reading after Backspace. Independent
+  // of the ordinary typing delay. Mozkey enables both in ConfigHandler.
+  optional bool use_live_backspace_reading = 1450 [default = false];
+  optional bool resume_live_conversion_after_backspace = 1451 [default = false];
+  optional uint32 live_backspace_delay_msec = 1452 [default = 700];
+
   // When live conversion is disabled, the initial Convert command in
   // composition mode opens the conversion candidate window without advancing
   // the focused candidate. Mozkey enables this by default in ConfigHandler.
@@ -721,7 +727,7 @@ message Config {
   // Empty string means the platform/default font.
   optional string candidate_ruby_font_name = 134 [default = ""];
 
-  // Show ruby window during live conversion on Windows.
+  // Show the reading in a separate window during live conversion.
   optional bool show_live_conversion_ruby_window = 135 [default = false];
 
 

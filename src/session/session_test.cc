@@ -11761,6 +11761,397 @@ TEST_F(SessionTest, LiveConversionHonorsRaisedMinKeyLength) {
   EXPECT_TRUE(EnsurePreedit("愛雨", command));
 }
 
+// Exercise the real key dispatch, candidate projection and timer protocol,
+// without depending on dictionary ranking or waiting for wall-clock time.
+class LiveBackspaceTest : public SessionTest {
+ protected:
+  void SetUp() override {
+    SessionTest::SetUp();
+    const dictionary::PosMatcher pos(mock_data_manager_.GetPosMatcherData());
+    EXPECT_CALL(engine_, CreateEngineConverter).WillRepeatedly([this, pos]() {
+      return std::make_unique<engine::EngineConverter>(backend_, pos);
+    });
+    session_ = std::make_unique<Session>(engine_);
+    InitSessionToPrecomposition(session_.get());
+    config::ConfigHandler::GetDefaultConfig(&cfg_);
+    cfg_.set_use_live_conversion(true);
+    cfg_.set_use_auto_conversion(false);
+    cfg_.set_use_direct_commit(false);
+    cfg_.set_use_mitsume_unified_ranking(false);
+    cfg_.set_use_zenz_live_correction(false);
+    cfg_.set_live_conversion_min_key_length(2);
+    cfg_.set_live_conversion_delay_msec(228);
+    cfg_.set_preedit_method(config::Config::ROMAN);
+    cfg_.set_session_keymap(config::Config::KOTOERI);
+    cfg_.clear_overlay_keymaps();
+    cfg_.set_use_live_backspace_reading(true);
+    cfg_.set_resume_live_conversion_after_backspace(true);
+    cfg_.set_live_backspace_delay_msec(875);
+    session_->SetKeyMapManager(std::make_shared<keymap::KeyMapManager>(cfg_));
+  }
+
+  void Apply(commands::SessionCommand timer) {
+    cmd_.Clear();
+    cmd_.mutable_input()->set_type(commands::Input::SEND_COMMAND);
+    *cmd_.mutable_input()->mutable_command() = timer;
+    ASSERT_TRUE(session_->SendCommand(&cmd_));
+  }
+
+  void Start(absl::string_view key, absl::string_view value,
+             absl::string_view ck, absl::string_view cv,
+             bool numeral = false) {
+    session_->SetConfig(cfg_);
+    InsertCharacterString(key, std::string(key.size(), 'a'), session_.get(),
+                          &cmd_);
+    ASSERT_TRUE(cmd_.output().has_callback());
+    const dictionary::PosMatcher pos(mock_data_manager_.GetPosMatcherData());
+    Segments segments;
+    auto* seg = segments.add_segment();
+    seg->set_key(key);
+    auto* c = AddCandidate(key, value, seg);
+    c->content_key = std::string(ck);
+    c->content_value = std::string(cv);
+    c->lid = numeral ? pos.GetKanjiNumberId() : pos.GetContentNounId();
+    c->rid = pos.GetAdverbSegmentSuffixId();
+    EXPECT_CALL(*backend_, StartConversion(_, _))
+        .WillOnce(DoAll(SetArgPointee<1>(segments), Return(true)));
+    ASSERT_NO_FATAL_FAILURE(Apply(cmd_.output().callback().session_command()));
+    ASSERT_EQ(GetComposition(cmd_), value);
+    ASSERT_TRUE(cmd_.output().live_conversion());
+    ASSERT_EQ(session_->context().state(), ImeContext::CONVERSION);
+  }
+
+  void Erase(absl::string_view expected, uint32_t delay) {
+    ASSERT_TRUE(SendSpecialKey(commands::KeyEvent::BACKSPACE, session_.get(),
+                               &cmd_));
+    EXPECT_EQ(GetComposition(cmd_), expected);
+    EXPECT_TRUE(cmd_.output().consumed());
+    EXPECT_TRUE(cmd_.output().live_conversion_pending());
+    EXPECT_FALSE(cmd_.output().has_result());
+    EXPECT_FALSE(cmd_.output().has_candidate_window());
+    EXPECT_EQ(cmd_.output().has_callback(), delay != 0);
+    if (delay != 0) {
+      EXPECT_EQ(cmd_.output().callback().delay_millisec(), delay);
+      EXPECT_EQ(cmd_.output().callback().session_command().type(),
+                commands::SessionCommand::APPLY_LIVE_CONVERSION);
+    }
+  }
+
+  void RemapBackspace() {
+    cfg_.set_session_keymap(config::Config::CUSTOM);
+    cfg_.set_custom_keymap_table(
+        "status\tkey\tcommand\n"
+        "Conversion\tCtrl h\tCancel\n"
+        "LiveConversion\tCtrl h\tBackspace\n"
+        "Composition\tCtrl h\tBackspace\n");
+    session_->SetConfig(cfg_);
+    session_->SetKeyMapManager(std::make_shared<keymap::KeyMapManager>(cfg_));
+  }
+
+  void ExpectResumeConversion() {
+    Segments result;
+    auto* seg = result.add_segment();
+    seg->set_key("とうきょ");
+    AddCandidate("とうきょ", "東京", seg);
+    EXPECT_CALL(*backend_, StartConversion(_, _))
+        .WillOnce(DoAll(SetArgPointee<1>(result), Return(true)));
+  }
+
+  void ResumeWithoutSuggestions(bool suppress_on_resume = false) {
+    ASSERT_EQ(GetComposition(cmd_), "とうきょ");
+    ASSERT_TRUE(cmd_.output().has_callback());
+    const auto timer = cmd_.output().callback().session_command();
+    ExpectResumeConversion();
+    EXPECT_CALL(*backend_, StartPrediction(_, _)).Times(0);
+    cmd_.Clear();
+    auto* input = cmd_.mutable_input();
+    input->set_type(commands::Input::SEND_COMMAND);
+    *input->mutable_command() = timer;
+    if (suppress_on_resume) {
+      input->mutable_context()->set_suppress_suggestion(true);
+    }
+    ASSERT_TRUE(session_->SendCommand(&cmd_));
+    EXPECT_EQ(GetComposition(cmd_), "東京");
+    EXPECT_TRUE(cmd_.output().live_conversion());
+    EXPECT_FALSE(cmd_.output().has_candidate_window());
+  }
+
+  MockEngine engine_;
+  std::shared_ptr<MockConverter> backend_ = std::make_shared<MockConverter>();
+  std::unique_ptr<Session> session_;
+  config::Config cfg_;
+  commands::Command cmd_;
+};
+
+TEST_F(LiveBackspaceTest, ProductDefaultsResumeOnlyAfterReadingChange) {
+  const auto defaults = config::ConfigHandler::GetProductDefaultConfig();
+  cfg_.set_use_live_backspace_reading(defaults.use_live_backspace_reading());
+  cfg_.set_resume_live_conversion_after_backspace(
+      defaults.resume_live_conversion_after_backspace());
+  cfg_.set_live_backspace_delay_msec(defaults.live_backspace_delay_msec());
+  ASSERT_NO_FATAL_FAILURE(Start("とうきょうに", "東京に", "とうきょう", "東京"));
+  Erase("東京", 0);
+  Erase("とうきょ", 700);
+}
+
+TEST_F(LiveBackspaceTest, RawConfigDefaultsAndRoundTrip) {
+  config::Config cfg;
+  EXPECT_FALSE(cfg.use_live_backspace_reading());
+  EXPECT_FALSE(cfg.resume_live_conversion_after_backspace());
+  EXPECT_EQ(cfg.live_backspace_delay_msec(), 700u);
+  ASSERT_TRUE(cfg.ParseFromString(cfg_.SerializeAsString()));
+  EXPECT_TRUE(cfg.use_live_backspace_reading());
+  EXPECT_TRUE(cfg.resume_live_conversion_after_backspace());
+  EXPECT_EQ(cfg.live_backspace_delay_msec(), 875);
+  EXPECT_EQ(cfg.live_conversion_delay_msec(), 228);
+}
+
+TEST_F(LiveBackspaceTest, SubmitAndUndoHoldExactlyTheVisiblePrefix) {
+  commands::Capability capability;
+  capability.set_text_deletion(commands::Capability::DELETE_PRECEDING_TEXT);
+  session_->set_client_capability(capability);
+  ASSERT_NO_FATAL_FAILURE(Start("とうきょうえきまで", "東京駅まで",
+                                "とうきょう", "東京"));
+  EXPECT_CALL(*backend_, FinishConversion(_, _)).Times(0);
+  Erase("東京駅ま", 0);
+  Erase("東京駅", 0);
+  ASSERT_TRUE(SendSpecialKey(commands::KeyEvent::ENTER, session_.get(), &cmd_));
+  EXPECT_RESULT("東京駅", cmd_);
+  cmd_.Clear();
+  ASSERT_TRUE(session_->Undo(&cmd_));
+  EXPECT_EQ(GetComposition(cmd_), "東京駅");
+  EXPECT_FALSE(cmd_.output().has_callback());
+  Erase("東京え", 875);
+  const auto old = cmd_.output().callback().session_command();
+  Erase("東京", 0);
+  Apply(old);
+  EXPECT_EQ(GetComposition(cmd_), "東京");
+  EXPECT_FALSE(cmd_.output().has_callback());
+}
+
+TEST_F(LiveBackspaceTest, OnlyLastTimerCanResume) {
+  ASSERT_NO_FATAL_FAILURE(Start("とうきょうに", "東京に", "とうきょう", "東京"));
+  Erase("東京", 0);
+  Erase("とうきょ", 875);
+  const auto old = cmd_.output().callback().session_command();
+  Erase("とうき", 875);
+  const auto current = cmd_.output().callback().session_command();
+  EXPECT_NE(old.live_conversion_generation(),
+            current.live_conversion_generation());
+  Apply(old);
+  EXPECT_EQ(GetComposition(cmd_), "とうき");
+  Segments result;
+  auto* seg = result.add_segment();
+  seg->set_key("とうき");
+  AddCandidate("とうき", "登記", seg)->content_value = "登記";
+  EXPECT_CALL(*backend_, StartConversion(_, _))
+      .WillOnce(DoAll(SetArgPointee<1>(result), Return(true)));
+  Apply(current);
+  EXPECT_EQ(GetComposition(cmd_), "登記");
+  EXPECT_FALSE(cmd_.output().live_conversion_pending());
+}
+
+TEST_F(LiveBackspaceTest, NormalTypingReplacesTheEditTimer) {
+  ASSERT_NO_FATAL_FAILURE(Start("とうきょう", "東京", "とうきょう", "東京"));
+  Erase("とうきょ", 875);
+  const auto old = cmd_.output().callback().session_command();
+  InsertCharacterString("う", "u", session_.get(), &cmd_);
+  EXPECT_EQ(cmd_.output().callback().delay_millisec(), 228);
+  Apply(old);
+  EXPECT_EQ(GetComposition(cmd_), "とうきょう");
+  EXPECT_TRUE(cmd_.output().live_conversion_pending());
+}
+
+TEST_F(LiveBackspaceTest, NoResumeAndExplicitSpace) {
+  cfg_.set_resume_live_conversion_after_backspace(false);
+  ASSERT_NO_FATAL_FAILURE(Start("とうきょうえきから", "東京駅から",
+                                "とうきょう", "東京"));
+  Erase("東京駅か", 0);
+  Erase("東京駅", 0);
+  Erase("東京え", 0);
+  Segments result;
+  auto* seg = result.add_segment();
+  seg->set_key("とうきょうえ");
+  AddCandidate("とうきょうえ", "東京絵", seg)->content_value = "東京絵";
+  EXPECT_CALL(*backend_, StartConversion(_, _))
+      .WillOnce(DoAll(SetArgPointee<1>(result), Return(true)));
+  ASSERT_TRUE(SendSpecialKey(commands::KeyEvent::SPACE, session_.get(), &cmd_));
+  EXPECT_EQ(session_->context().state(), ImeContext::CONVERSION);
+  EXPECT_EQ(GetComposition(cmd_), "東京絵");
+  EXPECT_FALSE(cmd_.output().live_conversion_pending());
+}
+
+TEST_F(LiveBackspaceTest, NumeralAndCursorMovementInvalidateTimer) {
+  ASSERT_NO_FATAL_FAILURE(Start("いっさつで", "一冊で", "いっさつ", "一冊", true));
+  Erase("一冊", 0);
+  Erase("いっさ", 875);
+  const auto old = cmd_.output().callback().session_command();
+  ASSERT_TRUE(SendSpecialKey(commands::KeyEvent::LEFT, session_.get(), &cmd_));
+  EXPECT_FALSE(cmd_.output().live_conversion_pending());
+  Apply(old);
+  EXPECT_EQ(session_->context().state(), ImeContext::COMPOSITION);
+  EXPECT_FALSE(cmd_.output().live_conversion_pending());
+}
+
+TEST_F(LiveBackspaceTest, DisabledPreservesImmediateReconversion) {
+  cfg_.set_use_live_backspace_reading(false);
+  ASSERT_NO_FATAL_FAILURE(Start("とうきょうに", "東京に", "とうきょう", "東京"));
+  Segments result;
+  auto* seg = result.add_segment();
+  seg->set_key("とうきょう");
+  AddCandidate("とうきょう", "東京", seg)->content_value = "東京";
+  EXPECT_CALL(*backend_, StartConversion(_, _))
+      .WillOnce(DoAll(SetArgPointee<1>(result), Return(true)));
+  ASSERT_TRUE(SendSpecialKey(commands::KeyEvent::BACKSPACE, session_.get(),
+                             &cmd_));
+  EXPECT_EQ(session_->context().state(), ImeContext::CONVERSION);
+  EXPECT_EQ(GetComposition(cmd_), "東京");
+  EXPECT_FALSE(cmd_.output().has_callback());
+}
+
+TEST_F(LiveBackspaceTest, LongerKanaRunIsNotPartiallySplit) {
+  cfg_.set_live_backspace_delay_msec(99999);
+  ASSERT_NO_FATAL_FAILURE(Start("とうきょうえきまでには", "東京駅までには",
+                                "とうきょう", "東京"));
+  Erase("とうきょうえきまでに", 10000);
+  const auto old = cmd_.output().callback().session_command();
+  ASSERT_TRUE(SendSpecialKey(commands::KeyEvent::ENTER, session_.get(), &cmd_));
+  EXPECT_RESULT("とうきょうえきまでに", cmd_);
+  Apply(old);
+  EXPECT_FALSE(cmd_.output().has_preedit());
+  EXPECT_FALSE(cmd_.output().has_result());
+}
+
+TEST_F(LiveBackspaceTest, ThreeLiteralKanaThenResumeAtLowerBound) {
+  cfg_.set_live_backspace_delay_msec(1);
+  ASSERT_NO_FATAL_FAILURE(Start("とうきょうえきまでに", "東京駅までに",
+                                "とうきょう", "東京"));
+  Erase("東京駅まで", 0);
+  Erase("東京駅ま", 0);
+  Erase("東京駅", 0);
+  Erase("東京え", 100);
+  const auto timer = cmd_.output().callback().session_command();
+  ASSERT_TRUE(SendSpecialKey(commands::KeyEvent::ENTER, session_.get(), &cmd_));
+  EXPECT_RESULT("東京え", cmd_);
+  Apply(timer);
+  EXPECT_FALSE(cmd_.output().has_preedit());
+  EXPECT_FALSE(cmd_.output().has_result());
+}
+
+TEST_F(LiveBackspaceTest, MinimumReadingLengthAndEmptyComposition) {
+  ASSERT_NO_FATAL_FAILURE(Start("えきで", "駅で", "えき", "駅"));
+  Erase("駅", 0);
+  Erase("え", 0);
+  ASSERT_TRUE(SendSpecialKey(commands::KeyEvent::BACKSPACE, session_.get(),
+                             &cmd_));
+  EXPECT_FALSE(cmd_.output().has_preedit());
+  EXPECT_FALSE(cmd_.output().has_callback());
+  EXPECT_FALSE(cmd_.output().live_conversion_pending());
+}
+
+TEST_F(LiveBackspaceTest, SettingsChangeInvalidatesEditCallback) {
+  ASSERT_NO_FATAL_FAILURE(Start("とうきょう", "東京", "とうきょう", "東京"));
+  Erase("とうきょ", 875);
+  const auto timer = cmd_.output().callback().session_command();
+  cfg_.set_use_live_backspace_reading(false);
+  session_->SetConfig(cfg_);
+  Apply(timer);
+  EXPECT_FALSE(cmd_.output().live_conversion_pending());
+  EXPECT_FALSE(cmd_.output().has_callback());
+  EXPECT_EQ(session_->context().state(), ImeContext::COMPOSITION);
+}
+
+TEST_F(LiveBackspaceTest, SuppressionSurvivesDeletionWithoutTimer) {
+  ASSERT_NO_FATAL_FAILURE(Start("とうきょうに", "東京に", "とうきょう", "東京"));
+  ASSERT_TRUE(SetSendKeyCommand("Backspace", &cmd_));
+  auto* context = cmd_.mutable_input()->mutable_context();
+  context->add_experimental_features("google_search_box");
+  context->set_preceding_text("synthetic context");
+  ASSERT_TRUE(session_->SendKey(&cmd_));
+  EXPECT_EQ(GetComposition(cmd_), "東京");
+  EXPECT_FALSE(cmd_.output().has_callback());
+  SessionTestPeer peer(*session_);
+  const auto& saved = peer.pending_live_conversion_input_();
+  EXPECT_FALSE(saved.has_key());
+  EXPECT_FALSE(saved.context().has_preceding_text());
+  EXPECT_EQ(saved.context().experimental_features_size(), 0);
+  ASSERT_NO_FATAL_FAILURE(Erase("とうきょ", 875));
+  ASSERT_NO_FATAL_FAILURE(ResumeWithoutSuggestions());
+}
+
+TEST_F(LiveBackspaceTest, ExplicitSuppressionOnDeletion) {
+  ASSERT_NO_FATAL_FAILURE(Start("とうきょう", "東京", "とうきょう", "東京"));
+  ASSERT_TRUE(SetSendKeyCommand("Backspace", &cmd_));
+  cmd_.mutable_input()->mutable_context()->set_suppress_suggestion(true);
+  ASSERT_TRUE(session_->SendKey(&cmd_));
+  ASSERT_NO_FATAL_FAILURE(ResumeWithoutSuggestions());
+}
+
+TEST_F(LiveBackspaceTest, SuppressionOnCallbackOnly) {
+  ASSERT_NO_FATAL_FAILURE(Start("とうきょう", "東京", "とうきょう", "東京"));
+  ASSERT_NO_FATAL_FAILURE(Erase("とうきょ", 875));
+  ASSERT_NO_FATAL_FAILURE(ResumeWithoutSuggestions(/*suppress_on_resume=*/true));
+}
+
+TEST_F(LiveBackspaceTest, DisabledSuggestionRequestOnDeletion) {
+  ASSERT_NO_FATAL_FAILURE(Start("とうきょう", "東京", "とうきょう", "東京"));
+  ASSERT_TRUE(SetSendKeyCommand("Backspace", &cmd_));
+  cmd_.mutable_input()->set_request_suggestion(false);
+  ASSERT_TRUE(session_->SendKey(&cmd_));
+  ASSERT_NO_FATAL_FAILURE(ResumeWithoutSuggestions());
+}
+
+TEST_F(LiveBackspaceTest, RemappedKeyDeletesInBothStatesAndResumes) {
+  ASSERT_NO_FATAL_FAILURE(Start("とうきょうに", "東京に", "とうきょう", "東京"));
+  RemapBackspace();
+  ASSERT_TRUE(SendKey("Ctrl h", session_.get(), &cmd_));
+  ASSERT_EQ(GetComposition(cmd_), "東京");
+  ASSERT_EQ(session_->context().state(), ImeContext::COMPOSITION);
+  EXPECT_TRUE(cmd_.output().live_conversion_pending());
+  EXPECT_FALSE(cmd_.output().has_callback());
+  ASSERT_TRUE(SendKey("Ctrl h", session_.get(), &cmd_));
+  ASSERT_EQ(GetComposition(cmd_), "とうきょ");
+  ASSERT_TRUE(cmd_.output().has_callback());
+  EXPECT_EQ(cmd_.output().callback().delay_millisec(), 875);
+  ExpectResumeConversion();
+  Segments suggestions;
+  auto* seg = suggestions.add_segment();
+  seg->set_key("とうきょ");
+  AddCandidate("とうきょ", "東京駅", seg);
+  AddCandidate("とうきょ", "東京都", seg);
+  EXPECT_CALL(*backend_, StartPrediction(_, _))
+      .WillOnce(DoAll(SetArgPointee<1>(suggestions), Return(true)));
+  ASSERT_NO_FATAL_FAILURE(Apply(cmd_.output().callback().session_command()));
+  EXPECT_EQ(GetComposition(cmd_), "東京");
+  ASSERT_TRUE(cmd_.output().has_candidate_window());
+  EXPECT_EQ(cmd_.output().candidate_window().category(), commands::SUGGESTION);
+}
+
+TEST_F(LiveBackspaceTest, RemappedKeyHonorsOmniboxSuppression) {
+  ASSERT_NO_FATAL_FAILURE(Start("とうきょう", "東京", "とうきょう", "東京"));
+  RemapBackspace();
+  ASSERT_TRUE(SetSendKeyCommand("Ctrl h", &cmd_));
+  cmd_.mutable_input()->mutable_context()->add_experimental_features(
+      "chrome_omnibox");
+  ASSERT_TRUE(session_->SendKey(&cmd_));
+  ASSERT_NO_FATAL_FAILURE(ResumeWithoutSuggestions());
+}
+
+TEST_F(LiveBackspaceTest, PrivateCallbackDoesNotRestartConversion) {
+  ASSERT_NO_FATAL_FAILURE(Start("とうきょう", "東京", "とうきょう", "東京"));
+  Erase("とうきょ", 875);
+  const auto timer = cmd_.output().callback().session_command();
+  EXPECT_CALL(*backend_, StartConversion(_, _)).Times(0);
+  cmd_.Clear();
+  cmd_.mutable_input()->set_type(commands::Input::SEND_COMMAND);
+  *cmd_.mutable_input()->mutable_command() = timer;
+  cmd_.mutable_input()->mutable_context()->set_is_private_input(true);
+  ASSERT_TRUE(session_->SendCommand(&cmd_));
+  EXPECT_EQ(session_->context().state(), ImeContext::COMPOSITION);
+  EXPECT_FALSE(cmd_.output().has_callback());
+  EXPECT_FALSE(cmd_.output().has_result());
+}
+
 TEST_F(SessionTest,
        PendingLiveConversionEnterCommitsVisibleRawPreeditWithoutConversion) {
   MockEngine engine;

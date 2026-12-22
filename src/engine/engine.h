@@ -82,6 +82,10 @@ class Engine : public EngineInterface {
 
   std::unique_ptr<engine::EngineConverterInterface> CreateEngineConverter()
       const override {
+    if (converter_) {
+      return std::make_unique<engine::EngineConverter>(
+          converter_, converter_->modules().GetPosMatcher());
+    }
     return std::make_unique<engine::EngineConverter>(GetConverter());
   }
 
