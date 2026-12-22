@@ -146,7 +146,7 @@ Windows の `universal` MSI は、製品全体が x64 / ARM64 の両方でネイ
 - 英字表記辞書を追加。「自動英字化」または「候補のみ」で管理し、設定画面からの編集・検索・入出力・システム語彙の更新に対応。
 - 外部辞書を追加。UTF-8 TSV の動的読み込み、複数ファイルの登録・並べ替え、任意の辞書名、ファイル単位の完全一致・前方一致設定、使い方・活用例のヘルプに対応。ユーザー辞書とは独立して管理し、通常の第1候補を維持し、新たに追加した外部辞書候補は学習対象外とする設計
 - Windows / macOS 版の「辞書」タブに読み取り専用の辞書コスト検索を追加。システム辞書・ユーザー辞書を読みの完全一致で検索し、単語コスト・左右文脈ID・属性ビットを確認可能。辞書や学習内容は変更しない
-- ライブ変換機能を追加。未確定文字列を自動変換し、確定前の読みをルビ風 overlay で表示
+- ライブ変換機能を追加。未確定文字列を自動変換し、必要に応じて元の読みをルビウィンドウに表示
 - ライブ変換は設定画面から ON/OFF、変換開始までの遅延時間、変換開始の最小文字数を変更可能
 - Windows / macOS 版の辞書ツール・単語登録・辞書コスト検索では、全体の設定にかかわらずライブ変換を自動的に無効化。通常の変換操作は維持し、他のアプリケーションでのライブ変換には影響しない
 - `こまんど` の変換候補から、設定画面を開かずにライブ変換と Zenz ライブ補正を個別に ON/OFF 可能
@@ -612,14 +612,30 @@ Windows / macOS では、通常の Mozc ライブ変換結果の各文節を細�
 - 続けて文字を入力しても途中の変換結果は確定されず、同じ未確定文字列として再変換される
 - ローマ字テーブルで `v. -> …` や `v, -> ‥` のような省略記号を入力する場合も、直前まで表示されていたライブ変換結果を保ったまま入力を継続する
 - Shift による英字入力へ移る場合は、表示中のライブ変換結果を先に確定してから英字入力を開始する
-- Backspace / Delete では、削除後の状態をすぐにライブ変換結果へ反映する
+- 末尾で Backspace を押すと、前の変換結果をできるだけ残しながら、打ち直す部分をひらがなに戻す。Delete は従来どおり削除結果をすぐに反映する
 - Enter で現在のライブ変換結果を確定する
 
-ライブ変換中は、変換後の文字を表示しながら元の読みも分かるように、通常は未確定文字の上付近に Mozc 独自のルビ風 overlay window を表示します。Windows / macOS 版では、設定により入力中の画面への固定表示も選択できます。
+「ライブ変換中にルビ表示を出す」（初期値 OFF）を有効にすると、変換後も元の読みを別ウィンドウで確認できます。Windows / macOS では、未確定文字の近くに表示するか、入力中の画面に固定するかを選べます。
 
 設定画面ではライブ変換の有効・無効、開始までの遅延時間、開始に必要な最小文字数を変更できます。遅延時間は 0〜3000 ms（初期値 228 ms）で、0 ms では即時変換します。
 
 また、`こまんど` と入力して変換すると、「【ライブ変換をオン】／【ライブ変換をオフ】」「【Zenzライブ補正をオン】／【Zenzライブ補正をオフ】」のコマンド候補から、設定画面を開かずに両機能を個別に切り替えられます。設定値は独立して保持されますが、Zenz の自動ライブ補正には両方を有効にする必要があります。コマンド自体は文字として入力されません。
+
+#### Backspace で読みを打ち直す
+
+「入力補助」の「ライブ変換」で **「Backspace で編集中の文節をひらがなに戻す」**（初期値 ON）を有効にすると、ひらがな入力で未確定文字列の末尾から読みを1文字ずつ削除できます。前の変換結果はできるだけ維持します。
+
+| 未確定の表示 | Backspace を1回 | 続けてもう1回 |
+| --- | --- | --- |
+| 東京に | 東京 | とうきょ |
+| 東京駅で | 東京駅 | 東京え |
+| 三人で | 三人 | 三に |
+
+**「指定時間後にライブ変換を再開する」**（初期値 ON）は、変換した部分がひらがなに戻ったときに働きます。「東京に」から「に」を消して「東京」が残った時点では待ち時間は始まりません。さらに削除して「とうきょ」になると、最後の削除から **700 ms（0.7 秒）** 後にライブ変換を再開します。待ち時間は 100〜10,000 ms の範囲で設定でき、通常の入力時の遅延（初期値 228 ms）とは別です。
+
+待っている間に打ち直すと、通常の入力時の遅延に切り替わります。自動再開をオフにすると、時間が経ってもひらがなのままです。読みを戻す設定自体をオフにした場合や、Zenz の補正結果を表示している場合などは従来の削除動作になります。保存済みの設定は維持されます。
+
+キー設定で **「左の文字を削除」**（`Backspace`）を割り当てた別のキーでも使えます。同じキーで続けて削除するには、「ライブ変換中」（`LiveConversion`）と「変換前入力中」（`Composition`）の両方に割り当てます。
 
 ### ハイフンなし郵便番号の変換
 
@@ -988,7 +1004,7 @@ Conversion + Ctrl Shift Space -> ForceZenzLiveCorrectionWithoutFeedback
 | 入力状態 | Backspace の動作 |
 | --- | --- |
 | 通常の変換中 | 変換をキャンセルして読みへ戻る |
-| ライブ変換中 | 左の読みを1文字削除して再変換する |
+| ライブ変換中 | 末尾では読みを1文字削除し、初期設定では打ち直す部分をひらがなに戻す |
 | ライブ変換から移行した Zenz補正中 | 左の読みを1文字削除して再変換する |
 | 通常変換から手動で移行した Zenz補正中 | 補正をキャンセルして読みへ戻る |
 
@@ -1194,7 +1210,7 @@ Windows 版のルビ表示では、左右の余白、上下の余白、入力文
 
 候補ウィンドウ、サジェストウィンドウ、ライブ変換中のルビ表示については、主要テキストの太さもそれぞれ 100～900 の範囲で個別に設定できます。既定値は 400（標準 / Regular）です。候補番号、説明、フッター、用例ウィンドウ内の文字などの補助情報は対象外で、従来の太さを維持します。
 
-ライブ変換中のルビ表示は新規・未設定のプロファイルでは既定で ON で、設定画面から切り替えられます。リアルタイム変換サジェストは既定で OFF ですが、ライブ変換そのものは ON のままです。明示的に保存した設定は維持します。候補・サジェスト・ルビの表示倍率は最大300%まで設定できます。
+ライブ変換中のルビ表示は初期値 OFF です。設定画面から切り替えられます。リアルタイム変換サジェストは既定で OFF ですが、ライブ変換そのものは ON のままです。明示的に保存した設定は維持します。候補・サジェスト・ルビの表示倍率は最大300%まで設定できます。
 
 ### ルビウィンドウの表示位置（Windows / macOS）
 
@@ -1594,7 +1610,7 @@ Main features added in this fork
 - Adds an English spelling dictionary with automatic ASCII and candidate-only modes, a searchable editor, TSV/JSON import/export, and managed system-preset updates
 - Adds external dictionaries with automatic UTF-8 TSV reload, multiple ordered files, optional dictionary names, per-file exact/prefix matching, and built-in help with usage examples; managed separately from the user dictionary, without replacing the normal top candidate or learning newly added external candidates
 - Adds a read-only dictionary cost inspector to the Dictionary tab on Windows / macOS, with exact-reading lookup of system/user dictionary entries, word costs, left/right context IDs, and attribute bits, without modifying dictionaries or learning data
-- Adds live conversion that automatically converts the current composition and shows a ruby-like overlay for the original reading
+- Adds live conversion that automatically converts the current composition and optionally shows the original reading in a separate window
 - Allows enabling/disabling live conversion and configuring its debounce delay and minimum start length from the config dialog
 - Automatically disables live conversion in the Dictionary Tool, Word Register Dialog, and Dictionary Cost Inspector on Windows / macOS, regardless of the global setting, while preserving explicit conversion and leaving live conversion in other applications unaffected
 - Allows toggling live conversion and Zenz live correction independently through conversion candidates for `こまんど` (komando), without opening the config dialog
@@ -2012,14 +2028,30 @@ For example:
 - Typing more characters keeps the same uncommitted composition and schedules another live conversion
 - Romaji-table ellipsis rules such as `v. -> …` or `v, -> ‥` keep the visible live-converted prefix instead of falling back to raw kana
 - When Shift-based ASCII input starts, the visible live conversion result is committed first, and then ASCII input begins
-- Pressing Backspace or Delete updates the live conversion result immediately
+- At the end of the composition, Backspace shows the part you are editing in hiragana and preserves earlier conversions when possible. Delete still updates the result immediately.
 - Pressing Enter commits the current live conversion result
 
-By default, live conversion shows a small ruby-like overlay window near the preedit text so that the original reading remains visible while the converted text is shown. On Windows/macOS, the overlay can instead be fixed to a position on the active screen.
+Enable **Show ruby window during live conversion** (off by default) to see the original reading after conversion. On Windows and macOS, the window can follow the text or stay at a fixed position on the active screen.
 
 The live conversion feature can be enabled or disabled from the config dialog. Set the delay to 0–3000 ms (default 228 ms, 0 for immediate conversion) and choose the minimum number of characters there.
 
 You can also type `こまんど` (komando), open the conversion candidate list, and select and commit a command to turn live conversion or Zenz live correction on or off without opening the config dialog. The two settings are stored independently, but automatic Zenz live correction requires both to be enabled. Command candidates change the settings without inserting text.
+
+#### Editing the reading with Backspace
+
+In the live conversion settings, **Show the edited clause in hiragana after Backspace** is on by default. In hiragana mode, each press at the end of the uncommitted text removes one kana from the reading. Earlier text stays converted when possible.
+
+| Uncommitted text | First Backspace | Second Backspace |
+| --- | --- | --- |
+| 東京に | 東京 | とうきょ |
+| 東京駅で | 東京駅 | 東京え |
+| 三人で | 三人 | 三に |
+
+**Resume live conversion after** is on by default. Removing に from 東京に leaves 東京 and starts no timer. Deleting one more kana changes 東京 to とうきょ. Once converted text returns to hiragana, live conversion resumes **700 ms (0.7 seconds)** after the last deletion. You can set this delay from 100 to 10,000 ms independently of the regular typing delay (228 ms by default).
+
+Typing during the wait switches back to the regular typing delay. Turn off automatic resumption to keep the hiragana until you edit or convert it. The previous deletion behavior applies when the reading option is off or a Zenz correction is visible. Saved preferences are preserved.
+
+Other keys bound to the `Backspace` command work too. To keep deleting with the same key, bind it in both **Live converting** (`LiveConversion`) and **Composition** (`Composition`).
 
 ### Hyphenless postal-code conversion
 
@@ -2665,7 +2697,7 @@ With the built-in keymaps, Backspace behaves as follows:
 | Input state | Backspace action |
 | --- | --- |
 | Ordinary conversion | Cancel conversion and restore the reading |
-| Live conversion | Delete one character from the reading and reconvert |
+| Live conversion | At the end, delete one kana and show the edited part in hiragana by default |
 | Zenz correction originating from live conversion | Delete one character from the reading and reconvert |
 | Manual Zenz correction originating from ordinary conversion | Cancel the correction and restore the reading |
 
@@ -2938,7 +2970,7 @@ for the candidate window, suggestion window, and live-conversion ruby display.
 The default is 400 (Regular). Auxiliary text such as candidate shortcuts,
 descriptions, footer labels, and infolist text keeps its existing weight.
 
-The ruby display shown during live conversion defaults to ON for new or unset
+The ruby display shown during live conversion defaults to OFF for new or unset
 profiles and can be changed in the config dialog. Realtime conversion
 suggestions default to OFF without disabling live conversion itself. Explicitly
 saved settings are preserved. The candidate, suggestion, and ruby scaling

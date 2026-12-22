@@ -2690,6 +2690,7 @@ bool Session::SendKey(commands::Command* command) {
 }
 
 bool Session::UpdateCompositionInternal(commands::Command* command) {
+  CancelLiveBackspace();
   command->mutable_output()->set_consumed(true);
 
   context_->mutable_composer()->Reset();
@@ -3971,6 +3972,7 @@ bool Session::EchoBackAndClearUndoContext(commands::Command* command) {
 
 bool Session::DoNothing(commands::Command* command) {
   command->mutable_output()->set_consumed(true);
+  if (IsLiveBackspacePending()) return OutputPendingLiveConversion(command);
   // Quick hack for zero query suggestion.
   // Caveats: Resetting converter causes b/8703702 on Windows.
   // Basically we should not *do* something in DoNothing.
@@ -4084,6 +4086,7 @@ void Session::SetConfigInternal(std::shared_ptr<const config::Config> config,
   mitsume_preview_ = false;
   DCHECK(config);
   ClearUndoContext();
+  CancelLiveBackspace();
   if (config->use_auto_conversion() || suppress_live_conversion_) {
     // Keep the shared user config unchanged. Also protect callers that
     // supply a Config directly instead of using ConfigHandler's normalization.
@@ -4743,6 +4746,7 @@ bool Session::MaybeSelectCandidate(commands::Command* command,
 }
 
 void Session::CancelPendingLiveConversion() {
+  if (IsLiveBackspacePending()) pending_live_conversion_presentation_.reset();
   ++live_conversion_generation_;
   live_conversion_pending_ = false;
   pending_live_conversion_generation_ = 0;
@@ -5710,6 +5714,11 @@ Session::CapturePendingLiveConversionPresentationForContinuedInput() const {
 
 void Session::AttachDelayedLiveConversionCallback(
     commands::Command* command) const {
+  uint32_t delay = GetLiveConversionDelayMillisec(context_->GetConfig());
+  if (IsLiveBackspacePending()) {
+    delay = *pending_live_conversion_presentation_->backspace_delay_msec;
+    if (delay == 0) return;
+  }
   commands::Output::Callback* callback =
       command->mutable_output()->mutable_callback();
 
@@ -5722,8 +5731,7 @@ void Session::AttachDelayedLiveConversionCallback(
       pending_live_conversion_generation_);
   session_command->set_live_conversion_key(pending_live_conversion_key_);
 
-  callback->set_delay_millisec(
-    GetLiveConversionDelayMillisec(context_->GetConfig()));
+  callback->set_delay_millisec(delay);
 }
 
 std::optional<mitsume::Query> Session::MitsumeQuery(
@@ -6029,6 +6037,21 @@ bool Session::ApplyDelayedLiveConversion(commands::Command* command) {
     return true;
   }
 
+  if (IsLiveBackspacePending()) {
+    if (*pending_live_conversion_presentation_->backspace_delay_msec == 0 ||
+        context_->client_context().is_private_input() ||
+        command->input().context().is_private_input() ||
+        context_->client_context().input_field_type() !=
+            commands::Context::NORMAL ||
+        command->input().context().input_field_type() !=
+            commands::Context::NORMAL ||
+        context_->composer().GetInputFieldType() != commands::Context::NORMAL) {
+      return IgnoreStaleDelayedLiveConversion(command);
+    }
+    UpdateCompositionDirection(command->input().context());
+    pending_live_conversion_presentation_.reset();
+    return MaybeStartLiveConversionAfterEditing(command);
+  }
   UpdateCompositionDirection(command->input().context());
   return MaybeStartLiveConversion(command);
 }
@@ -9440,6 +9463,9 @@ bool Session::InsertCharacter(commands::Command* command) {
     // the stable converted prefix shown by live conversion, e.g. "今日は".
     // Treat it as ordinary continued composition and schedule live conversion
     // for the updated preedit.
+    if (IsLiveBackspacePending()) {
+      pending_live_conversion_presentation_->backspace_delay_msec.reset();
+    }
     CancelPendingLiveConversion();
     if (MaybeScheduleLiveConversion(command)) {
       return true;
@@ -9659,6 +9685,7 @@ bool Session::InsertCharacter(commands::Command* command) {
       CapturePendingLiveConversionPresentationForContinuedInput();
   CancelLiveConversionForEditing();
   if (continued_presentation.has_value()) {
+    continued_presentation->backspace_delay_msec.reset();
     pending_live_conversion_presentation_ =
         std::move(*continued_presentation);
   }
@@ -11024,6 +11051,7 @@ bool Session::TranslateHalfASCII(commands::Command* command) {
 }
 
 bool Session::CompositionModeHiragana(commands::Command* command) {
+  CancelLiveBackspace();
   command->mutable_output()->set_consumed(true);
   EnsureIMEIsOn();
 
@@ -11061,6 +11089,7 @@ bool Session::CompositionModeHiragana(commands::Command* command) {
 }
 
 bool Session::CompositionModeFullKatakana(commands::Command* command) {
+  CancelLiveBackspace();
   command->mutable_output()->set_consumed(true);
   EnsureIMEIsOn();
   // The temporary mode should not be overridden.
@@ -11070,6 +11099,7 @@ bool Session::CompositionModeFullKatakana(commands::Command* command) {
 }
 
 bool Session::CompositionModeHalfKatakana(commands::Command* command) {
+  CancelLiveBackspace();
   command->mutable_output()->set_consumed(true);
   EnsureIMEIsOn();
   // The temporary mode should not be overridden.
@@ -11079,6 +11109,7 @@ bool Session::CompositionModeHalfKatakana(commands::Command* command) {
 }
 
 bool Session::CompositionModeFullASCII(commands::Command* command) {
+  CancelLiveBackspace();
   command->mutable_output()->set_consumed(true);
   EnsureIMEIsOn();
   // The temporary mode should not be overridden.
@@ -11088,6 +11119,7 @@ bool Session::CompositionModeFullASCII(commands::Command* command) {
 }
 
 bool Session::CompositionModeHalfASCII(commands::Command* command) {
+  CancelLiveBackspace();
   command->mutable_output()->set_consumed(true);
   EnsureIMEIsOn();
   // The temporary mode should not be overridden.
@@ -11417,6 +11449,7 @@ bool Session::MoveCursorRight(commands::Command* command) {
   if (CommitIfPassword(command)) {
     return true;
   }
+  CancelLiveBackspace();
   context_->mutable_composer()->MoveCursorByVisibleStep(/*right=*/true);
   ClearUndoContext();
   if (Suggest(command->input())) {
@@ -11447,6 +11480,7 @@ bool Session::MoveCursorLeft(commands::Command* command) {
   if (CommitIfPassword(command)) {
     return true;
   }
+  CancelLiveBackspace();
   context_->mutable_composer()->MoveCursorByVisibleStep(/*right=*/false);
   ClearUndoContext();
   if (Suggest(command->input())) {
@@ -11467,6 +11501,7 @@ bool Session::MoveCursorToEndInternal(commands::Command* command,
   if (CommitIfPassword(command)) {
     return true;
   }
+  CancelLiveBackspace();
   context_->mutable_composer()->MoveCursorToEnd();
   if (clear_undo) {
     ClearUndoContext();
@@ -11497,6 +11532,7 @@ bool Session::MoveCursorTo(commands::Command* command) {
   const auto& composer = context_->composer();
   composer.PreferredEnglishSurface(composer.GetStringForPreedit(), &position,
                                    /*inverse=*/true);
+  CancelLiveBackspace();
   context_->mutable_composer()->MoveCursorTo(position);
   ClearUndoContext();
   if (Suggest(command->input())) {
@@ -11512,6 +11548,7 @@ bool Session::MoveCursorToBeginning(commands::Command* command) {
   if (CommitIfPassword(command)) {
     return true;
   }
+  CancelLiveBackspace();
   context_->mutable_composer()->MoveCursorToBeginning();
   ClearUndoContext();
   if (Suggest(command->input())) {
@@ -11545,6 +11582,105 @@ bool Session::Delete(commands::Command* command) {
   return true;
 }
 
+bool Session::IsLiveBackspacePending() const {
+  return live_conversion_pending_ && pending_live_conversion_presentation_ &&
+         pending_live_conversion_presentation_->backspace_delay_msec.has_value();
+}
+
+void Session::CancelLiveBackspace() {
+  if (IsLiveBackspacePending()) CancelPendingLiveConversion();
+}
+
+std::optional<Session::PendingLiveConversionPresentation>
+Session::PrepareLiveBackspace(const commands::Context& input_context,
+                              std::string* expected_key,
+                              std::string* expected_raw) {
+  const auto& config = context_->GetConfig();
+  const auto& composer = context_->composer();
+  const bool continuing = IsLiveBackspacePending();
+  if (!config.use_live_backspace_reading() || !config.use_live_conversion() ||
+      (!continuing && !IsLiveCompositionConversion()) ||
+      context_->state() != (continuing ? ImeContext::COMPOSITION
+                                      : ImeContext::CONVERSION) ||
+      HasVisibleZenzLiveCorrection() || HasDeferredZenzLivePresentation() ||
+      manual_zenz_commit_on_next_input_ || input_context.is_private_input() ||
+      context_->client_context().is_private_input() ||
+      input_context.input_field_type() != commands::Context::NORMAL ||
+      context_->client_context().input_field_type() != commands::Context::NORMAL ||
+      composer.GetInputFieldType() != commands::Context::NORMAL ||
+      !composer.source_text().empty() ||
+      !composer.GetHandwritingCompositions().empty() ||
+      composer.GetInputMode() != transliteration::HIRAGANA ||
+      composer.GetCursor() != composer.GetLength() ||
+      composer.GetLength() <= 1 || composer.GetPendingRomanDisplayLength()) {
+    return std::nullopt;
+  }
+
+  // The composer performs the real edit. Reject chunk rewrites, pending
+  // Roman input and anything other than a single final kana deletion.
+  const std::string key = composer.GetQueryForConversion();
+  const std::string raw = composer.GetStringForPreedit();
+  absl::string_view shorter_key, shorter_raw;
+  char32_t kana, displayed;
+  if (key != (continuing ? pending_live_conversion_key_ : live_conversion_key_) ||
+      !Util::SplitLastChar32(key, &shorter_key, &kana) ||
+      !Util::SplitLastChar32(raw, &shorter_raw, &displayed) ||
+      displayed != kana || (kana != U'ー' && (kana < U'ぁ' || kana > U'ゖ')) ||
+      (composer.GetPendingRomanInputLength() != 0 &&
+       composer.GetQueryForPrediction() != key)) {
+    return std::nullopt;
+  }
+
+  PendingLiveConversionPresentation p;
+  if (continuing) {
+    p = std::move(*pending_live_conversion_presentation_);
+  } else {
+    if (raw != live_conversion_preedit_ ||
+        !context_->converter().BuildLiveBackspacePreedit(
+            live_conversion_preedit_output_, &p.preedit_output)) {
+      return std::nullopt;
+    }
+    ExtractPreeditKeyAndValue(p.preedit_output, &p.key, &p.value);
+    if (p.key != key || p.value != live_conversion_value_) return std::nullopt;
+    p.raw_preedit = raw;
+  }
+
+  // The stack contains only the unedited prefix. On the first deletion in
+  // each unit expose the remainder as raw text. Further deletions can only
+  // shrink this prefix, never restore a unit or reuse a deleted character.
+  bool reading = p.backspace_delay_msec.value_or(0) != 0;
+  if (p.key == key) {
+    const int n = p.preedit_output.segment_size();
+    if (n == 0) return std::nullopt;
+    const auto& unit = p.preedit_output.segment(n - 1);
+    if (!p.key.ends_with(unit.key()) || !p.value.ends_with(unit.value()) ||
+        !p.raw_preedit.ends_with(unit.key())) {
+      return std::nullopt;
+    }
+    reading = unit.key() != unit.value();
+    p.key.resize(p.key.size() - unit.key().size());
+    p.raw_preedit.resize(p.raw_preedit.size() - unit.key().size());
+    p.value.resize(p.value.size() - unit.value().size());
+    p.preedit_output.mutable_segment()->RemoveLast();
+    p.preedit_output.set_cursor(Util::CharsLen(p.value));
+  }
+  if (!shorter_key.starts_with(p.key) || !shorter_raw.starts_with(p.raw_preedit) ||
+      shorter_key.substr(p.key.size()) != shorter_raw.substr(p.raw_preedit.size())) {
+    return std::nullopt;
+  }
+  p.backspace_delay_msec = 0;
+  if (reading && shorter_key.size() > p.key.size() &&
+      config.resume_live_conversion_after_backspace() &&
+      !ShouldSkipLiveConversionForCompositionKey(
+          shorter_key, GetLiveConversionMinKeyLength(config))) {
+    p.backspace_delay_msec =
+        std::clamp<uint32_t>(config.live_backspace_delay_msec(), 100, 10000);
+  }
+  *expected_key = std::string(shorter_key);
+  *expected_raw = std::string(shorter_raw);
+  return p;
+}
+
 bool Session::Backspace(commands::Command* command) {
   DiscardPendingDirectCommitLearning(
       "backspace_after_direct_commit_learning");
@@ -11552,9 +11688,44 @@ bool Session::Backspace(commands::Command* command) {
   ClearPendingRerankedPreeditCommitAfterConvertCancel();
 
   command->mutable_output()->set_consumed(true);
+  std::string expected_key, expected_raw;
+  // A later deletion may arrive without the field restriction, even if
+  // the first deletion only removed a particle and scheduled no timer.
+  const bool was_suppressed =
+      IsLiveBackspacePending() &&
+      SuppressSuggestion(pending_live_conversion_input_);
+  auto edit = PrepareLiveBackspace(command->input().context(), &expected_key,
+                                   &expected_raw);
   CancelLiveConversionForEditing();
   context_->mutable_composer()->Backspace();
   ClearUndoContext();
+  if (edit && context_->composer().GetQueryForConversion() == expected_key &&
+      context_->composer().GetStringForPreedit() == expected_raw &&
+      context_->composer().GetCursor() == context_->composer().GetLength()) {
+    // Invalidate both the previous conversion and any pending Zenz request.
+    ClearLiveConversionState();
+    // Reuse the delayed suggestion path without retaining the key or text.
+    // With no restriction, leave the input empty so the callback can impose
+    // its own policy. A request to skip prediction applies to this key only.
+    const auto& input = command->input();
+    if (was_suppressed || SuppressSuggestion(input)) {
+      pending_live_conversion_input_.set_type(commands::Input::SEND_KEY);
+      pending_live_conversion_input_.mutable_context()->set_suppress_suggestion(
+          true);
+    } else if (input.has_request_suggestion() && !input.request_suggestion()) {
+      pending_live_conversion_input_.set_type(commands::Input::SEND_KEY);
+      pending_live_conversion_input_.set_request_suggestion(false);
+    }
+    live_conversion_pending_ = true;
+    pending_live_conversion_generation_ = live_conversion_generation_;
+    pending_live_conversion_key_ = std::move(expected_key);
+    pending_live_conversion_presentation_ = std::move(edit);
+    if (OutputPendingLiveConversion(command)) {
+      AttachDelayedLiveConversionCallback(command);
+      return true;
+    }
+    CancelPendingLiveConversion();
+  }
   if (context_->mutable_composer()->Empty()) {
     SetStateToPredompositionAndCancel(context_.get());
     Output(command);
@@ -12329,6 +12500,7 @@ void Session::TransformInput(commands::Input* input) {
 }
 
 bool Session::SwitchInputFieldType(commands::Command* command) {
+  CancelLiveBackspace();
   command->mutable_output()->set_consumed(true);
   context_->mutable_composer()->SetInputFieldType(
       command->input().context().input_field_type());

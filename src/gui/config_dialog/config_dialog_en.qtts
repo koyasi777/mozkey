@@ -4,6 +4,38 @@
 <context>
     <name>ConfigDialog</name>
     <message>
+        <source>Show the edited clause in hiragana after Backspace</source>
+        <translation>Show the edited clause in hiragana after Backspace</translation>
+    </message>
+    <message>
+        <source>During live conversion, press Backspace at the end of the text to delete one kana.
+The part you are editing returns to hiragana. Earlier text stays converted when possible.
+Example: 東京に → 東京 → とうきょ
+This also works with other keys assigned to the Backspace command.</source>
+        <translation>During live conversion, press Backspace at the end of the text to delete one kana.
+The part you are editing returns to hiragana. Earlier text stays converted when possible.
+Example: 東京に → 東京 → とうきょ
+This also works with other keys assigned to the Backspace command.</translation>
+    </message>
+    <message>
+        <source>Resume live conversion after</source>
+        <translation>Resume live conversion after</translation>
+    </message>
+    <message>
+        <source>When text returns to hiragana, the delay starts from the last deletion. Live conversion then resumes.
+Turn this off to keep the hiragana until you type or convert it yourself.</source>
+        <translation>When text returns to hiragana, the delay starts from the last deletion. Live conversion then resumes.
+Turn this off to keep the hiragana until you type or convert it yourself.</translation>
+    </message>
+    <message>
+        <source>Set how long to wait after the last deletion.
+A shorter delay resumes conversion sooner. A longer delay gives you more time to edit.
+Default: 700 ms (0.7 seconds).</source>
+        <translation>Set how long to wait after the last deletion.
+A shorter delay resumes conversion sooner. A longer delay gives you more time to edit.
+Default: 700 ms (0.7 seconds).</translation>
+    </message>
+    <message>
         <source>Use Mitsume to improve how Mozc interprets context</source>
         <translation>Use Mitsume to improve how Mozc interprets context</translation>
     </message>
@@ -279,8 +311,8 @@
     </message>
     <message>
         <location filename="config_dialog.ui" line="0"/>
-        <source>Shows the typed reading near the candidate window during live conversion.</source>
-        <translation></translation>
+        <source>Show the original reading in a separate window so you can check what you typed even after conversion to kanji.</source>
+        <translation>Show the original reading in a separate window so you can check what you typed even after conversion to kanji.</translation>
     </message>
     <message>
         <location filename="config_dialog.cc" line="0"/>

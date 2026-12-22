@@ -415,6 +415,13 @@ class EngineConverterInterface {
     return false;
   }
 
+  // Build disposable editing units from the selected, visible conversion.
+  // A false return leaves the caller on the ordinary deletion path.
+  virtual bool BuildLiveBackspacePreedit(const commands::Preedit&,
+                                          commands::Preedit*) const {
+    return false;
+  }
+
   // Retrieves proper-noun lexical spans of the currently selected normal
   // Mozc conversion, with absolute UTF-8 byte offsets in the full reading
   // and selected surface.  False means no trustworthy snapshot is available.

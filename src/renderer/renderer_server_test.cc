@@ -211,7 +211,7 @@ TEST_F(RendererServerTest,
   config::ConfigHandler::SetConfig(input);
 
   TestRendererServer server;
-  EXPECT_TRUE(RendererStyleHandler::GetRubyWindowStyle().enabled);
+  EXPECT_FALSE(RendererStyleHandler::GetRubyWindowStyle().enabled);
 }
 
 TEST_F(RendererServerTest, AppliesLiveConversionRubyVisibilityConfig) {
@@ -221,6 +221,15 @@ TEST_F(RendererServerTest, AppliesLiveConversionRubyVisibilityConfig) {
 
   TestRendererServer server;
   EXPECT_FALSE(RendererStyleHandler::GetRubyWindowStyle().enabled);
+}
+
+TEST_F(RendererServerTest, EnablesLiveConversionRubyWhenExplicitlyRequested) {
+  config::Config input = config::ConfigHandler::DefaultConfig();
+  input.set_show_live_conversion_ruby_window(true);
+  config::ConfigHandler::SetConfig(input);
+
+  TestRendererServer server;
+  EXPECT_TRUE(RendererStyleHandler::GetRubyWindowStyle().enabled);
 }
 
 TEST_F(RendererServerTest, UsesFontWeightDefaultsWhenFieldsAreAbsent) {

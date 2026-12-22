@@ -1473,14 +1473,76 @@
                  </widget>
                 </item>
                 <item row="15" column="0" colspan="8">
-                 <widget class="QCheckBox" name="showLiveConversionRubyWindow">
-                  <property name="toolTip">
-                   <string>Shows the typed reading near the candidate window during live conversion.</string>
+                 <layout class="QVBoxLayout" name="liveBackspaceLayout">
+                  <property name="spacing">
+                   <number>8</number>
                   </property>
-                  <property name="text">
-                   <string>Show ruby window during live conversion</string>
-                  </property>
-                 </widget>
+                  <item>
+                   <widget class="QCheckBox" name="liveBackspaceReadingCheckBox">
+                    <property name="text">
+                     <string>Show the edited clause in hiragana after Backspace</string>
+                    </property>
+                    <property name="toolTip">
+                     <string>During live conversion, press Backspace at the end of the text to delete one kana.
+The part you are editing returns to hiragana. Earlier text stays converted when possible.
+Example: 東京に → 東京 → とうきょ
+This also works with other keys assigned to the Backspace command.</string>
+                    </property>
+                   </widget>
+                  </item>
+                  <item>
+                   <layout class="QHBoxLayout" name="liveBackspaceDelayLayout">
+                    <property name="leftMargin">
+                     <number>24</number>
+                    </property>
+                    <item>
+                     <widget class="QCheckBox" name="liveBackspaceResumeCheckBox">
+                      <property name="text">
+                       <string>Resume live conversion after</string>
+                      </property>
+                      <property name="toolTip">
+                       <string>When text returns to hiragana, the delay starts from the last deletion. Live conversion then resumes.
+Turn this off to keep the hiragana until you type or convert it yourself.</string>
+                      </property>
+                     </widget>
+                    </item>
+                    <item>
+                     <widget class="QSpinBox" name="liveBackspaceDelaySpinBox">
+                      <property name="toolTip">
+                       <string>Set how long to wait after the last deletion.
+A shorter delay resumes conversion sooner. A longer delay gives you more time to edit.
+Default: 700 ms (0.7 seconds).</string>
+                      </property>
+                      <property name="suffix">
+                       <string notr="true"> ms</string>
+                      </property>
+                      <property name="minimum">
+                       <number>100</number>
+                      </property>
+                      <property name="maximum">
+                       <number>10000</number>
+                      </property>
+                      <property name="singleStep">
+                       <number>100</number>
+                      </property>
+                      <property name="value">
+                       <number>700</number>
+                      </property>
+                     </widget>
+                    </item>
+                   </layout>
+                  </item>
+                  <item>
+                   <widget class="QCheckBox" name="showLiveConversionRubyWindow">
+                    <property name="toolTip">
+                     <string>Show the original reading in a separate window so you can check what you typed even after conversion to kanji.</string>
+                    </property>
+                    <property name="text">
+                     <string>Show ruby window during live conversion</string>
+                    </property>
+                   </widget>
+                  </item>
+                 </layout>
                 </item>
                 <item row="0" column="0" colspan="3">
                  <widget class="QCheckBox" name="useAutoConversion">
@@ -4045,6 +4107,9 @@
   <tabstop>liveConversionCheckBox</tabstop>
   <tabstop>liveConversionDelaySpinBox</tabstop>
   <tabstop>liveConversionMinKeyLengthSpinBox</tabstop>
+  <tabstop>liveBackspaceReadingCheckBox</tabstop>
+  <tabstop>liveBackspaceResumeCheckBox</tabstop>
+  <tabstop>liveBackspaceDelaySpinBox</tabstop>
   <tabstop>showLiveConversionRubyWindow</tabstop>
   <tabstop>zenzLiveCorrectionCheckBox</tabstop>
   <tabstop>zenzLiveCorrectionDelaySpinBox</tabstop>
