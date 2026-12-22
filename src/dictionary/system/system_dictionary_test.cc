@@ -978,6 +978,51 @@ TEST_F(SystemDictionaryTest, ShouldNotUseSmallCostEncodingForHeteronyms) {
   }
 }
 
+TEST_F(SystemDictionaryTest, LookupPrefixHandlesNonNullTerminatedView) {
+  Token short_token = {"かっこ", "カッコ", 100, 1, 1, Token::NONE};
+  Token trailing_token = {"かっこう", "カッコウ", 100, 1, 1, Token::NONE};
+
+  std::vector<Token*> source_tokens = {&short_token, &trailing_token};
+  std::unique_ptr<SystemDictionary> system_dic =
+      BuildSystemDictionary(source_tokens, source_tokens.size());
+  ASSERT_TRUE(system_dic);
+
+  // Exact-sized heap buffer without a trailing NUL terminator catches any
+  // accidental strlen(key.data()) under ASan.
+  const absl::string_view kQuery = "かつこ";
+  const std::vector<char> non_null_terminated(kQuery.begin(), kQuery.end());
+  const absl::string_view non_null_view(non_null_terminated.data(),
+                                        non_null_terminated.size());
+  {
+    CheckTokenExistenceCallback exact_cb(&short_token);
+    const std::vector<char> exact_buf(short_token.key.begin(),
+                                      short_token.key.end());
+    system_dic->LookupPrefix(
+        absl::string_view(exact_buf.data(), exact_buf.size()), &exact_cb);
+    EXPECT_TRUE(exact_cb.found());
+
+    CheckTokenExistenceCallback expanded_cb(&short_token);
+    expanded_cb.SetKanaModifierInsensitiveConversion(true);
+    system_dic->LookupPrefix(non_null_view, &expanded_cb);
+    EXPECT_TRUE(expanded_cb.found());
+  }
+
+  // Non-NUL-terminated prefix slice with trailing characters must not match
+  // tokens beyond the slice length.
+  {
+    const absl::string_view prefix_slice =
+        absl::string_view(trailing_token.key).substr(0, short_token.key.size());
+    CheckTokenExistenceCallback trailing_cb(&trailing_token);
+    system_dic->LookupPrefix(prefix_slice, &trailing_cb);
+    EXPECT_FALSE(trailing_cb.found());
+
+    CheckTokenExistenceCallback expanded_trailing_cb(&trailing_token);
+    expanded_trailing_cb.SetKanaModifierInsensitiveConversion(true);
+    system_dic->LookupPrefix(prefix_slice, &expanded_trailing_cb);
+    EXPECT_FALSE(expanded_trailing_cb.found());
+  }
+}
+
 }  // namespace
 }  // namespace dictionary
 }  // namespace mozc
