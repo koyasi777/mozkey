@@ -43,7 +43,8 @@ upstream Mozc との追従性および既存インストールとの互換性を
 - **幅広い外観カスタマイズ：** Windows / macOS で候補・サジェスト・ルビの配色（ライト／ダーク／自動／カスタム）、サイズ、角丸、透明度、影を個別に設定。26種類の配色プリセットやプレビュー、候補・サジェストごとの候補間隔と3種類の選択スタイルにも対応します。Windows ではフォント・文字の太さ・未確定文字の色や下線、IME インジケータも調整できます。
 - **カスタマイズできる打鍵音（Windows / macOS）：** IME ON 時の入力に、30 種類の標準音源と最大 8 種類のユーザー音源を利用できます。プリセットの試聴、音量調整、ON / OFF に対応します。
 - **英字表記辞書（IME 切り替え不要）：** 日本語入力（ひらがなモード）のまま、`GitHub` や `ChatGPT` などの英字表記を入力・選択できます。別の IME や半角英数モードへの手動切り替えは不要です。登録語ごとに「自動英字化」と「候補のみ」を選べ、推奨語彙の管理や TSV / JSON の入出力にも対応します。
-- **外部辞書（TSV ファイルの動的読み込み）：** 商品マスターや連絡先、製品型番、定型文などを外部の TSV ファイルから変換候補として利用できます。ファイルの更新を自動で反映するため、辞書を登録し直す必要はありません。複数の辞書を名前付きで管理でき、ファイルごとに完全一致または完全一致＋前方一致を選択できます。Git や業務システム、自作スクリプトによる TSV の管理・生成とも連携でき、為替・天気・ニュースなどの動的な情報も外部プログラム経由で候補にできます。[外部辞書の使い方](#外部辞書tsv-ファイルの動的読み込み)を参照してください。
+- **[ユーザー辞書と外部ファイル](#ユーザー辞書と外部ファイル)** では、単語ごとに「通常」「優先」「先頭に固定」などを選べます。手元の用語集を取り込んで編集したり、ファイルをそのまま参照して更新を自動で反映したりできます。
+- **[変換候補辞書](#変換候補辞書tsv-ファイルの動的読み込み)** では、通常の第1候補を維持しながら、読みと候補の2列 TSV から変換候補を追加できます。ファイルごとに完全一致または完全一致＋前方一致を選べます。外部プログラムが更新する情報の呼び出しにも利用できます。
 - **柔軟なローマ字入力とキー設定：** プリセットの保存・管理、ローマ字テーブルの検索・編集、曖昧な規則の途中表示、句読点・記号の単打確定、複数コマンドや待機ステップを組み合わせたキー割り当てに対応します。
 - **日本語ローマ字入力専用の論理配列（Windows / macOS）：** 普段お使いの QWERTY キーボードのまま、大西配列・大和配列・夏目配列・Colemak・US Dvorak などの論理配列を試せます。キーごとの文字の割り当ての編集や JSON の入出力にも対応し、英数入力やショートカットには影響しません。[論理配列の使い方](#論理配列windows--macos)を参照してください。
 - **日本語の変換品質と辞書の拡張：** 日常語彙・固有名詞・口語表現を補強し、文節分割や不自然な漢字化を抑制。日付・曜日の変換候補も拡張しています。
@@ -144,7 +145,8 @@ Windows の `universal` MSI は、製品全体が x64 / ARM64 の両方でネイ
 - 複数文節の変換キャンセル後は、キャンセル直前の文節境界を可能な限り保持し、全体 1 件としてではなく文節単位のひらがな表記選好としてユーザーセグメント履歴へ反映
 - 句読点・記号の単打確定でも直前の通常変換確定による学習を短い取り消し可能期間に保持。確定直後にキー設定から `Revert` / `Undo` が実行され、学習削除が ON なら取り消し、OFF なら保持する。次の実テキスト入力や `IMEOff` / `MakeSureIMEOff` などの確定扱いの操作では学習を保持する
 - 英字表記辞書を追加。「自動英字化」または「候補のみ」で管理し、設定画面からの編集・検索・入出力・システム語彙の更新に対応。
-- 外部辞書を追加。UTF-8 TSV の動的読み込み、複数ファイルの登録・並べ替え、任意の辞書名、ファイル単位の完全一致・前方一致設定、使い方・活用例のヘルプに対応。ユーザー辞書とは独立して管理し、通常の第1候補を維持し、新たに追加した外部辞書候補は学習対象外とする設計
+- ユーザー辞書に「変換時の扱い」を追加。外部ファイルの読み取り専用参照、辞書をまたいだ一括検索、コメントと扱いを保持する拡張TSVに対応
+- 変換候補辞書で複数の TSV を自動再読み込み。ファイルごとに辞書名・一致方式・文字コードを設定でき、読み込み件数やエラーも確認可能
 - Windows / macOS 版の「辞書」タブに読み取り専用の辞書コスト検索を追加。システム辞書・ユーザー辞書を読みの完全一致で検索し、単語コスト・左右文脈ID・属性ビットを確認可能。辞書や学習内容は変更しない
 - ライブ変換機能を追加。未確定文字列を自動変換し、必要に応じて元の読みをルビウィンドウに表示
 - ライブ変換は設定画面から ON/OFF、変換開始までの遅延時間、変換開始の最小文字数を変更可能
@@ -410,20 +412,87 @@ Mozkey は、英字の固有名詞や技術用語を入力できるよう、ロ�
 
 未確定文字列の途中で英字モードから明示的にひらがなへ切り替えたときは、切り替え前の英字救済候補と古いサジェスト状態を無効化し、未確定文字列自体は確定しません。今回の修正は主として Windows の Zenz OFF・ライブ変換 OFF で実機確認しています。macOS での今回の変更、およびライブ変換 ON の全経路については未検証です。ライブ変換 ON で Shift 英字入力へ移る際に、それまでの表示結果を確定する既存動作は今回変更していません。
 
-### 外部辞書（TSV ファイルの動的読み込み）
+### ユーザー辞書と外部ファイル
+
+例えば「青藍の空」のように、文の中で `せいらん` を「青藍」に変換したい場合は、**ユーザー辞書** に登録します。同じ `せいらん` から製品番号や関連する文字列を一覧で呼び出したい場合は、[変換候補辞書](#変換候補辞書tsv-ファイルの動的読み込み)が便利です。
+
+| やりたいこと | 使う機能 | 元のファイルを更新したとき |
+|---|---|---|
+| 単語を取り込んで、辞書ツールで編集する | ユーザー辞書にインポート | 取り込んだ単語は変わりません |
+| 手元の用語集を、品詞や活用を使った変換に利用する | ユーザー辞書に外部ファイルとして追加 | 変更を自動で反映します |
+| 読みに対応する文字列を、通常の第1候補を変えずに追加する | 変換候補辞書 | 変更を自動で反映します |
+
+#### 単語を登録する
+
+「辞書」タブの「ユーザー辞書の編集…」から辞書ツールを開き、辞書を選んで「単語を追加」を押します。よみ・単語・品詞を入力し、**「変換時の扱い」** を選びます。
+
+同じ読みの候補を文脈で使い分けるなら「通常」、自分がよく使う表記を上位に出したいなら「優先」を選びます。例えば、`はし` で「橋」をよく使っても「箸」も選びたい場合は「優先」が向いています。
+
+| 変換時の扱い | 動作 | TSV での指定 |
+|---|---|---|
+| 通常 | 一般の語彙として、文脈に応じて変換します。 | `normal` |
+| 優先 | 上位に出やすくします。文脈や学習履歴によって順位は変わります。 | `prefer` |
+| 先頭に固定 | 読みが一致する単一文節で第1候補にします。 | `pin` |
+| サジェストのみ | 読みを最後まで入力したときのサジェストだけに使います。 | `suggest` |
+| 短縮入力 | 短い読みから登録した文字列を展開します。 | `expand` |
+| 候補を抑制 | 指定した読みと表記の組み合わせを候補から除外します。 | `suppress` |
+
+従来のユーザー辞書に登録した一般の単語は「優先」として扱います。短縮よみ・サジェストのみ・抑制単語などの指定は引き継ぎます。
+
+「通常」の登録語と外部ファイルの語彙は、ライブ変換・予測・サジェストや端末内の Mitsume・Zenz の設定に従います。各機能の利用条件や単語ごとの指定が適用され、確定後の学習も本体の設定に従います。シークレットモードやプレゼンテーションモードでは「通常」の登録語と外部ファイルの利用を休止します。
+
+#### ファイルから単語を追加する（Windows / macOS）
+
+1. 辞書ツールの「インポート / エクスポート」から「新しい辞書にインポート…」「選択中の辞書にインポート…」「外部ファイルとして追加…」のいずれかを選びます。
+2. ローカルファイルを選び、「辞書形式」「文字コード」「指定のない行の扱い」を確認します。初期値は「通常」です。行ごとに指定された扱いが優先されます。
+3. 「ファイルを確認・プレビュー」で形式・件数・有効な行の先頭30件までを確認し、「取り込む」または「登録」を押します。**固定・抑制はほかの辞書の候補にも影響します。** 信頼できるファイルを使用してください。
+
+外部ファイルは登録すると有効になります。左の一覧で選ぶと、読み取り専用で内容を確認でき、下部で「有効」「既定の扱い」を変更できます。「表示と状態を更新」で読み込み状況を確認できます。登録を解除しても原本は削除されません。
+
+単語一覧の上でよみ・単語・コメントを検索できます。「一括検索」では内部辞書と有効な外部ファイルをまとめて検索できます。
+
+#### 辞書形式と文字コード
+
+Microsoft IME、ATOK、ことえりの辞書テキストにも対応しています。文字コードは自動判定のほか、UTF-8、UTF-16、Shift_JIS を指定できます。文字化けする場合や、BOM なしの UTF-16 LE を読み込む場合は文字コードを指定してください。
+
+- **Mozc / TSV** は「よみ・単語・品詞・コメント」の順です。次のような2列のファイルでは「品詞が未指定の場合」で「品詞なし」や「名詞」などを選びます。品詞が記載された行にはその品詞を使います。
+
+```tsv
+せいらん	青藍
+あさぎ	浅葱
+```
+
+- **従来の外部TSV** は「よみ・単語・品詞」の後に、任意で4列目に扱いを指定できます。4列目の意味が異なるため、自動判定で区別できない場合は辞書形式を選んでください。
+- **Mozkey 拡張TSV v1** では、先頭に次のヘッダーを置き、よみ・単語・品詞・コメント・扱いをタブで区切ります。コメントがない場合も4列目を空欄にします。
+
+```tsv
+# Mozkey User Dictionary v1
+せいらん	青藍	名詞	色名	normal
+はし	橋	名詞		prefer
+```
+
+「選択中の辞書をエクスポート…」で扱いを残したい場合は「Mozkey 拡張TSV v1」を選び、新しいファイル名で保存してください。読みごとの共有の固定は別に管理され、書き出しには含まれません。
+
+外部ファイルは無効なものを含めて16件まで登録できます。有効なファイルは合計10万行・8 MiB までです。
+
+<a id="外部辞書tsv-ファイルの動的読み込み"></a>
+
+### 変換候補辞書（TSV ファイルの動的読み込み）
 
 外部の TSV ファイルを登録すると、その内容を Mozkey の変換候補として利用できます。
-**一度インポートして終わりではなく、ファイルの変更が自動的に反映されます。**
+**登録したファイルの変更は自動的に反映されます。**
 商品マスター、製品型番、顧客番号、連絡先、定型文など、IME の外で管理しているデータを
 日本語入力から呼び出せます。Git で管理した辞書や、外部プログラムが生成する TSV にも利用できます。
 
 #### 使い方
 
-1. UTF-8 の TSV ファイルを用意し、1 行に「読み」と「候補」をタブで区切って記述します。
-2. Mozkey の設定画面の「辞書」タブから **「外部辞書の設定…」** を開きます。ユーザー辞書ツールの「外部辞書の設定」からも開けます。
-3. 「追加…」または一覧へのドラッグ＆ドロップでファイルを登録します。複数ファイルをまとめて追加でき、登録済みのファイルはスキップされます。フォルダーや Web URL は登録されません。辞書を選択して「編集…」を押すか、一覧をダブルクリックすると、任意の辞書名と一致方式を設定できます。
-4. 「外部辞書を使用する」を有効にして「決定」を押します。設定画面から開いた場合は、設定画面側でも保存してください。
-5. 読みを入力して通常の変換操作を行い、外部辞書の候補を選択します。
+1. TSV ファイル（UTF-8 推奨）を用意し、1 行に「読み」と「候補」をタブで区切って記述します。
+2. 「辞書」タブの **「変換候補辞書の設定…」** を開きます。辞書ツールの「変換候補辞書…」からも開けます。
+3. 「追加…」または一覧へのドラッグ＆ドロップでファイルを登録します。複数ファイルをまとめて追加でき、登録済みのファイルはスキップされます。フォルダーや Web URL は登録されません。辞書を選択して「編集…」を押すか、一覧をダブルクリックすると、辞書名・一致方式・文字コードを設定できます。
+4. 「変換候補辞書を使用する」を有効にして「決定」を押します。設定画面から開いた場合は、設定画面側でも保存してください。
+5. 読みを入力して通常の変換操作を行い、追加された候補を選択します。
+
+新しく登録したファイルの文字コードは自動判定です。従来の登録で文字コードの指定がない場合は UTF-8 として読み込みます。「編集…」で UTF-8、UTF-16、Shift_JIS を指定できます。BOM なしの UTF-16 LE には「UTF-16」を選んでください。
 
 ```tsv
 せいひんえー	ABC-1234
@@ -466,7 +535,7 @@ Mozkey は、英字の固有名詞や技術用語を入力できるよう、ロ�
 | `せい` | なし | なし（3文字未満） |
 
 表は上記のファイルに由来する候補のみを示しています（通常の変換候補は省略）。
-同じファイルを「完全一致」に変更すると、`せいひん` では `製品一覧` だけが外部辞書候補になります。
+同じファイルを「完全一致」に変更すると、`せいひん` では `製品一覧` だけが追加候補になります。
 例えば顧客番号の辞書は完全一致にしたまま、製品の辞書だけで前方一致を使うこともできます。
 
 前方一致候補を選択すると、入力済みの読みを消費して登録された候補を確定できます。
@@ -486,7 +555,7 @@ Mozkey は、英字の固有名詞や技術用語を入力できるよう、ロ�
 せいひんしー	DEF-9012
 ```
 
-`せいひんいちらん` で通常変換すると3種類の型番が外部辞書候補として追加され、
+`せいひんいちらん` で通常変換すると3種類の型番が候補に加わり、
 `せいひんびー` では `XYZ-5678` を個別に呼び出せます。
 一覧用の読みを明示的に登録する仕組みなので、前方一致を有効にしなくても利用できます。
 
@@ -505,7 +574,7 @@ Mozkey は、英字の固有名詞や技術用語を入力できるよう、ロ�
 Mozkey は文字列を入力するだけで、コマンドを実行することはありません。
 商品マスターなどから一覧用・個別用の読みを含む TSV を外部プログラムで生成・更新することもできます。
 Mozkey 自体が外部の業務システムに直接接続するわけではなく、ローカルの TSV を読み込みます。
-同一読みの外部辞書候補は統合後で最大64件です。1ファイル内で同じ読みの異なる候補が64件を超えると読み込みに失敗するため、大きな一覧は分類して別の読みを割り当ててください。
+同一読みの追加候補は統合後で最大64件です。1ファイル内で同じ読みの異なる候補が64件を超えると読み込みに失敗するため、大きな一覧は分類して別の読みを割り当ててください。
 
 #### 活用例：リアルタイム情報との連携
 
@@ -522,7 +591,7 @@ Mozkey 自体が外部の業務システムに直接接続するわけではな�
 上記は架空のデータです。例えば Python や PowerShell で為替 API、天気 API、RSS などから情報を取得し、次の手順で連携できます。
 
 1. 外部プログラムでデータを取得し、UTF-8 の2列 TSV に整形します。候補に含まれるタブ・改行は取り除き、必要に応じて情報源や取得日時を付記します。
-2. 生成したファイルを外部辞書として登録します。これらの用途では、通常は完全一致で十分です。
+2. 生成したファイルを変換候補辞書として登録します。これらの用途では、通常は完全一致で十分です。
 3. 外部プログラムで同じパスの TSV を定期的に更新します。同じディレクトリに一時ファイルを生成し、書き込み完了後に置き換える方法を推奨します。
 4. 更新が反映された後に、読みを入力して新たに通常変換を行います。辞書の再登録や Mozkey の再起動は不要です。
 
@@ -534,16 +603,16 @@ Mozkey 自体が API に接続したり、入力した読みを外部サービ�
 
 - 初期状態では無効です。最大32ファイルを登録できます。完全一致候補はファイル一覧の上から順に追加し、前方一致候補は完全一致候補の後に登録された読みの UTF-8 バイト順で追加します。同じ読みと候補の組み合わせは重複排除され、同じ候補文字列を繰り返し追加しません。
 - ファイルはバックグラウンドで監視され、通常は約3秒以内に変更が検出されます。再構築した辞書は完成後に公開し、変換側は再構築中も公開済みの辞書を利用できます。変換時の辞書検索でファイルを読み込むことはなく、Mozkey は登録元の TSV を書き換えません。
-- 読み込みに失敗した場合（ファイルが一時的に消失した場合を含む）は、そのファイルの最後に正常に読み込んだ内容を保持します。登録解除または機能の無効化によって外部辞書の寄与を停止できます。
+- 読み込みに失敗した場合（ファイルが一時的に消失した場合を含む）は、そのファイルの最後に正常に読み込んだ内容を保持します。登録解除または機能の無効化によってその辞書からの候補追加を停止できます。
 - 通常の変換対象全体の読み（最大16文節）を照合します。ローマ字入力では、同じ変換対象に対応する解決前のASCII入力文字列も追加で照合します。例えば、TSVの読みを `abc` にすると、ひらがなモードで `abc` と入力して通常変換できます。大文字・小文字は区別します。読みの完全一致、解決前入力の完全一致、読みの前方一致、解決前入力の前方一致の順に候補を追加し、重複を除きます。入力途中の文節だけを対象とする検索や、中間一致・曖昧一致、語彙の形態素解析への追加、予測・サジェスト用の辞書ではありません。
 - 前方一致は3文字（Unicode コードポイント）以上で、前方一致を許可したファイルの登録語が対象です。両方の検索キーを合わせて最大10候補、最大256件の候補参照を調べるため、10件未満になる場合もあります。完全一致候補の上限は両方を合わせて別に64件です。
-- 設定画面の「状態」はファイルの存在・読み取り可否を示すもので、TSV の解析成功を保証するものではありません。
-- 通常の第1候補を維持します。新たに追加した外部辞書候補は学習・表記展開・候補の加工を抑制します。既存の通常候補と重複する場合は通常候補を保持します。
-- シークレットモード、パスワード入力欄、OS が通知するプライベート入力状態では外部辞書候補を追加しません。
-- 上限は1ファイル16 MiB、1ファイルおよび統合辞書それぞれ20万エントリ、同じ読みにつき64候補、読み256 bytes、候補1024 bytes（UTF-8）です。複数ファイルの統合時には上限を超える候補は追加されません。
+- 設定を保存して「状態を更新」を押すと、ファイルごとの読み込み結果と件数を確認できます。件数は同じ読みと候補の重複を除いた数です。「前回分を使用中」と表示される場合は、文字コードや行の形式、ファイルの場所を確認してください。
+- 通常の第1候補を維持します。この辞書から追加した候補は学習・表記展開・候補の加工を抑制します。既存の通常候補と重複する場合は通常候補を保持します。
+- シークレットモード、パスワード入力欄、OS が通知するプライベート入力状態ではこの辞書から候補を追加しません。
+- 上限は1ファイル16 MiB（文字コードの変換前・変換後ともに）、1ファイルおよび統合辞書それぞれ20万エントリ、同じ読みにつき64候補、読み256 bytes、候補1024 bytes（UTF-8）です。複数ファイルの統合時には上限を超える候補は追加されません。
 
-外部辞書はユーザー辞書から独立した機能です。文章中の語彙や品詞を登録したい場合は、従来のユーザー辞書を利用してください。
-外部辞書候補の学習抑制は、入力先アプリや OS によるデータの保存を防ぐものではありません。
+文章中の単語として変換したい場合は、同じ2列 TSV を[ユーザー辞書の外部ファイル](#ユーザー辞書と外部ファイル)として登録することもできます。
+追加候補の学習抑制は、入力先アプリや OS によるデータの保存を防ぐものではありません。
 
 ### 英字表記辞書（IME を切り替えずに英字表記を入力）
 
@@ -1413,7 +1482,8 @@ Mozkey is not an official Google Japanese Input or google/mozc distribution.
 - **Extensive appearance customization:** On Windows and macOS, configure colors (light/dark/system/custom), dimensions, rounded corners, opacity, and shadows per window, with 26 color presets, live previews, and independent candidate/suggestion spacing and three selection styles. Windows additionally supports font/weight, preedit colors and underlines, and IME-indicator styling.
 - **Customizable typing sound (Windows / macOS):** Choose from 30 built-in sounds and up to 8 custom sounds for supported keystrokes while the IME is on, with sound previews, volume control, and an on/off setting.
 - **English spelling dictionary (no manual IME switching):** Enter or select spellings such as `GitHub` and `ChatGPT` while remaining in Japanese hiragana input, without manually switching to another IME or alphanumeric input mode. Registered rules either present the preferred ASCII spelling automatically or offer it only as a selectable candidate. Manage built-in presets and custom TSV/JSON rules.
-- **External dictionaries (automatic TSV reload):** Use product catalogs, contacts, product codes, and reusable text from external TSV files as conversion candidates. Changes are reflected automatically without re-importing the dictionary. Manage multiple named dictionaries, each with exact matching or exact plus prefix matching. Use TSV files maintained through Git, business systems, or custom scripts, including frequently updated information such as exchange rates, weather, and news. See [External dictionaries](#external-dictionaries-automatic-tsv-reload).
+- **[User dictionaries and linked files](#user-dictionaries-and-linked-files)** let you choose how to use each word. Import an editable copy of a glossary or link the original file to pick up changes automatically.
+- **[Conversion candidate dictionaries](#conversion-candidate-dictionaries-automatic-tsv-reload)** add choices from two-column TSV files while preserving the normal top candidate. Choose exact matching or enable prefix matching as well for each file and use data updated by external programs.
 - **Customizable romaji and shortcuts:** Save and manage romaji presets, search and edit romaji-table rules, display intermediate output for ambiguous rules, commit punctuation and symbols with a single key, and assign ordered key commands with delays.
 - **Logical layouts for Japanese romaji input (Windows / macOS):** Try Onishi, Yamato, Natsume, Colemak, or US Dvorak on your usual QWERTY keyboard. Edit character assignments or import and export layouts as JSON without affecting alphanumeric input or shortcuts. See [Logical layouts](#logical-layouts-windows--macos).
 - **Improved Japanese conversion and dictionaries:** Enhances everyday expressions and names, reduces unwanted segmentation and kanji conversion, and adds date and weekday suggestions.
@@ -1608,7 +1678,8 @@ Main features added in this fork
 - For multi-segment conversions canceled back to hiragana, preserves conversion-time segment boundaries when possible and learns each hiragana segment as a spelling preference, rather than as a single whole restored preedit
 - Keeps learning from direct-commit punctuations/symbols reversible briefly: a keymap-resolved Revert or supported Undo cancels it when the Dictionary-tab preference is ON and retains it when OFF; subsequent text input and mode changes such as IMEOff / MakeSureIMEOff confirm the learning
 - Adds an English spelling dictionary with automatic ASCII and candidate-only modes, a searchable editor, TSV/JSON import/export, and managed system-preset updates
-- Adds external dictionaries with automatic UTF-8 TSV reload, multiple ordered files, optional dictionary names, per-file exact/prefix matching, and built-in help with usage examples; managed separately from the user dictionary, without replacing the normal top candidate or learning newly added external candidates
+- Adds per-entry conversion behavior, read-only file links, cross-dictionary search, and a TSV format that preserves comments and entry behavior
+- Reloads conversion candidate dictionaries automatically, with per-file names, matching modes, encodings, load counts, and error reports
 - Adds a read-only dictionary cost inspector to the Dictionary tab on Windows / macOS, with exact-reading lookup of system/user dictionary entries, word costs, left/right context IDs, and attribute bits, without modifying dictionaries or learning data
 - Adds live conversion that automatically converts the current composition and optionally shows the original reading in a separate window
 - Allows enabling/disabling live conversion and configuring its debounce delay and minimum start length from the config dialog
@@ -1834,20 +1905,87 @@ For a mixed input such as `mouGoogle`, Mozkey can supply the uncommitted preedit
 
 An explicit switch from ASCII input back to hiragana invalidates the previous rescue suggestion and stale suggestion state without committing the composition. The changes were tested on Windows, primarily with Zenz OFF and live conversion OFF. The modified behavior has not yet been verified on macOS hardware or across all live-conversion paths. The existing behavior that commits the visible live-conversion result when Shift-based ASCII input begins remains unchanged.
 
-### External dictionaries (automatic TSV reload)
+### User dictionaries and linked files
+
+To convert `せいらん` to `青藍` as part of a phrase such as `青藍の空`, add the word to a user dictionary. To look up product codes or other strings by typing the same reading, try a [conversion candidate dictionary](#conversion-candidate-dictionaries-automatic-tsv-reload).
+
+| What you want to do | Feature | When the source file changes |
+|---|---|---|
+| Copy words into Mozkey and edit them in the dictionary tool | Import into a user dictionary | The copy stays as it was |
+| Use a local glossary in sentence conversion with parts of speech and inflections | Link an external file to the user dictionary | Changes are loaded automatically |
+| Add choices for a reading while keeping the normal top candidate | Conversion candidate dictionary | Changes are loaded automatically |
+
+#### Register a word
+
+Open the user dictionary editor from the Dictionary tab, select a dictionary, and add a word. Enter the reading, word, and part of speech. Choose **「変換時の扱い」** (conversion behavior) separately.
+
+For example, if you often mean `橋` (bridge) when you type `はし` but also use `箸` (chopsticks), try **Prefer**. Choose **Normal** to let context decide.
+
+| Behavior | Effect | TSV value |
+|---|---|---|
+| Normal | Use the word as ordinary vocabulary in context. | `normal` |
+| Prefer | Favor the word. Context and learned history can still change its rank. | `prefer` |
+| Pin first | Put the word first for a single segment with the matching reading. | `pin` |
+| Suggestions only | Offer the word only as a suggestion when the full reading matches. | `suggest` |
+| Expand abbreviation | Expand a short reading into the registered text. | `expand` |
+| Suppress candidate | Hide the specified reading and spelling combination. | `suppress` |
+
+Ordinary entries in existing user dictionaries retain **Prefer** behavior. Special entries keep their abbreviation, suggestion, or suppression behavior.
+
+Normal entries and linked vocabulary follow the main settings for live conversion, prediction, suggestions, and local Mitsume and Zenz processing. Each feature's eligibility rules and the entry's behavior still apply. Learning after you commit text follows the main learning settings. Incognito and presentation modes pause Normal entries and linked files.
+
+#### Add words from a file (Windows / macOS)
+
+1. In **Import / Export**, choose **Import into a new dictionary…**, **Import into this dictionary…**, or **Link an external file…**.
+2. Select a local file, check the format and encoding, and choose the default behavior (initially **Normal**). An explicit behavior on a row takes precedence.
+3. Choose **Preview file** to check the format, counts, and up to 30 valid rows. Click **Import** or **Register**. Use trusted files because pins and suppression rules can affect candidates from other dictionaries.
+
+Linked files are enabled on registration. Select a file in the sidebar to browse it read-only. Use the controls below the list to enable or disable the file, change its default behavior, or refresh the load status. Unlinking leaves the original file intact.
+
+Search the current dictionary by reading, word, or comment above the word list. Use 「一括検索」 to search across internal dictionaries and enabled linked files.
+
+#### Dictionary formats and encodings
+
+The tool also reads dictionary text exported from Microsoft IME, ATOK, and Kotoeri. It can detect the encoding automatically. Select UTF-8, UTF-16, or Shift_JIS explicitly if the preview looks incorrect. For UTF-16 LE without a BOM, select UTF-16.
+
+- **Mozc / TSV** uses reading, word, part of speech, and comment. For two-column files like the following, choose a fallback such as `品詞なし` (no part of speech) or `名詞` (noun). An explicit part of speech takes precedence.
+
+```tsv
+せいらん	青藍
+あさぎ	浅葱
+```
+
+- **Legacy TSV** uses reading, word, and part of speech, with an optional behavior in column four. If detection is ambiguous, select the format explicitly to distinguish behavior from comments.
+- **Mozkey TSV v1** starts with the following header. Separate the reading, word, part of speech, comment, and behavior with tabs. Keep the fourth column empty if there is no comment.
+
+```tsv
+# Mozkey User Dictionary v1
+せいらん	青藍	名詞	色名	normal
+はし	橋	名詞		prefer
+```
+
+To preserve entry behavior, choose **Export this dictionary…**, select **Mozkey TSV v1**, and save to a new filename. Shared pins for readings are stored separately and are not exported.
+
+You can register up to 16 linked files including disabled files. Enabled files share a limit of 100,000 rows and 8 MiB.
+
+<a id="external-dictionaries-automatic-tsv-reload"></a>
+
+### Conversion candidate dictionaries (automatic TSV reload)
 
 Register external TSV files to make their contents available as Mozkey conversion candidates.
-**Unlike a one-time import, changes to the files are reflected automatically.**
+**Changes to registered files are reflected automatically.**
 Look up data maintained outside the IME, such as product catalogs, product codes, customer IDs,
 contacts, and reusable text. Dictionaries can be version-controlled with Git or generated by external programs.
 
 #### How to use
 
-1. Prepare a UTF-8 TSV file with a reading and candidate separated by a tab on each data line.
-2. Open **「外部辞書の設定…」** (External dictionary settings) in the Dictionary tab of the config dialog, or open 「外部辞書の設定」 from the user dictionary tool.
-3. Add files with 「追加…」 (Add) or drag and drop them onto the dictionary list. Multiple files can be added at once; already registered files are skipped. Folders and web URLs are not registered. Select a dictionary and click 「編集…」 (Edit), or double-click the row, to set an optional dictionary name and matching mode.
-4. Enable 「外部辞書を使用する」 (Use external dictionaries) and click 「決定」 (OK). If opened from the config dialog, also save that dialog.
-5. Enter the reading, perform normal conversion, and select the external candidate.
+1. Prepare a TSV file (UTF-8 recommended) with a reading and candidate separated by a tab on each data line.
+2. Open **「変換候補辞書の設定…」** (Conversion candidate dictionary settings) in the Dictionary tab or 「変換候補辞書…」 in the dictionary tool.
+3. Add files with 「追加…」 (Add) or drag and drop them onto the dictionary list. Multiple files can be added at once; already registered files are skipped. Folders and web URLs are not registered. Select a dictionary and click 「編集…」 (Edit), or double-click the row, to set an optional dictionary name, matching mode, and encoding.
+4. Enable 「変換候補辞書を使用する」 (Use conversion candidate dictionaries) and click 「決定」 (OK). If opened from the config dialog, also save that dialog.
+5. Enter the reading, perform normal conversion, and select the added candidate.
+
+New files use automatic encoding detection. Existing registrations without an encoding setting default to UTF-8. Select UTF-8, UTF-16, or Shift_JIS in 「編集…」 (Edit). Choose UTF-16 for UTF-16 LE files without a BOM.
 
 ```tsv
 せいひんえー	ABC-1234
@@ -1890,7 +2028,7 @@ For example, configure the following `products.tsv` with exact + prefix matching
 | `せい` | None | None (fewer than three characters) |
 
 The table shows only candidates from the example file; normal conversion candidates are omitted.
-If the file is switched to exact matching, `せいひん` yields only `製品一覧` from that external dictionary.
+If the file is switched to exact matching, `せいひん` yields only `製品一覧` from that conversion candidate dictionary.
 For example, a customer-ID dictionary can remain exact-only while a product dictionary uses prefix matching.
 
 Selecting a prefix candidate commits the registered candidate using only the reading already entered.
@@ -1910,7 +2048,7 @@ For example, combine a reading for a product list with individual product readin
 せいひんしー	DEF-9012
 ```
 
-Normal conversion of `せいひんいちらん` (product list) adds three product codes as external candidates,
+Normal conversion of `せいひんいちらん` (product list) adds three product codes to the candidate list,
 while `せいひんびー` retrieves `XYZ-5678` individually.
 The list reading is registered explicitly, so this also works without enabling prefix matching.
 
@@ -1929,7 +2067,7 @@ Perform normal conversion of `ぎっと` (Git) or `めーる` (email) and select
 Mozkey inserts text only; it does not execute commands.
 External programs can generate and update TSV files with both list and individual readings from a product catalog or other data source.
 Mozkey reads local TSV files; it does not connect directly to external business systems.
-The merged dictionary supports up to 64 external candidates per reading. A file with more than 64 distinct candidates for one reading fails to load, so split larger lists into categories with separate readings.
+The merged dictionary supports up to 64 additional candidates per reading. A file with more than 64 distinct candidates for one reading fails to load, so split larger lists into categories with separate readings.
 
 #### Use cases: live and frequently updated information
 
@@ -1946,7 +2084,7 @@ For example, convert `どるえん` (USD/JPY) to select the latest fetched excha
 These are fictional examples. A Python or PowerShell program could fetch data from an exchange-rate API, a weather API, or an RSS feed and integrate it as follows:
 
 1. Fetch the data with the external program and format it as a two-column UTF-8 TSV file. Remove embedded tabs and line breaks, and include the source and retrieval time where appropriate.
-2. Register the generated file as an external dictionary. Exact matching is usually sufficient for these use cases.
+2. Register the generated file as an conversion candidate dictionary. Exact matching is usually sufficient for these use cases.
 3. Periodically update the TSV at the same path. Prefer writing a temporary file in the same directory and replacing the registered file after the write is complete.
 4. Once the update is loaded, enter the reading and perform a new normal conversion. There is no need to re-register the dictionary or restart Mozkey.
 
@@ -1961,13 +2099,13 @@ Old information may remain after a fetch or read failure, so the external progra
 - On a read failure, including temporary file disappearance, the last successfully loaded contents of that file are retained. Unregister the file or disable the feature to remove its contribution.
 - Matches against the entire normal conversion reading (up to 16 segments). In Roman input mode it also matches the unresolved ASCII input for that same full composition, so a TSV key of `abc` can be used by typing `abc` in hiragana mode and invoking normal conversion. Matching is case-sensitive. Reading exact matches precede raw exact matches, followed by reading prefix matches and raw prefix matches, with duplicates removed. This is not a substring-match, fuzzy-match, morphological, prediction, or suggestion dictionary.
 - Prefix matching requires at least three Unicode code points and applies only to registered readings in opted-in files. Both lookup keys share a limit of ten prefix candidates and 256 inspected candidate references, so fewer than ten may be returned. The separate combined exact-match limit is 64 candidates.
-- The status column indicates whether a file exists and is readable, not whether its TSV contents were parsed successfully.
-- Preserves the normal top candidate. Newly inserted external candidates are excluded from learning, variant expansion, and modification. Identical existing normal candidates are retained rather than duplicated.
-- External candidates are not added in incognito mode, password fields, or private-input contexts reported by the OS.
-- Limits: 16 MiB per file, 200,000 entries per file and in the merged dictionary, 64 candidates per reading, 256 bytes per reading, and 1,024 bytes per candidate (UTF-8). Candidates exceeding the merged limits are not added.
+- Save your settings and click 「状態を更新」 to see the load status and number of distinct reading/candidate pairs per file. If 「前回分を使用中」 appears, Mozkey is using the last successful load. Check the encoding, row format, and file location.
+- Preserves the normal top candidate. Candidates added from these files are excluded from learning, variant expansion, and modification. Identical existing normal candidates are retained rather than duplicated.
+- These dictionaries do not add candidates in incognito mode, password fields, or private-input contexts reported by the OS.
+- Limits: 16 MiB per file before and after decoding, 200,000 entries per file and in the merged dictionary, 64 candidates per reading, 256 bytes per reading, and 1,024 bytes per candidate (UTF-8). Candidates exceeding the merged limits are not added.
 
-External dictionaries are managed separately from the user dictionary. For vocabulary and parts of speech that participate in normal sentence conversion, use the existing user dictionary.
-Excluding external candidates from learning does not prevent the destination application or OS from storing entered data.
+To use words in sentence conversion, you can also link a two-column TSV to a [user dictionary](#user-dictionaries-and-linked-files).
+Preventing Mozkey from learning added candidates does not prevent the destination application or OS from storing entered data.
 
 ### English spelling dictionary (without manually switching IMEs)
 
