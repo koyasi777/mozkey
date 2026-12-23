@@ -4,7 +4,23 @@ if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-hoste
     $env:GITHUB_JOB -notin @('test','test_arm64')) { throw 'Hosted test job required' }
 $src = (Resolve-Path "$env:GITHUB_WORKSPACE\src").Path
 Set-Location -LiteralPath $src
-$bazel = (Get-Command bazelisk.exe -CommandType Application).Source
+# GitHub-hosted Windows images also ship Bazelisk via npm.
+$bazel = Get-Command bazelisk.exe -CommandType Application -ErrorAction SilentlyContinue |
+    Select-Object -First 1 -ExpandProperty Source
+if (-not $bazel) {
+    $shim = Get-Command bazelisk.cmd -CommandType Application -ErrorAction Stop |
+        Select-Object -First 1 -ExpandProperty Source
+    $arch = switch ($env:RUNNER_ARCH) {
+        'X64'   { 'amd64' }
+        'ARM64' { 'arm64' }
+        default { throw "Unsupported runner architecture: $env:RUNNER_ARCH" }
+    }
+    $bazel = Join-Path (Split-Path -Parent $shim) "node_modules\@bazel\bazelisk\bazelisk-windows_${arch}.exe"
+    if (-not (Test-Path -LiteralPath $bazel -PathType Leaf)) {
+        throw "Bazelisk binary missing: $bazel (shim: $shim)"
+    }
+}
+Write-Host "Bazelisk [$env:RUNNER_ARCH] $bazel"
 $guard = 'ExternalDictionaryManagerTest.WindowsReaderPrivilegeBoundary'
 $target = '//dictionary:external_dictionary_manager_test'
 # An elevated process must still reject access. No product overrides.
