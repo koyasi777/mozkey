@@ -66,6 +66,7 @@ struct TipSurroundingTextInfo {
   // Audio-only veto from the current synchronous TSF read. Missing scope
   // information does not veto playback; it is not proof of a safe field.
   bool typing_sound_scope_blocked = false;
+  bool local_lexicon_normal_input = false;
   // Requires at least one explicit, supported TSF scope.
   bool allows_empty_context = false;
 

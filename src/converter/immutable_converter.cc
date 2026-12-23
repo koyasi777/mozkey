@@ -69,6 +69,7 @@
 #include "converter/segments.h"
 #include "dictionary/dictionary_interface.h"
 #include "dictionary/dictionary_token.h"
+#include "dictionary/ordinary_lexicon.h"
 #include "dictionary/pos_group.h"
 #include "dictionary/pos_matcher.h"
 #include "engine/modules.h"
@@ -2301,10 +2302,9 @@ bool ImmutableConverter::ResegmentPersonalName(size_t pos,
   return inserter.IsInserted();
 }
 
-std::vector<Node*> ImmutableConverter::Lookup(int begin_pos,
-                                              const ConversionOptions& options,
-                                              bool is_reverse,
-                                              Lattice* lattice) const {
+std::vector<Node*> ImmutableConverter::Lookup(
+    int begin_pos, const ConversionOptions& options, bool is_reverse,
+    Lattice* lattice, const dictionary::OrdinaryLexicon::Sources* lexicon) const {
   absl::string_view key = lattice->key();
   const absl::string_view key_substr =
       key.substr(std::min<int>(begin_pos, key.size()));
@@ -2328,8 +2328,34 @@ std::vector<Node*> ImmutableConverter::Lookup(int begin_pos,
     dictionary_.LookupPrefix(key_substr, lookup_options, &builder);
   }
   AddCharacterTypeBasedNodes(key_substr, lattice, &builder);
+  // Existing sources and character fallbacks get their original budget.
+  // Never pass the extra source to history lookup or InsertCorrectedNodes.
+  if (lexicon != nullptr && !is_reverse &&
+      builder.result_view().size() < kMaxNodesSize) {
+    // Bound added work even for a heavily concentrated reading.
+    constexpr size_t kMaxExtraVisits = 64;
+    const size_t before = builder.result_view().size();
+    const size_t remaining = kMaxNodesSize - before;
+    lexicon->first->LookupPrefix(key_substr, options, pos_matcher_,
+        user_dictionary_, std::min(remaining, kMaxExtraVisits), &builder,
+        lexicon->second);
+    if (lexicon->matched && builder.result_view().size() > before) {
+      *lexicon->matched = true;
+    }
+  }
 
-  return builder.result();
+  auto nodes = builder.result();
+  // The first projection is external whenever a file is active. Reject
+  // matching native and personal nodes as well as words from other files.
+  // Preserve raw input as the connectivity fallback for the lattice.
+  if (lexicon && !is_reverse && lexicon->first->HasSuppressions()) {
+    const auto end = std::remove_if(nodes.begin(), nodes.end(), [&](const Node* n) {
+      return n->value != n->key && lexicon->first->Suppresses(n->key, n->value);
+    });
+    if (end != nodes.end() && lexicon->matched) *lexicon->matched = true;
+    nodes.erase(end, nodes.end());
+  }
+  return nodes;
 }
 
 void ImmutableConverter::AddCharacterTypeBasedNodes(
@@ -2727,9 +2753,9 @@ void ImmutableConverter::PredictionViterbiInternal(
   }
 }
 
-bool ImmutableConverter::MakeLattice(const ConversionOptions& options,
-                                     Segments* segments,
-                                     Lattice* lattice) const {
+bool ImmutableConverter::MakeLattice(
+    const ConversionOptions& options, Segments* segments, Lattice* lattice,
+    const dictionary::OrdinaryLexicon::Sources* lexicon) const {
   if (segments == nullptr) {
     LOG(ERROR) << "Segments is nullptr";
     return false;
@@ -2814,7 +2840,7 @@ bool ImmutableConverter::MakeLattice(const ConversionOptions& options,
   // Can not apply key corrector to invalid lattice.
   if (is_valid_lattice) {
     MakeLatticeNodesForConversionSegments(*segments, options, history_key,
-                                          lattice);
+                                          lattice, lexicon);
   }
 
   if (is_reverse) {
@@ -3006,7 +3032,8 @@ bool ImmutableConverter::MakeLatticeNodesForHistorySegments(
 
 void ImmutableConverter::MakeLatticeNodesForConversionSegments(
     const Segments& segments, const ConversionOptions& options,
-    absl::string_view history_key, Lattice* lattice) const {
+    absl::string_view history_key, Lattice* lattice,
+    const dictionary::OrdinaryLexicon::Sources* lexicon) const {
   absl::string_view key = lattice->key();
   const bool is_conversion = (options.request_type == RequestType::CONVERSION);
   // Do not use KeyCorrector if user changes the boundary.
@@ -3026,7 +3053,8 @@ void ImmutableConverter::MakeLatticeNodesForConversionSegments(
   for (size_t pos = history_key.size(); pos < key.size(); ++pos) {
     if (lattice->end_nodes(pos).empty()) continue;
 
-    std::vector<Node*> rnodes = Lookup(pos, options, is_reverse, lattice);
+    std::vector<Node*> rnodes =
+        Lookup(pos, options, is_reverse, lattice, lexicon);
     // If history key is NOT empty and user input seems to starts with
     // a particle ("はにで..."), mark the node as STARTS_WITH_PARTICLE.
     // We change the segment boundary if STARTS_WITH_PARTICLE attribute
@@ -3986,10 +4014,29 @@ bool ImmutableConverter::RestoreWithBoundaries(
 
 bool ImmutableConverter::Convert(const ConversionOptions& options,
                                  Segments* segments, Lattice* lattice) const {
+  return ConvertInternal(options, segments, lattice, nullptr);
+}
+
+bool ImmutableConverter::ConvertWithLexicon(
+    const ConversionOptions& options, Segments* segments,
+    const dictionary::LexiconSources& sources, Lattice* retained) const {
+  if (!sources.first || options.request_type != RequestType::CONVERSION ||
+      options.incognito_mode || options.used_in_predictor_realtime_conversion) {
+    return false;
+  }
+  if (retained) return ConvertInternal(options, segments, retained, &sources);
+  // A private graph avoids retaining optional tokens in the thread cache.
+  Lattice lattice;
+  return ConvertInternal(options, segments, &lattice, &sources);
+}
+
+bool ImmutableConverter::ConvertInternal(
+    const ConversionOptions& options, Segments* segments, Lattice* lattice,
+    const dictionary::OrdinaryLexicon::Sources* lexicon) const {
   const bool is_prediction = (options.request_type == RequestType::PREDICTION ||
                               options.request_type == RequestType::SUGGESTION);
 
-  if (!MakeLattice(options, segments, lattice)) {
+  if (!MakeLattice(options, segments, lattice, lexicon)) {
     LOG(WARNING) << "could not make lattice";
     return false;
   }
@@ -4006,7 +4053,9 @@ bool ImmutableConverter::Convert(const ConversionOptions& options,
     }
   }
 
-  MOZC_VLOG(2) << lattice->DebugString();
+  if (lexicon == nullptr) {
+    MOZC_VLOG(2) << lattice->DebugString();
+  }
   if (!MakeSegments(options, *lattice, segments)) {
     LOG(WARNING) << "make segments failed";
     return false;

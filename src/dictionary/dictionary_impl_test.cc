@@ -35,6 +35,7 @@
 #include <memory>
 #include <string>
 #include <utility>
+#include <vector>
 
 #include "absl/strings/string_view.h"
 #include "base/container/tuple.h"
@@ -43,6 +44,7 @@
 #include "data_manager/testing/mock_data_manager.h"
 #include "dictionary/dictionary_interface.h"
 #include "dictionary/dictionary_token.h"
+#include "dictionary/ordinary_lexicon.h"
 #include "dictionary/pos_matcher.h"
 #include "dictionary/system/system_dictionary.h"
 #include "dictionary/system/value_dictionary.h"
@@ -493,6 +495,572 @@ TEST_F(DictionaryImplTest, HasKeyValue) {
   EXPECT_FALSE(d->HasKey("__きょうと__"));
   EXPECT_FALSE(d->HasValue("__京都__"));
 }
+
+// Stand-in for ordinary tokens only. Being visible through the system slot
+// does not grant permission to use an external source in that slot.
+class LexiconTestDictionary final : public DictionaryInterface {
+ public:
+  std::vector<Token> tokens;
+
+  // In the prefix fixture all supplied tokens share a single reading.
+  void LookupPrefix(absl::string_view key, Callback* cb) const override {
+    if (!tokens.empty() && key.starts_with(tokens.front().key)) {
+      LookupExact(tokens.front().key, cb);
+    }
+  }
+
+  void LookupExact(absl::string_view key, Callback* cb) const override {
+    bool started = false;
+    for (const auto& token : tokens) {
+      if (token.key != key) continue;
+      if (!started) {
+        if (cb->OnKey(key) != Callback::TRAVERSE_CONTINUE ||
+            cb->OnActualKey(key, key, 0) != Callback::TRAVERSE_CONTINUE) {
+          return;
+        }
+        started = true;
+      }
+      if (cb->OnToken(key, key, token) != Callback::TRAVERSE_CONTINUE) return;
+    }
+  }
+};
+
+TEST_F(DictionaryImplTest, LexiconPreferredCostIndependentOfDictionarySize) {
+  auto data = CreateDictionaryData();
+  auto system = std::make_unique<LexiconTestDictionary>();
+  auto& words = system->tokens;
+  DictionaryImpl dic(std::move(system), std::make_unique<LexiconTestDictionary>(),
+                     *data->user_dictionary, *data->pos_matcher);
+  user_dictionary::UserDictionaryStorage storage;
+  auto* bridge = storage.add_dictionaries()->add_entries();
+  bridge->set_key("はし");
+  bridge->set_value("橋");
+  bridge->set_pos(user_dictionary::UserDictionary::NOUN);
+  bridge->set_comment("personal");
+  ASSERT_TRUE(data->user_dictionary->Load(storage));
+  // Keep the expected preference independent of production constants. Neither
+  // the system vocabulary nor 9,999 unrelated personal entries may change it.
+  auto check_bridge = [&]() {
+    const auto raw = dic.LookupExactCostEntries("はし");
+    ASSERT_EQ(raw.entries.size(), 1);
+    EXPECT_EQ(raw.entries.front().source,
+              DictionaryImpl::CostEntry::Source::kUser);
+    const Token& token = raw.entries.front().token;
+    EXPECT_EQ(token.value, "橋");
+    EXPECT_EQ(token.cost, 4000);
+    EXPECT_TRUE(token.attributes & Token::USER_DICTIONARY);
+    EXPECT_TRUE(token.is_explicit_user_registration);
+    std::string comment;
+    EXPECT_TRUE(dic.LookupComment("はし", "橋", ConvReq(config_).options(),
+                                  &comment));
+    EXPECT_EQ(comment, "personal");
+  };
+  check_bridge();
+  auto* extra = storage.add_dictionaries();
+  const auto id = data->pos_matcher->GetGeneralNounId();
+  for (int i = 1; i < 10000; ++i) {
+    auto* entry = extra->add_entries();
+    entry->set_key("むかんけい" + std::to_string(i));
+    entry->set_value("語" + std::to_string(i));
+    entry->set_pos(user_dictionary::UserDictionary::NOUN);
+    words.emplace_back(entry->key(), entry->value(), 4000, id, id, Token::NONE);
+  }
+  auto has_last = [&] {
+    CheckKeyValueExistenceCallback cb("むかんけい9999", "語9999");
+    dic.LookupExact("むかんけい9999", ConvReq(config_).options(), &cb);
+    return cb.found();
+  };
+  ASSERT_TRUE(has_last());
+  check_bridge();
+  words.clear();
+  EXPECT_FALSE(has_last());
+  check_bridge();
+  ASSERT_TRUE(data->user_dictionary->Load(storage));
+  ASSERT_TRUE(has_last());
+  check_bridge();
+}
+
+TEST_F(DictionaryImplTest, LexiconSystemSlotScopeAndSuppression) {
+  auto data = CreateDictionaryData();
+  auto system = std::make_unique<LexiconTestDictionary>();
+  auto& words = system->tokens;
+  DictionaryImpl dic(std::move(system), std::make_unique<LexiconTestDictionary>(),
+                     *data->user_dictionary, *data->pos_matcher);
+  user_dictionary::UserDictionaryStorage storage;
+  auto* entries = storage.add_dictionaries();
+  auto* bridge = entries->add_entries();
+  bridge->set_key("はし");
+  bridge->set_value("橋");
+  bridge->set_pos(user_dictionary::UserDictionary::NOUN);
+  ASSERT_TRUE(data->user_dictionary->Load(storage));
+  const auto id = data->pos_matcher->GetGeneralNounId();
+  words.emplace_back("はし", "箸", 4000, id, id, Token::NONE);
+  auto lookup = [&](bool incognito) {
+    ConversionOptions options = ConvReq(config_).options();
+    options.incognito_mode = incognito;
+    std::vector<Token> hits;
+    InlineCallback cb;
+    cb.OnToken([&](absl::string_view, absl::string_view, Token token) {
+      hits.push_back(std::move(token));
+      return InlineCallback::TRAVERSE_CONTINUE;
+    });
+    dic.LookupExact("はし", options, &cb);
+    return hits;
+  };
+  auto hits = lookup(false);
+  ASSERT_EQ(hits.size(), 2);
+  if (hits.front().value == "橋") std::swap(hits.front(), hits.back());
+  EXPECT_EQ(hits.front().value, "箸");
+  EXPECT_FALSE(hits.front().attributes & Token::USER_DICTIONARY);
+  EXPECT_FALSE(hits.front().is_explicit_user_registration);
+  EXPECT_EQ(hits.back().value, "橋");
+  EXPECT_TRUE(hits.back().is_explicit_user_registration);
+
+  auto prefix_has = [&](absl::string_view value, bool spelling) {
+    auto options = ConvReq(config_).options();
+    options.use_spelling_correction = spelling;
+    CheckKeyValueExistenceCallback cb("はし", value);
+    dic.LookupPrefix("はしを", options, &cb);
+    return cb.found();
+  };
+  EXPECT_TRUE(prefix_has("橋", false));
+  EXPECT_TRUE(prefix_has("箸", false));
+  words.front().attributes = Token::SPELLING_CORRECTION;
+  EXPECT_FALSE(prefix_has("箸", false));
+  EXPECT_TRUE(prefix_has("箸", true));
+  words.front().attributes = Token::NONE;
+
+  // A system source stays visible in incognito. This is a negative control.
+  const auto incognito = lookup(true);
+  ASSERT_EQ(incognito.size(), 1);
+  EXPECT_EQ(incognito.front().value, "箸");
+  auto* hidden = entries->add_entries();
+  hidden->set_key("はし");
+  hidden->set_value("箸");
+  hidden->set_pos(user_dictionary::UserDictionary::SUPPRESSION_WORD);
+  ASSERT_TRUE(data->user_dictionary->Load(storage));
+  hits = lookup(false);
+  ASSERT_EQ(hits.size(), 1);
+  EXPECT_EQ(hits.front().value, "橋");
+  EXPECT_EQ(hits.front().cost, 4000);
+  EXPECT_TRUE(lookup(true).empty());
+  EXPECT_FALSE(prefix_has("箸", true));
+  EXPECT_TRUE(prefix_has("橋", true));
+  // Raw cost inspection intentionally bypasses suppression.
+  EXPECT_EQ(dic.LookupExactCostEntries("はし").entries.size(), 2);
+
+  // This layer emits both ordinary copies. Only one token is personal.
+  words.emplace_back("はし", "橋", 4000, id, id, Token::NONE);
+  words.emplace_back("はし", "橋", 4000, id, id, Token::NONE);
+  hits = lookup(false);
+  ASSERT_EQ(hits.size(), 3);
+  int personal = 0;
+  for (const auto& token : hits) {
+    EXPECT_EQ(token.value, "橋");
+    const bool user = token.attributes & Token::USER_DICTIONARY;
+    EXPECT_EQ(token.is_explicit_user_registration, user);
+    if (user) ++personal;
+  }
+  EXPECT_EQ(personal, 1);
+}
+
+namespace {
+
+using OrdinaryEntry = OrdinaryLexicon::Entry;
+
+std::vector<Token> FindOrdinary(const OrdinaryLexicon& index,
+                                const PosMatcher& matcher,
+                                const UserDictionaryInterface& user,
+                                absl::string_view input, size_t budget = 32) {
+  std::vector<Token> hits;
+  InlineCallback cb;
+  cb.OnToken([&](absl::string_view, absl::string_view, Token t) {
+    EXPECT_EQ(t.attributes, Token::NONE);
+    EXPECT_FALSE(t.is_explicit_user_registration);
+    hits.push_back(std::move(t));
+    return InlineCallback::TRAVERSE_CONTINUE;
+  });
+  index.LookupPrefix(input, ConversionOptions{}, matcher, user, budget, &cb);
+  return hits;
+}
+
+TEST_F(DictionaryImplTest, LexiconReadingVariantsShareSuppression) {
+  testing::MockDataManager dm;
+  auto pos = make_unique_from_tuples<UserPos>(dm.GetUserPosData());
+  const OrdinaryEntry entries[] = {{"ﾊｼ", "橋", "名詞", 5000},
+                                   {"ハシ", "橋", "名詞", 5000},
+                                   {"はし", "橋", "名詞", 5000}};
+  const auto index = OrdinaryLexicon::Build(*pos, entries);
+  ASSERT_TRUE(index);
+  auto data = CreateDictionaryData();
+  ASSERT_TRUE(data->user_dictionary->Load(user_dictionary::UserDictionaryStorage{}));
+  const auto find = [&] {
+    return FindOrdinary(*index, *data->pos_matcher, *data->user_dictionary, "はし");
+  };
+  ASSERT_EQ(find().size(), 1);
+  user_dictionary::UserDictionaryStorage storage;
+  auto* hidden = storage.add_dictionaries()->add_entries();
+  hidden->set_key("はし");
+  hidden->set_value("橋");
+  hidden->set_pos(user_dictionary::UserDictionary::SUPPRESSION_WORD);
+  ASSERT_TRUE(data->user_dictionary->Load(storage));
+  EXPECT_TRUE(find().empty());
+}
+
+TEST_F(DictionaryImplTest, LexiconLongerPrefixSurvivesCrowdedShortKey) {
+  testing::MockDataManager dm;
+  auto pos = make_unique_from_tuples<UserPos>(dm.GetUserPosData());
+  std::vector<OrdinaryEntry> rows;
+  std::vector<std::string> values;
+  values.reserve(65);
+  auto data = CreateDictionaryData();
+  user_dictionary::UserDictionaryStorage storage;
+  auto* words = storage.add_dictionaries();
+  for (int i = 0; i < 65; ++i) {
+    values.push_back("短" + std::to_string(i));
+    rows.push_back({"は", values.back(), "名詞", 5000});
+    auto* hidden = words->add_entries();
+    hidden->set_key("は");
+    hidden->set_value(values.back());
+    hidden->set_pos(user_dictionary::UserDictionary::SUPPRESSION_WORD);
+  }
+  ASSERT_TRUE(data->user_dictionary->Load(storage));
+  rows.push_back({"はし", "橋", "名詞", 5000});
+  const auto index = OrdinaryLexicon::Build(*pos, rows);
+  ASSERT_TRUE(index);
+  const auto hits = FindOrdinary(*index, *data->pos_matcher, *data->user_dictionary,
+                                  "はし", 64);
+  ASSERT_EQ(hits.size(), 1);
+  EXPECT_EQ(hits[0].value, "橋");
+}
+
+TEST_F(DictionaryImplTest, LexiconCompletionSharesBudgetAndSuppression) {
+  testing::MockDataManager dm;
+  auto pos = make_unique_from_tuples<UserPos>(dm.GetUserPosData());
+  const OrdinaryEntry entries[] = {{"はし", "橋", "名詞", 5000},
+                                   {"はしら", "柱", "名詞", 5000},
+                                   {"はた", "旗", "名詞", 5000}};
+  auto data = CreateDictionaryData();
+  const auto index = OrdinaryLexicon::Build(*pos, entries);
+  ASSERT_TRUE(index);
+  ASSERT_TRUE(data->user_dictionary->Load(user_dictionary::UserDictionaryStorage{}));
+  ConversionOptions opt;
+  opt.request_type = RequestType::SUGGESTION;
+  const auto find = [&](size_t limit) {
+    std::vector<Token> hits;
+    InlineCallback cb;
+    cb.OnToken([&](absl::string_view, absl::string_view, Token t) {
+      EXPECT_EQ(t.attributes, Token::NONE);
+      EXPECT_FALSE(t.is_explicit_user_registration);
+      hits.push_back(std::move(t));
+      return InlineCallback::TRAVERSE_CONTINUE;
+    });
+    index->LookupPredictive("はし", opt, *data->pos_matcher,
+                            *data->user_dictionary, limit, &cb, index.get());
+    return hits;
+  };
+  EXPECT_TRUE(find(0).empty());
+  EXPECT_EQ(find(1).size(), 1);
+  EXPECT_EQ(find(10).size(), 2);
+  opt.request_type = RequestType::PREDICTION;
+  EXPECT_EQ(find(2).size(), 2);
+  user_dictionary::UserDictionaryStorage storage;
+  auto* hidden = storage.add_dictionaries()->add_entries();
+  hidden->set_key("はし");
+  hidden->set_value("橋");
+  hidden->set_pos(user_dictionary::UserDictionary::SUPPRESSION_WORD);
+  ASSERT_TRUE(data->user_dictionary->Load(storage));
+  EXPECT_TRUE(find(1).empty());
+  const auto filtered = find(2);
+  ASSERT_EQ(filtered.size(), 1);
+  EXPECT_EQ(filtered.front().value, "柱");
+  opt.incognito_mode = true;
+  EXPECT_TRUE(find(4).empty());
+  opt.incognito_mode = false;
+  opt.used_in_predictor_realtime_conversion = true;
+  EXPECT_TRUE(find(4).empty());
+  opt.used_in_predictor_realtime_conversion = false;
+  opt.request_type = RequestType::CONVERSION;
+  EXPECT_TRUE(find(4).empty());
+}
+
+TEST_F(DictionaryImplTest, LexiconDuplicateRegistrationsDoNotStarveTail) {
+  auto data = CreateDictionaryData();
+  auto& user = *data->user_dictionary;
+  for (const bool first : {false, true}) {
+    user_dictionary::UserDictionaryStorage storage;
+    for (int i = 0; i < 11; ++i) {
+      const int source = first ? (i + 10) % 11 : i;
+      const bool unique = source == 10;
+      auto* words = storage.add_dictionaries();
+      for (int j = 0; j < (unique ? 1 : 10000); ++j) {
+        auto* e = words->add_entries();
+        e->set_key(unique ? "う" : "あ");
+        e->set_value(unique ? std::string("宇")
+                            : "合成" + std::to_string(source % 5 * 10000 + j));
+        e->set_pos(user_dictionary::UserDictionary::NOUN);
+        e->set_contextual(true);
+      }
+    }
+    ASSERT_TRUE(user.Load(storage));
+    EXPECT_FALSE(user.ContextEntriesSkipped());
+    const auto index = user.ContextLexicon();
+    ASSERT_TRUE(index);
+    const auto rows = FindOrdinary(*index, *data->pos_matcher, user, "う");
+    ASSERT_EQ(rows.size(), 1);
+    EXPECT_EQ(rows.front().value, "宇");
+  }
+}
+
+TEST_F(DictionaryImplTest, LexiconNormalizedDuplicateKeepsOtherConnection) {
+  auto data = CreateDictionaryData();
+  user_dictionary::UserDictionaryStorage storage;
+  auto* words = storage.add_dictionaries();
+  using Pos = user_dictionary::UserDictionary;
+  for (auto type : {Pos::NOUN, Pos::PROPER_NOUN}) {
+    for (const auto* key : {"はし", "ハシ"}) {
+      auto* e = words->add_entries();
+      e->set_key(key);
+      e->set_value("橋");
+      e->set_pos(type);
+      e->set_contextual(true);
+    }
+  }
+  auto& user = *data->user_dictionary;
+  ASSERT_TRUE(user.Load(storage));
+  const auto index = user.ContextLexicon();
+  ASSERT_TRUE(index);
+  const auto rows = FindOrdinary(*index, *data->pos_matcher, user, "はし");
+  ASSERT_EQ(rows.size(), 2);
+  EXPECT_NE(rows[0].lid, rows[1].lid);
+}
+
+TEST_F(DictionaryImplTest, LexiconPrefixRangePreservesSecondSourceAndShortKey) {
+  auto data = CreateDictionaryData();
+  ASSERT_TRUE(data->user_dictionary->Load(user_dictionary::UserDictionaryStorage{}));
+  testing::MockDataManager dm;
+  auto pos = make_unique_from_tuples<UserPos>(dm.GetUserPosData());
+  const OrdinaryEntry a[] = {{"みどり", "緑", "名詞", 5000}};
+  const OrdinaryEntry b[] = {{"あ", "亜", "名詞", 5000},
+                              {"あい", "愛", "名詞", 5000}};
+  const auto left = OrdinaryLexicon::Build(*pos, a);
+  const auto right = OrdinaryLexicon::Build(*pos, b);
+  ASSERT_TRUE(left && right);
+  for (const bool reverse : {true, false}) {
+    std::vector<std::string> values;
+    InlineCallback cb;
+    cb.OnToken([&](absl::string_view, absl::string_view, Token t) {
+      values.push_back(t.value);
+      return InlineCallback::TRAVERSE_CONTINUE;
+    });
+    // Longer than the last key lexicographically, but "あ" is a prefix.
+    (reverse ? left : right)->LookupPrefix(
+        "あう", ConversionOptions{}, *data->pos_matcher, *data->user_dictionary,
+        64, &cb, (reverse ? right : left).get());
+    EXPECT_EQ(values, std::vector<std::string>{"亜"});
+  }
+}
+
+TEST_F(DictionaryImplTest, LexiconMergeContextAndFileSharesBudget) {
+  testing::MockDataManager dm;
+  auto pos = make_unique_from_tuples<UserPos>(dm.GetUserPosData());
+  const OrdinaryEntry entries[] = {
+      {"はし", "橋", "名詞", OrdinaryLexicon::kWordCost},
+      {"はし", "箸", "名詞", OrdinaryLexicon::kWordCost}};
+  const auto file = OrdinaryLexicon::Build(*pos, entries);
+  ASSERT_TRUE(file);
+  auto data = CreateDictionaryData();
+  user_dictionary::UserDictionaryStorage storage;
+  auto* e = storage.add_dictionaries()->add_entries();
+  e->set_key("ハシ");
+  e->set_value("橋");
+  e->set_pos(user_dictionary::UserDictionary::NOUN);
+  e->set_contextual(true);
+  ASSERT_TRUE(data->user_dictionary->Load(storage));
+  const auto personal = data->user_dictionary->ContextLexicon();
+  ASSERT_TRUE(personal);
+  const auto collect = [&](const OrdinaryLexicon& first,
+                           const OrdinaryLexicon& second, size_t budget) {
+    std::vector<std::string> values;
+    InlineCallback cb;
+    cb.OnToken([&](absl::string_view, absl::string_view, Token token) {
+      EXPECT_EQ(token.attributes, Token::NONE);
+      EXPECT_FALSE(token.is_explicit_user_registration);
+      values.push_back(token.value);
+      return InlineCallback::TRAVERSE_CONTINUE;
+    });
+    first.LookupPrefix("はしを", ConversionOptions{}, *data->pos_matcher,
+                       *data->user_dictionary, budget, &cb, &second);
+    return values;
+  };
+  const std::vector<std::string> both{"橋", "箸"};
+  EXPECT_EQ(collect(*file, *personal, 2), both);
+  EXPECT_EQ(collect(*personal, *file, 10), both);
+  EXPECT_EQ(collect(*file, *personal, 1), std::vector<std::string>{"橋"});
+  EXPECT_TRUE(collect(*file, *personal, 0).empty());
+}
+
+TEST_F(DictionaryImplTest, LexiconSnapshotSourceRemovalAndPersonalIsolation) {
+  testing::MockDataManager dm;
+  auto pos = make_unique_from_tuples<UserPos>(dm.GetUserPosData());
+  const OrdinaryEntry a{"はし", "橋", "名詞", 4100};
+  const OrdinaryEntry b{"はし", "橋", "名詞", 4100};
+  const OrdinaryEntry only_a{"はし", "箸", "名詞", 4300};
+  const OrdinaryEntry only_b{"はし", "端", "名詞", 4200};
+  const std::vector<std::vector<OrdinaryEntry>> active = {
+      {}, {a, only_a}, {a, only_a, b, only_b}, {b, only_b, a, only_a},
+      {b, only_b}, {}};
+  const std::vector<std::vector<std::string>> expected = {
+      {}, {"橋", "箸"}, {"橋", "端", "箸"}, {"橋", "端", "箸"}, {"橋", "端"}, {}};
+  auto data = CreateDictionaryData();
+  ASSERT_TRUE(data->user_dictionary->Load(user_dictionary::UserDictionaryStorage{}));
+  for (bool personal : {false, true}) {
+    user_dictionary::UserDictionaryStorage storage;
+    auto* dict = storage.add_dictionaries();
+    if (personal) {
+      auto* word = dict->add_entries();
+      word->set_key("はし");
+      word->set_value("橋");
+      word->set_pos(user_dictionary::UserDictionary::NOUN);
+    }
+    ASSERT_TRUE(data->user_dictionary->Load(storage));
+    for (size_t i = 0; i < active.size(); ++i) {
+      SCOPED_TRACE(i);
+      auto index = OrdinaryLexicon::Build(*pos, active[i]);
+      ASSERT_TRUE(index);
+      std::vector<std::string> values;
+      for (const Token& t : FindOrdinary(*index, *data->pos_matcher,
+                                         *data->user_dictionary, "はしを")) {
+        values.push_back(t.value);
+      }
+      EXPECT_EQ(values, expected[i]);
+      int count = 0;
+      InlineCallback cb;
+      cb.OnToken([&](absl::string_view, absl::string_view, Token t) {
+        EXPECT_EQ(t.cost, 4000);
+        EXPECT_TRUE(t.is_explicit_user_registration);
+        ++count;
+        return InlineCallback::TRAVERSE_CONTINUE;
+      });
+      data->user_dictionary->LookupExact("はし", &cb);
+      EXPECT_EQ(count, personal ? 1 : 0);
+    }
+  }
+}
+
+TEST_F(DictionaryImplTest, LexiconFormsDistinctCostsAndSuppression) {
+  testing::MockDataManager dm;
+  auto pos = make_unique_from_tuples<UserPos>(dm.GetUserPosData());
+  auto data = CreateDictionaryData();
+  ASSERT_TRUE(data->user_dictionary->Load(user_dictionary::UserDictionaryStorage{}));
+  const OrdinaryEntry entries[] = {
+      {"すいた", "吹田", "姓", 4400}, {"すいた", "吹田", "地名", 4400},
+      {"わらう", "嗤う", "動詞ワ行五段", 4700},
+      {"はし", "橋", "名詞", 4900}, {"はし", "橋", "名詞", 4200}};
+  auto index = OrdinaryLexicon::Build(*pos, entries);
+  ASSERT_TRUE(index);
+  auto find = [&](absl::string_view input) {
+    return FindOrdinary(*index, *data->pos_matcher, *data->user_dictionary,
+                        input);
+  };
+  auto place = find("すいた");
+  ASSERT_EQ(place.size(), 2);
+  EXPECT_NE(place[0].lid, place[1].lid);
+  auto forms = find("わらえ");
+  ASSERT_EQ(forms.size(), 2);
+  EXPECT_EQ(forms[0].value, "嗤え");
+  EXPECT_EQ(forms[1].value, "嗤え");
+  EXPECT_NE(forms[0].rid, forms[1].rid);
+  auto hits = find("はし");
+  ASSERT_EQ(hits.size(), 2);
+  EXPECT_EQ(hits[0].cost, 4200);
+  EXPECT_EQ(hits[1].cost, 4900);
+  user_dictionary::UserDictionaryStorage storage;
+  auto* hidden = storage.add_dictionaries()->add_entries();
+  hidden->set_key("はし");
+  hidden->set_value("橋");
+  hidden->set_pos(user_dictionary::UserDictionary::SUPPRESSION_WORD);
+  ASSERT_TRUE(data->user_dictionary->Load(storage));
+  EXPECT_TRUE(find("はし").empty());
+  EXPECT_EQ(find("すいた").size(), 2);
+}
+
+TEST_F(DictionaryImplTest, LexiconSnapshotRejectsInvalidBatchAndOwnsStrings) {
+  testing::MockDataManager dm;
+  auto pos = make_unique_from_tuples<UserPos>(dm.GetUserPosData());
+  auto data = CreateDictionaryData();
+  ASSERT_TRUE(data->user_dictionary->Load(user_dictionary::UserDictionaryStorage{}));
+  std::string value = "橋";
+  const OrdinaryEntry good{"はし", value, "名詞", 4100};
+  const std::vector<OrdinaryEntry> invalid = {
+      {"", "橋", "名詞", 4100}, {"はし", "", "名詞", 4100},
+      {"はし", "橋", "名詞", -1}, {"はし", "橋", "名詞", 32768},
+      {"はし", "橋", "短縮よみ", 4100}, {"はし", "橋", "抑制単語", 4100},
+      {"はし", "橋", "サジェストのみ", 4100}, {"はし", "橋", "未知品詞", 4100},
+      {"はし", "橋\n", "名詞", 4100}, {"はし", "\xff", "名詞", 4100}};
+  for (const auto& bad : invalid) {
+    const OrdinaryEntry batch[] = {good, bad};
+    EXPECT_FALSE(OrdinaryLexicon::Build(*pos, batch));
+  }
+  const OrdinaryEntry batch[] = {good};
+  auto index = OrdinaryLexicon::Build(*pos, batch);
+  ASSERT_TRUE(index);
+  value = "別";
+  auto hits = FindOrdinary(*index, *data->pos_matcher, *data->user_dictionary,
+                           "はし");
+  ASSERT_EQ(hits.size(), 1);
+  EXPECT_EQ(hits.front().value, "橋");
+}
+
+TEST_F(DictionaryImplTest, LexiconTraversalStopsAndSkipsDisallowedRequests) {
+  testing::MockDataManager dm;
+  auto pos = make_unique_from_tuples<UserPos>(dm.GetUserPosData());
+  auto data = CreateDictionaryData();
+  ASSERT_TRUE(data->user_dictionary->Load(user_dictionary::UserDictionaryStorage{}));
+  const OrdinaryEntry entries[] = {{"はし", "橋", "名詞", 4100},
+                                   {"はし", "箸", "名詞", 4100},
+                                   {"はしば", "橋場", "名詞", 4100}};
+  auto index = OrdinaryLexicon::Build(*pos, entries);
+  ASSERT_TRUE(index);
+  using Callback = DictionaryInterface::Callback;
+  struct Counter : Callback {
+    int keys = 0;
+    int tokens = 0;
+    ResultType action = TRAVERSE_CONTINUE;
+    ResultType OnKey(absl::string_view) override {
+      ++keys;
+      return TRAVERSE_CONTINUE;
+    }
+    ResultType OnToken(absl::string_view, absl::string_view, Token) override {
+      ++tokens;
+      return action;
+    }
+  };
+  auto probe = [&](ConversionOptions options, size_t budget,
+                   Callback::ResultType action, int keys, int tokens) {
+    Counter cb;
+    cb.action = action;
+    index->LookupPrefix("はしば", options, *data->pos_matcher,
+                        *data->user_dictionary, budget, &cb);
+    EXPECT_EQ(cb.keys, keys);
+    EXPECT_EQ(cb.tokens, tokens);
+  };
+  probe({}, 0, Callback::TRAVERSE_CONTINUE, 0, 0);
+  probe({}, 1, Callback::TRAVERSE_CONTINUE, 1, 1);
+  probe({}, 8, Callback::TRAVERSE_CONTINUE, 2, 3);
+  probe({}, 8, Callback::TRAVERSE_DONE, 1, 1);
+  probe({}, 8, Callback::TRAVERSE_CULL, 1, 1);
+  probe({}, 8, Callback::TRAVERSE_NEXT_KEY, 2, 2);
+  for (auto type : {RequestType::SUGGESTION, RequestType::PREDICTION,
+                    RequestType::REVERSE_CONVERSION}) {
+    probe({.request_type = type}, 8, Callback::TRAVERSE_CONTINUE, 0, 0);
+  }
+  probe({.incognito_mode = true}, 8, Callback::TRAVERSE_CONTINUE, 0, 0);
+  probe({.used_in_predictor_realtime_conversion = true}, 8,
+        Callback::TRAVERSE_CONTINUE, 0, 0);
+}
+
+}  // namespace
 
 TEST_F(DictionaryImplTest, CostLookupSeparatesSourcesAndIgnoresValueDictionary) {
   auto data = CreateDictionaryData();

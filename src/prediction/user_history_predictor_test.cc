@@ -146,6 +146,7 @@ class UserHistoryPredictorTestPeer
   PEER_METHOD(LookupEntry);
   PEER_METHOD(RemoveNgramChain);
   PEER_METHOD(IsProperNoun);
+  PEER_METHOD(MakeLearningSegments);
   PEER_VARIABLE(storage_);
   PEER_DECLARE(MatchType);
   PEER_DECLARE(EntryPriorityQueue);
@@ -6173,6 +6174,46 @@ TEST_F(UserHistoryPredictorTest, AddHistoryEntryTest) {
   EXPECT_FALSE(IsSuggested(predictor, "おおさか", "大阪"));
   EXPECT_TRUE(predictor->AddHistoryEntry(" おおさか   ", "  大阪 "));
   EXPECT_TRUE(IsSuggested(predictor, "おおさか", "大阪"));
+}
+
+// Characterize the existing reading-wide lookup before exposing a new source.
+// The selected result never changes and no entry is committed to storage.
+TEST_F(UserHistoryPredictorTest, LexiconHomonymAffectsPartialMatch) {
+  auto mock = std::make_unique<MockDictionary>();
+  auto* source = mock.get();
+  auto modules = engine::ModulesPresetBuilder()
+                     .PresetDictionary(std::move(mock))
+                     .Build(std::make_unique<testing::MockDataManager>())
+                     .value();
+  MockRealtimeDecoder decoder;
+  UserHistoryPredictor predictor(*modules, decoder);
+  predictor.Wait();
+  UserHistoryPredictorTestPeer peer(predictor);
+  const auto noun = modules->GetPosMatcher().GetGeneralNounId();
+  const auto name = modules->GetPosMatcher().GetLastNameId();
+  bool include_name = false;
+  EXPECT_CALL(*source, LookupExact(_, _, _))
+      .Times(2)
+      .WillRepeatedly([&](absl::string_view key, const ConversionOptions&,
+                          dictionary::DictionaryInterface::Callback* cb) {
+        EXPECT_EQ(key, "こうせい");
+        dictionary::Token word(key, "校正", 4000, noun, noun, 0);
+        EXPECT_EQ(cb->OnToken(key, key, word),
+                  dictionary::InlineCallback::TRAVERSE_CONTINUE);
+        if (include_name) {
+          dictionary::Token other(key, "光星", 4000, name, name, 0);
+          EXPECT_EQ(cb->OnToken(key, key, other),
+                    dictionary::InlineCallback::TRAVERSE_DONE);
+        }
+      });
+  const auto request = ConversionRequestBuilder().SetKey("こうせい").Build();
+  std::vector<Result> selected(1);
+  selected.front().key = "こうせい";
+  selected.front().value = "校正";
+  selected.front().lid = selected.front().rid = noun;
+  EXPECT_FALSE(peer.MakeLearningSegments(request, selected).allow_partial_match);
+  include_name = true;
+  EXPECT_TRUE(peer.MakeLearningSegments(request, selected).allow_partial_match);
 }
 
 TEST_F(UserHistoryPredictorTest, IsProperNounTest) {

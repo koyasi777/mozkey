@@ -29,12 +29,25 @@
 
 #include "gui/dictionary_tool/dictionary_tool.h"
 
+#include <QApplication>
 #include <QFileDialog>
 #include <QInputDialog>
+#include <QHeaderView>
+#include <QHelpEvent>
+#include <QScreen>
+#include <QToolTip>
+#include <QLocale>
+#include <QScopedValueRollback>
+#include <QSignalBlocker>
+#include <QStringList>
+#include <QFile>
+#include <QFileInfo>
+#include <QVariant>
 #include <QMenu>
 #include <QMessageBox>
 #include <QProgressDialog>
 #include <QShortcut>
+#include <QStyle>
 #include <QSizePolicy>
 #include <QTimer>
 #include <QtGui>
@@ -45,6 +58,7 @@
 #include <ios>
 #include <iosfwd>
 #include <memory>
+#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -58,17 +72,19 @@
 #include "base/util.h"
 #include "base/vlog.h"
 #include "client/client.h"
+#include "dictionary/dictionary_text.h"
 #include "dictionary/user_dictionary_importer.h"
 #include "dictionary/user_dictionary_storage.h"
 #include "dictionary/user_dictionary_util.h"
 #include "dictionary/user_pos.h"
+#include "engine/pinned_candidate_store.h"
+#include "gui/base/entry_behavior.h"
 #include "gui/base/encoding_util.h"
+#include "protocol/commands.pb.h"
 #include "gui/base/util.h"
 #include "config/external_dictionary_config.h"
 #include "gui/base/external_dictionary_settings_dialog.h"
 #include "protocol/config.pb.h"
-#include "gui/config_dialog/combobox_delegate.h"
-#include "gui/dictionary_tool/find_dialog.h"
 #include "gui/dictionary_tool/import_dialog.h"
 #include "protocol/user_dictionary_storage.pb.h"
 
@@ -89,6 +105,17 @@ namespace gui {
 namespace {
 
 using ::mozc::user_dictionary::UserDictionary;
+
+using user_dictionary::EntryPolicy;
+constexpr int kBehavior = 4;  // Comment remains at logical index 3.
+constexpr int kSourceRow = Qt::UserRole + 1;
+
+using entry_behavior::CanUsePin;
+using entry_behavior::GrammarChoices;
+using entry_behavior::Label;
+using entry_behavior::LocalLexiconPauseReason;
+using entry_behavior::PinReading;
+using entry_behavior::Policies;
 
 inline QString QUtf8(absl::string_view str) {
   return QString::fromUtf8(str.data(), static_cast<int>(str.size()));
@@ -317,15 +344,13 @@ CreateTextLineIterator(user_dictionary::EncodingType encoding_type,
 DictionaryTool::DictionaryTool(QWidget* parent)
     : QMainWindow(parent),
       import_dialog_(nullptr),
-      find_dialog_(nullptr),
       storage_(std::make_unique<UserDictionaryStorage>()),
       current_dic_id_(0),
       window_title_(GuiUtil::ProductName()),
-      dic_menu_(new QMenu),
+      dic_menu_(new QMenu(this)),
       new_action_(nullptr),
       rename_action_(nullptr),
       delete_action_(nullptr),
-      find_action_(nullptr),
       import_create_action_(nullptr),
       import_append_action_(nullptr),
       export_action_(nullptr),
@@ -340,20 +365,22 @@ DictionaryTool::DictionaryTool(QWidget* parent)
   // Create and set up ImportDialog object.
   import_dialog_ = new ImportDialog(this);
 
-  // Create and set up FindDialog object.
-  find_dialog_ = new FindDialog(this, dic_content_);
-
   client_->set_timeout(kSessionTimeout);
-
-  if (!storage_->Load().ok()) {
-    LOG(WARNING) << "UserDictionaryStorage::Load() failed";
-  }
 
   if (!storage_->Lock()) {
     QMessageBox::information(
         this, window_title_,
         tr("Another process is accessing the user dictionary file."));
     is_available_ = false;
+    return;
+  }
+
+  const auto loaded = storage_->Load();
+  if (!loaded.ok() && !absl::IsNotFound(loaded)) {
+    is_available_ = false;
+    QMessageBox::critical(this, window_title_,
+        Label("Cannot safely load the dictionary. Editing disabled.",
+              "辞書を読み込めないため、上書きを防ぐために編集を中止します。"));
     return;
   }
 
@@ -369,24 +396,22 @@ DictionaryTool::DictionaryTool(QWidget* parent)
   // toolbar
   toolbar_->setFloatable(false);
   toolbar_->setMovable(false);
-  dic_menu_button_ = new QPushButton(tr("Tools"), this);
+  dic_menu_button_ = new QPushButton(Label("Dictionaries", "辞書の管理"), this);
   dic_menu_button_->setFlat(true);
-  new_word_button_ = new QPushButton(tr("Add"), this);
-  new_word_button_->setFlat(true);
-  delete_word_button_ = new QPushButton(tr("Remove"), this);
-  delete_word_button_->setFlat(true);
   toolbar_->addWidget(dic_menu_button_);
-  toolbar_->addWidget(new_word_button_);
-  toolbar_->addWidget(delete_word_button_);
-  // Keep the original toolbar controls left aligned; add the cross-link at
-  // the right edge, without changing user dictionary storage or editing.
-  auto* toolbar_spacer = new QWidget(this);
-  toolbar_spacer->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
-  toolbar_->addWidget(toolbar_spacer);
+  auto* transfer = new QPushButton(Label("Import / Export", "インポート / エクスポート"), this);
+  transfer->setFlat(true);
+  auto* files = new QMenu(transfer);
+  transfer->setMenu(files);
+  toolbar_->addWidget(transfer);
+  new_word_button_ = new QPushButton(Label("Add word", "単語を追加"), wordPanel);
+  delete_word_button_ = new QPushButton(Label("Delete word", "単語を削除"), wordPanel);
+
   auto* external_settings_button =
-      new QPushButton(QStringLiteral("外部辞書の設定"), this);
+      new QPushButton(Label("Conversion candidate dictionaries…", "変換候補辞書…"), this);
   external_settings_button->setFlat(true);
-  toolbar_->addWidget(external_settings_button);
+  external_settings_button->setToolTip(Label("Extra candidates for matching readings",
+      "入力した読みに対応する文字列を候補に追加します。文章の変換に使う語彙はユーザー辞書に登録してください。"));
   connect(external_settings_button, &QPushButton::clicked, this, [this] {
     config::Config config;
     if (!client_->CheckVersionOrRestartServer() ||
@@ -397,7 +422,7 @@ DictionaryTool::DictionaryTool(QWidget* parent)
     }
     bool enabled = config.enable_external_dictionary();
     auto sources = config::GetExternalDictionarySources(config);
-    if (!ExternalDictionarySettingsDialog::Edit(this, &enabled, &sources)) return;
+    if (!ExternalDictionarySettingsDialog::Edit(this, &enabled, &sources, client_.get())) return;
     // The modal editor can remain open while ConfigDialog (or another tool)
     // updates the global configuration.  Re-read immediately before saving,
     // reject conflicting external-dictionary edits, and preserve all other
@@ -438,7 +463,7 @@ DictionaryTool::DictionaryTool(QWidget* parent)
     if (external_changed) {
       QMessageBox::warning(
           this, windowTitle(),
-          QStringLiteral("編集中に外部辞書の設定が更新されました。"
+          QStringLiteral("編集中に変換候補辞書の設定が更新されました。"
                          "\n上書きを防ぐため、もう一度開いて設定してください。"));
       return;
     }
@@ -456,11 +481,11 @@ DictionaryTool::DictionaryTool(QWidget* parent)
     } else if (result == commands::Output::CONFIG_UPDATE_UNKNOWN) {
       QMessageBox::warning(
           this, windowTitle(),
-          QStringLiteral("外部辞書の設定の保存結果を確認できませんでした。"
+          QStringLiteral("変換候補辞書の設定の保存結果を確認できませんでした。"
                          "\nもう一度開いて現在の設定を確認してください。"));
     } else if (result != commands::Output::CONFIG_UPDATE_SUCCESS) {
       QMessageBox::warning(this, windowTitle(),
-                           QStringLiteral("外部辞書の設定を保存できませんでした。"));
+                           QStringLiteral("変換候補辞書の設定を保存できませんでした。"));
     }
   });
 
@@ -490,23 +515,21 @@ DictionaryTool::DictionaryTool(QWidget* parent)
   // Get a list of POS and set a custom delagate that holds the list.
   const std::vector<std::string> tmp_pos_vec = pos_list_provider_.GetPosList();
   QStringList pos_list;
-  for (size_t i = 0; i < tmp_pos_vec.size(); ++i) {
-    pos_list.append(QUtf8(tmp_pos_vec[i]));
-  }
-  ComboBoxDelegate* delegate = new ComboBoxDelegate;
-  delegate->SetItemList(pos_list);
-  dic_content_->setItemDelegateForColumn(2, delegate);
-
+  for (const auto& pos : GrammarChoices(tmp_pos_vec)) pos_list.append(QUtf8(pos));
+  dic_content_->setColumnCount(5);
   // Set the default POS. It should be "名詞".
-  default_pos_ = pos_list[pos_list_provider_.GetPosListDefaultIndex()];
+  default_pos_ = QUtf8(tmp_pos_vec[pos_list_provider_.GetPosListDefaultIndex()]);
   DCHECK(default_pos_ == "名詞") << "The default POS is not 名詞";
 
   // Set up the main table widget for dictionary contents.
-  dic_content_->setColumnCount(4);
   QStringList header_labels;
   header_labels << tr("Reading") << tr("Word") << tr("Category")
-                << tr("Comment");
+                << tr("Comment") << Label("Conversion behavior", "変換時の扱い");
   dic_content_->setHorizontalHeaderLabels(header_labels);
+  dic_content_->horizontalHeader()->moveSection(kBehavior, 3);
+  dic_content_->horizontalHeaderItem(kBehavior)->setToolTip(Label(
+      "Normal uses context. Prefer promotes a word. Pins apply to one matching segment across dictionaries.",
+      "通常は文脈に応じて変換し、優先は上位に出しやすくします。固定は辞書をまたいで同じ読みと表記の単一文節に適用します。"));
 
 #ifdef __APPLE__
   // This is a workaround for MacOSX.
@@ -518,11 +541,14 @@ DictionaryTool::DictionaryTool(QWidget* parent)
   // Command+Backspace = delete
   QShortcut* shortcut2 =
       new QShortcut(QKeySequence(Qt::CTRL | Qt::Key_Backspace), dic_content_);
+  shortcut1->setContext(Qt::WidgetShortcut);
   connect(shortcut1, SIGNAL(activated()), this, SLOT(DeleteWord()));
+  shortcut2->setContext(Qt::WidgetShortcut);
   connect(shortcut2, SIGNAL(activated()), this, SLOT(DeleteWord()));
 #else   // __APPLE__
   QShortcut* shortcut =
       new QShortcut(QKeySequence(QKeySequence::Delete), dic_content_);
+  shortcut->setContext(Qt::WidgetShortcut);
   connect(shortcut, SIGNAL(activated()), this, SLOT(DeleteWord()));
 #endif  // __APPLE__
 
@@ -540,18 +566,24 @@ DictionaryTool::DictionaryTool(QWidget* parent)
   new_action_ = dic_menu_->addAction(tr("New dictionary..."));
   rename_action_ = dic_menu_->addAction(tr("Rename dictionary..."));
   delete_action_ = dic_menu_->addAction(tr("Delete dictionary"));
-  find_action_ = dic_menu_->addAction(tr("Find..."));
-  dic_menu_->addSeparator();
+  use_dictionary_ = dic_menu_->addAction(Label("Use in conversion", "この辞書を変換に使う"));
+  use_dictionary_->setCheckable(true);
+  connect(use_dictionary_, &QAction::triggered, this, &DictionaryTool::SetInternalEnabled);
   import_create_action_ =
-      dic_menu_->addAction(tr("Import as new dictionary..."));
+      files->addAction(tr("Import as new dictionary..."));
   import_append_action_ =
-      dic_menu_->addAction(tr("Import to current dictionary..."));
-  export_action_ = dic_menu_->addAction(tr("Export current dictionary..."));
+      files->addAction(tr("Import to current dictionary..."));
+#if defined(_WIN32) || defined(__APPLE__)
+  auto* link_file = files->addAction(Label("Link an external file…", "外部ファイルとして追加…"));
+  connect(link_file, &QAction::triggered, this,
+          [this] { OpenDictionaryFile(FileUse::kLink); });
+#endif  // _WIN32 || __APPLE__
+  export_action_ = new QAction(tr("Export current dictionary..."), files);
 
   // add Import from MS-IME's dictionary
 #ifdef _WIN32
-  dic_menu_->addSeparator();
-  import_default_ime_action_ = dic_menu_->addAction(
+  files->addSeparator();
+  import_default_ime_action_ = files->addAction(
       tr("Import from %1's user dictionary...").arg("Microsoft IME"));
 #endif  // _WIN32
 
@@ -559,17 +591,41 @@ DictionaryTool::DictionaryTool(QWidget* parent)
   connect(new_action_, SIGNAL(triggered()), this, SLOT(CreateDictionary()));
   connect(rename_action_, SIGNAL(triggered()), this, SLOT(RenameDictionary()));
   connect(delete_action_, SIGNAL(triggered()), this, SLOT(DeleteDictionary()));
-  connect(find_action_, SIGNAL(triggered()), find_dialog_, SLOT(show()));
+#if defined(_WIN32) || defined(__APPLE__)
+  import_create_action_->setText(Label("Import into a new dictionary…", "新しい辞書にインポート…"));
+  import_append_action_->setText(Label("Import into this dictionary…", "選択中の辞書にインポート…"));
+  export_action_->setText(Label("Export this dictionary…", "選択中の辞書をエクスポート…"));
+  connect(import_create_action_, &QAction::triggered, this,
+          [this] { OpenDictionaryFile(FileUse::kCreate); });
+  connect(import_append_action_, &QAction::triggered, this,
+          [this] { OpenDictionaryFile(FileUse::kAppend); });
+  // Preserve the original streaming import for files above the preview limit.
+  auto* legacy = files->addMenu(Label("Classic import", "従来のインポート（大容量・優先）"));
+  connect(legacy->addAction(tr("Import as new dictionary...")), &QAction::triggered,
+          this, &DictionaryTool::ImportAndCreateDictionary);
+  legacy_append_ = legacy->addAction(tr("Import to current dictionary..."));
+  connect(legacy_append_, &QAction::triggered,
+          this, &DictionaryTool::ImportAndAppendDictionary);
+#else
   connect(import_create_action_, SIGNAL(triggered()), this,
           SLOT(ImportAndCreateDictionary()));
   connect(import_append_action_, SIGNAL(triggered()), this,
           SLOT(ImportAndAppendDictionary()));
+#endif
+  files->addSeparator();
+  files->addAction(export_action_);
   connect(export_action_, SIGNAL(triggered()), this, SLOT(ExportDictionary()));
 
 #ifdef _WIN32
   connect(import_default_ime_action_, SIGNAL(triggered()), this,
           SLOT(ImportFromDefaultIME()));
 #endif  // _WIN32
+
+  SetupBrowser(pos_list);
+  auto* spacer = new QWidget(this);
+  spacer->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
+  toolbar_->addWidget(spacer);
+  toolbar_->addWidget(external_settings_button);
 
   // Signals and slots to connect buttons to actions.
   connect(new_word_button_, SIGNAL(clicked()), this, SLOT(AddWord()));
@@ -584,6 +640,10 @@ DictionaryTool::DictionaryTool(QWidget* parent)
   connect(dic_list_, SIGNAL(itemSelectionChanged()), this,
           SLOT(OnDictionarySelectionChanged()));
 
+  connect(dic_content_, &QTableWidget::itemSelectionChanged, this, [this] {
+    delete_word_button_->setEnabled(current_dic_id_ && dic_content_->selectionModel()->hasSelection());
+  });
+
   // Initialize the list widget for a list of dictionaries.
   InitDictionaryList();
   if (dic_list_->count() != 0) {
@@ -594,14 +654,25 @@ DictionaryTool::DictionaryTool(QWidget* parent)
     OnDictionarySelectionChanged();
   }
 
-  // Adjust the splitter.
-  splitter_->setSizes(QList<int>() << static_cast<int>(width() * 0.25)
-                                   << static_cast<int>(width() * 0.75));
-
-  // adjust column width
-  dic_content_->setColumnWidth(0, static_cast<int>(width() * 0.18));
-  dic_content_->setColumnWidth(1, static_cast<int>(width() * 0.18));
-  dic_content_->setColumnWidth(2, static_cast<int>(width() * 0.18));
+  // Measure the table itself, not the whole window (which includes the tree).
+  const int em = dic_content_->fontMetrics().height();
+  const int available = screen() ? screen()->availableGeometry().width() : width();
+  resize(std::min(available * 19 / 20,
+                  std::max({width(), 63 * em, toolbar_->sizeHint().width() + em})), height());
+  splitter_->setSizes({width() / 5, width() * 4 / 5});
+  splitter_->setStretchFactor(1, 1);
+  auto* header = dic_content_->horizontalHeader();
+  header->setStretchLastSection(false);
+  header->setMinimumSectionSize(3 * em);
+  dic_content_->setColumnWidth(2, 6 * em);
+  int behavior_width = header->fontMetrics().horizontalAdvance(
+      dic_content_->horizontalHeaderItem(kBehavior)->text());
+  for (const auto& label : Policies()) {
+    behavior_width = std::max(behavior_width,
+        dic_content_->fontMetrics().horizontalAdvance(label));
+  }
+  dic_content_->setColumnWidth(kBehavior, behavior_width + 2 * em);
+  for (int col : {0, 1, 3}) header->setSectionResizeMode(col, QHeaderView::Stretch);
 
   sort_state_.sorted = false;
 
@@ -626,6 +697,11 @@ DictionaryTool::DictionaryTool(QWidget* parent)
 }
 
 void DictionaryTool::closeEvent(QCloseEvent* event) {
+  if (!is_available_) return;
+  if (editing_policy_) {
+    event->ignore();
+    return;
+  }
   // QEvent::ApplicationDeactivate is not emitted here.
 
   // Change the focus so that the last incomplete itmes on
@@ -636,6 +712,12 @@ void DictionaryTool::closeEvent(QCloseEvent* event) {
 
   absl::Status status = SaveAndReloadServer();
 
+  if (!status.ok() && !absl::IsResourceExhausted(status)) {
+    event->ignore();
+    QMessageBox::critical(this, window_title_,
+        Label("Save failed. Please retry.", "保存できません。辞書を開いたままにします。"));
+    return;
+  }
   if (absl::IsResourceExhausted(status)) {
     QMessageBox::warning(
         this, window_title_,
@@ -647,11 +729,23 @@ void DictionaryTool::closeEvent(QCloseEvent* event) {
 }
 
 void DictionaryTool::OnDeactivate() {
+  if (!is_available_ || editing_policy_ || !monitoring_user_edit_) return;
   SyncToStorage();
   SaveAndReloadServer().IgnoreError();
 }
 
 bool DictionaryTool::eventFilter(QObject* obj, QEvent* event) {
+  if (event->type() == QEvent::ToolTip && obj == dic_content_->viewport()) {
+    auto* help = static_cast<QHelpEvent*>(event);
+    auto* cell = dic_content_->itemAt(help->pos());
+    if (cell && cell->column() == 3 &&
+        dic_content_->fontMetrics().horizontalAdvance(cell->text()) + 8 >
+            dic_content_->columnWidth(3)) {
+      QToolTip::showText(help->globalPos(), cell->text().toHtmlEscaped(),
+                         dic_content_->viewport(), dic_content_->visualItemRect(cell));
+      return true;
+    }
+  }
   // When application focus leaves, reload the server so
   // that new dictionary can be loaded.
   // This is an approximation of dynamic relading.
@@ -674,6 +768,7 @@ void DictionaryTool::OnDictionarySelectionChanged() {
   SyncToStorage();
 
   DictionaryInfo dic_info = current_dictionary();
+  ShowEditor();
   if (dic_info.item == nullptr) {
     current_dic_id_ = 0;
     StopMonitoringUserEdit();
@@ -687,6 +782,7 @@ void DictionaryTool::OnDictionarySelectionChanged() {
     delete_action_->setEnabled(false);
     import_append_action_->setEnabled(false);
     export_action_->setEnabled(false);
+    UpdateUIStatus();
   } else {
     current_dic_id_ = dic_info.id;
     max_entry_size_ = mozc::UserDictionaryStorage::max_entry_size();
@@ -703,6 +799,7 @@ void DictionaryTool::SetupDicContentEditor(const DictionaryInfo& dic_info) {
     return;
   }
 
+  ClearSearch();
   // Update the main table widget for dictionary contents.
   StopMonitoringUserEdit();
 
@@ -714,6 +811,26 @@ void DictionaryTool::SetupDicContentEditor(const DictionaryInfo& dic_info) {
   setUpdatesEnabled(false);
 
   dic_content_->clearContents();
+  pins_ = engine::PinnedCandidateStore::Instance().Snapshot();
+  // Status is a snapshot taken when switching dictionaries, never per row.
+  lexicon_status_.clear();
+  if (std::any_of(dic->entries().begin(), dic->entries().end(),
+                  [](const auto& e) { return e.contextual(); })) {
+    config::Config settings;
+    commands::LocalLexiconReport report;
+    if (!client_->GetLocalLexiconReport(&settings, &report)) {
+      lexicon_status_ = Label("Context status unknown", "通常登録語の状態不明");
+    } else {
+      lexicon_status_ = LocalLexiconPauseReason(settings);
+      if (lexicon_status_.isEmpty()) {
+        lexicon_status_ = Label("Context entries available",
+                                "通常の語彙として変換できます");
+      }
+      if (report.context_entries_skipped()) {
+        lexicon_status_ += Label(" Some context entries skipped", " 未反映の通常登録語あり");
+      }
+    }
+  }
   dic_content_->setRowCount(dic->entries_size());
 
   {
@@ -727,8 +844,9 @@ void DictionaryTool::SetupDicContentEditor(const DictionaryInfo& dic_info) {
       dic_content_->setItem(
           i, 2,
           new QTableWidgetItem(
-              QUtf8(dictionary::UserPos::GetStringPosType(entry.pos()))));
+              QUtf8(dictionary::UserPos::GetStringPosType(user_dictionary::GrammarOf(entry)))));
       dic_content_->setItem(i, 3, new QTableWidgetItem(QUtf8(entry.comment())));
+      SetupPolicy(i, user_dictionary::PolicyOf(entry), i);
       progress->setValue(i);
     }
   }
@@ -779,7 +897,8 @@ void DictionaryTool::DeleteDictionary() {
 
   if (QMessageBox::question(
           this, window_title_,
-          tr("Do you want to delete %1?").arg(dic_info.item->text()),
+          tr("Do you want to delete %1?").arg(dic_info.item->text()) +
+              Label(" Pins are kept.", " 候補の固定は残ります。"),
           QMessageBox::Yes | QMessageBox::No,
           QMessageBox::No) != QMessageBox::Yes) {
     return;
@@ -812,6 +931,7 @@ void DictionaryTool::RenameDictionary() {
     return;
   }
 
+  if (entry_behavior::ReservedName(this, dic_name)) return;
   if (absl::Status s =
           storage_->RenameDictionary(dic_info.id, dic_name.toStdString());
       !s.ok()) {
@@ -932,6 +1052,7 @@ void DictionaryTool::ImportHelper(uint64_t dic_id, const QString& dic_name,
 
   const std::string dic_name_str = dic_name.toStdString();
   if (dic_id == 0) {
+    if (entry_behavior::ReservedName(this, dic_name)) return;
     absl::StatusOr<uint64_t> s = storage_->CreateDictionary(dic_name_str);
     if (!s.status().ok()) {
       LOG(ERROR) << "Failed to create the dictionary.";
@@ -1052,27 +1173,67 @@ void DictionaryTool::ExportDictionary() {
     return;
   }
 
+  const QString native = Label("Mozkey TSV v1 (*.tsv)", "Mozkey 拡張TSV v1（扱いを保持） (*.tsv)");
+  const QString compat = Label("Legacy text (*.txt)", "従来のテキスト (*.txt)");
+  QString selected = native;
   const QString file_name = QFileDialog::getSaveFileName(
       this, tr("Export dictionary"), QDir::homePath(),
-      tr("Text Files (*.txt);;All Files (*)"));
+      native + ";;" + compat, &selected, QFileDialog::DontConfirmOverwrite);
+  const bool preserve = selected != compat;
   if (file_name.isEmpty()) {
     return;
   }
 
-  if (!IsWritableToExport(file_name)) {
-    LOG(ERROR) << "File is not writable to export.";
-    QMessageBox::critical(this, window_title_,
-                          tr("Can't open %1.").arg(file_name));
+  SyncToStorage();
+  const UserDictionary* dic = storage_->GetUserDictionary(dic_info.id);
+  if (!dic) return;
+#ifdef _WIN32
+  constexpr bool crlf = true;
+#else
+  constexpr bool crlf = false;
+#endif
+  if (preserve && !dictionary::CanRestoreExport(*dic, crlf)) {
+    QMessageBox::warning(this, window_title_, Label(
+        "Cannot restore this export. Check rows, encoding and size (1–1,000,000 rows, 64 MiB).",
+        "復元できないため出力しません。文字・品詞と上限（1～100万行、64 MiB）を確認してください。"));
     return;
   }
-
-  SyncToStorage();
-
-  if (absl::Status s =
-          storage_->ExportDictionary(dic_info.id, file_name.toStdString());
-      !s.ok()) {
-    LOG(ERROR) << "Failed to export the dictionary. " << s;
-    ReportError(s);
+  const auto note = preserve
+      ? Label("Save word behavior and comments? Shared pins are excluded.",
+              "単語の扱いとコメントを保存します。共有の先頭固定は含みません。")
+      : Label("Legacy text can lose preferences, locale and the original POS. Pins are excluded.",
+              "従来形式では優先・言語・特殊な扱いの元の品詞を失うことがあります。固定は含みません。");
+  if (QMessageBox::question(this, window_title_, note,
+          QMessageBox::Yes | QMessageBox::No, QMessageBox::Yes) != QMessageBox::Yes) return;
+  QFile output(file_name);
+  // NewOnly is the final authority even if an alias appears after validation.
+  if (!IsWritableToExport(file_name) ||
+      !output.open(QIODevice::WriteOnly | QIODevice::NewOnly | QIODevice::Text)) {
+    QMessageBox::warning(this, window_title_, Label(
+        "Choose a new, unregistered file. Check permissions and server settings.",
+        "未登録で存在しないファイル名を指定してください。権限と設定の取得状況も確認してください。"));
+    return;
+  }
+  const std::string header = std::string(dictionary::kMozkeyHeader) + "\n";
+  bool ok = !preserve || output.write(header.data(), static_cast<qint64>(header.size())) ==
+                             static_cast<qint64>(header.size());
+  for (const auto& entry : dic->entries()) {
+    if (!ok) break;
+    const std::string line = preserve ? dictionary::MozkeyLine(entry)
+                                      : UserDictionaryStorage::ExportLine(entry);
+    if (line.empty()) { ok = false; break; }
+    const auto length = static_cast<qint64>(line.size());
+    if (output.write(line.data(), length) != length) {
+      ok = false;
+      break;
+    }
+  }
+  ok = ok && output.flush();
+  output.close();
+  if (!ok || output.error() != QFileDevice::NoError) {
+    QMessageBox::critical(this, window_title_, Label(
+        "Export failed. The new file may be incomplete.",
+        "出力できませんでした。新しいファイルが不完全な可能性があります。"));
     return;
   }
 
@@ -1081,6 +1242,8 @@ void DictionaryTool::ExportDictionary() {
 }
 
 void DictionaryTool::AddWord() {
+  if (!current_dic_id_) return;
+  ClearSearch();
   const int row = dic_content_->rowCount();
   if (row >= max_entry_size_) {
     QMessageBox::information(
@@ -1095,6 +1258,8 @@ void DictionaryTool::AddWord() {
   dic_content_->setItem(row, 1, new QTableWidgetItem(QString()));
   dic_content_->setItem(row, 2, new QTableWidgetItem(default_pos_));
   dic_content_->setItem(row, 3, new QTableWidgetItem(QString()));
+  SetupPolicy(row, EntryPolicy::kPersonal, -1);
+  modified_ = true;
 
   if (row + 1 >= max_entry_size_) {
     new_word_button_->setEnabled(false);
@@ -1117,7 +1282,7 @@ void DictionaryTool::GetSortedSelectedRows(std::vector<int>* rows) const {
   }
   rows->reserve(items.count());
   for (int i = 0; i < items.size(); ++i) {
-    rows->push_back(items[i]->row());
+    if (!dic_content_->isRowHidden(items[i]->row())) rows->push_back(items[i]->row());
   }
 
   std::sort(rows->begin(), rows->end(), std::greater<int>());
@@ -1130,7 +1295,6 @@ void DictionaryTool::GetSortedSelectedRows(std::vector<int>* rows) const {
 QListWidgetItem* DictionaryTool::GetFirstSelectedDictionary() const {
   QList<QListWidgetItem*> selected_dicts = dic_list_->selectedItems();
   if (selected_dicts.isEmpty()) {
-    LOG(WARNING) << "No current dictionary.";
     return nullptr;
   }
   if (selected_dicts.size() > 1) {
@@ -1140,6 +1304,7 @@ QListWidgetItem* DictionaryTool::GetFirstSelectedDictionary() const {
 }
 
 void DictionaryTool::DeleteWord() {
+  if (!current_dic_id_) return;
   std::vector<int> rows;
   GetSortedSelectedRows(&rows);
   if (rows.empty()) {
@@ -1152,6 +1317,7 @@ void DictionaryTool::DeleteWord() {
   } else {
     message = tr("Do you want to delete the selected words?");
   }
+  message += Label(" Pins are kept.", " 候補の固定は残ります。");
   if (QMessageBox::question(this, window_title_, message,
                             QMessageBox::Yes | QMessageBox::No,
                             QMessageBox::No) != QMessageBox::Yes) {
@@ -1184,21 +1350,12 @@ void DictionaryTool::DeleteWord() {
 }
 
 void DictionaryTool::EditPos(const absl::string_view pos) {
-  const QList<QTableWidgetItem*> items = dic_content_->selectedItems();
-  if (items.empty()) {
-    return;
+  std::vector<int> rows;
+  GetSortedSelectedRows(&rows);
+  for (const int row : rows) {
+    auto* item = dic_content_->item(row, 2);
+    if (item->flags() & Qt::ItemIsEditable) item->setText(QUtf8(pos));
   }
-
-  const QString new_pos = QUtf8(pos);
-  setUpdatesEnabled(false);
-
-  for (int i = 0; i < items.size(); ++i) {
-    const int row = items[i]->row();
-    dic_content_->setItem(row, 2, new QTableWidgetItem(new_pos));
-  }
-
-  setUpdatesEnabled(true);
-  dic_content_->setEnabled(true);
 }
 
 void DictionaryTool::MoveTo(int dictionary_row) {
@@ -1228,6 +1385,10 @@ void DictionaryTool::MoveTo(int dictionary_row) {
   const size_t target_max_entry_size =
       mozc::UserDictionaryStorage::max_entry_size();
 
+  if (!target_dict) {
+    ReportError();
+    return;
+  }
   if (target_dict->entries_size() + rows.size() > target_max_entry_size) {
     QMessageBox::critical(this, window_title_,
                           tr("Cannot move all the selected items.\n"
@@ -1250,14 +1411,7 @@ void DictionaryTool::MoveTo(int dictionary_row) {
       for (size_t i = 0; i < rows.size(); ++i) {
         UserDictionary::Entry* entry = target_dict->add_entries();
         const int row = rows[i];
-        entry->set_key(dic_content_->item(row, 0)->text().toStdString());
-        entry->set_value(dic_content_->item(row, 1)->text().toStdString());
-        // TODO(yuryu): remove c_str() after changing ToPosType to take
-        // absl::string_view.
-        entry->set_pos(dictionary::UserPos::ToPosType(
-            dic_content_->item(row, 2)->text().toStdString()));
-        entry->set_comment(dic_content_->item(row, 3)->text().toStdString());
-        user_dictionary::SanitizeEntry(entry);
+        ReadRow(row, entry);
         progress->setValue(progress_index);
         ++progress_index;
       }
@@ -1293,11 +1447,10 @@ void DictionaryTool::EditComment() {
     return;
   }
 
+  std::vector<int> rows;
+  GetSortedSelectedRows(&rows);
   setUpdatesEnabled(false);
-  for (int i = 0; i < items.size(); ++i) {
-    const int row = items[i]->row();
-    dic_content_->setItem(row, 3, new QTableWidgetItem(new_comment));
-  }
+  for (int row : rows) dic_content_->item(row, 3)->setText(new_comment);
 
   setUpdatesEnabled(true);
   dic_content_->setEnabled(true);
@@ -1311,7 +1464,189 @@ void DictionaryTool::CloseWindow() {
   this->close();
 }
 
+void DictionaryTool::SetupPolicy(int row, EntryPolicy policy, int original) {
+  const QSignalBlocker blocked(dic_content_);
+  auto* cell = new QTableWidgetItem;
+  cell->setData(Qt::UserRole, static_cast<int>(policy));
+  cell->setData(kSourceRow, original);
+  dic_content_->setItem(row, kBehavior, cell);
+  RenderPolicy(row);
+}
+
+void DictionaryTool::RenderPolicy(int row) {
+  const QSignalBlocker blocked(dic_content_);
+  auto* cell = dic_content_->item(row, kBehavior);
+  const auto base = static_cast<EntryPolicy>(cell->data(Qt::UserRole).toInt());
+  bool pinned = false;
+  if (CanUsePin(base) && pins_ && !pins_->empty()) {
+    const auto it = pins_->find(PinReading(dic_content_->item(row, 0)->text()));
+    pinned = it != pins_->end() &&
+             it->second == dic_content_->item(row, 1)->text().toStdString();
+  }
+  const auto shown = pinned ? EntryPolicy::kPin : base;
+  cell->setText(Policies().at(static_cast<int>(shown)));
+  if (pinned) {
+    cell->setToolTip(Label("Shared pin. Underlying behavior: ", "固定前の扱い　") +
+                     Policies().at(static_cast<int>(base)));
+  } else if (base == EntryPolicy::kContext && !lexicon_status_.isEmpty()) {
+    cell->setToolTip(entry_behavior::Description(base) + QStringLiteral("\n") +
+                     lexicon_status_);
+  } else {
+    cell->setToolTip(entry_behavior::Description(base));
+  }
+  for (int col : {0, 1}) {
+    auto* part = dic_content_->item(row, col);
+    part->setFlags(part->flags().setFlag(Qt::ItemIsEditable, !pinned));
+  }
+  auto* pos = dic_content_->item(row, 2);
+  if (!CanUsePin(base) && !pos->data(Qt::UserRole).isValid()) {
+    pos->setData(Qt::UserRole, pos->text());
+    pos->setText(QStringLiteral("—"));
+  } else if (CanUsePin(base) && pos->data(Qt::UserRole).isValid()) {
+    pos->setText(pos->data(Qt::UserRole).toString());
+    pos->setData(Qt::UserRole, QVariant());
+  }
+  pos->setFlags(pos->flags().setFlag(Qt::ItemIsEditable, CanUsePin(base)));
+}
+
+void DictionaryTool::ReadRow(int row, UserDictionary::Entry* entry,
+                             UserDictionary* transferring) {
+  const auto* cell = dic_content_->item(row, kBehavior);
+  const int src = cell->data(kSourceRow).toInt();
+  // The source index travels with the row across sorting and removal.
+  if (src >= 0 && transferring && src < transferring->entries_size()) {
+    // During a rebuild every surviving source row is consumed exactly once.
+    // Transfer the old message, including locale and unknown extension fields.
+    entry->Swap(transferring->mutable_entries(src));
+  } else if (src >= 0) {
+    const auto* dic = storage_->GetUserDictionary(current_dic_id_);
+    if (dic && src < dic->entries_size()) *entry = dic->entries(src);
+  }
+  entry->set_key(dic_content_->item(row, 0)->text().toStdString());
+  entry->set_value(dic_content_->item(row, 1)->text().toStdString());
+  entry->set_comment(dic_content_->item(row, 3)->text().toStdString());
+  const auto* pos = dic_content_->item(row, 2);
+  const auto grammar = pos->data(Qt::UserRole).isValid()
+                           ? pos->data(Qt::UserRole).toString() : pos->text();
+  const auto type = dictionary::UserPos::ToPosType(grammar.toStdString());
+  user_dictionary::SetPolicy(
+      static_cast<EntryPolicy>(cell->data(Qt::UserRole).toInt()),
+      UserDictionary::PosType_IsValid(type) ? type : UserDictionary::NOUN,
+      entry);
+  user_dictionary::SanitizeEntry(entry);
+}
+
+void DictionaryTool::ChangePolicy(int row, bool explain) {
+  const QSignalBlocker blocked(dic_content_);
+  const QScopedValueRollback<bool> busy(editing_policy_, true);
+  auto* cell = dic_content_->item(row, kBehavior);
+  const int next = Policies().indexOf(cell->text());
+  RenderPolicy(row);  // Restore the last confirmed state before any prompt.
+  if (next < 0 || cell->text() == Policies().at(next)) return;
+  const auto requested = static_cast<EntryPolicy>(next);
+  const bool pin = requested == EntryPolicy::kPin;
+  const bool unpin = cell->text() == Policies().at(static_cast<int>(EntryPolicy::kPin));
+  const auto base = static_cast<EntryPolicy>(cell->data(Qt::UserRole).toInt());
+  if (!pin && !unpin) {
+    if (explain && requested == EntryPolicy::kContext) {
+      entry_behavior::ExplainPause(this, *client_);
+    }
+    cell->setData(Qt::UserRole, next);
+    RenderPolicy(row);
+    modified_ = true;
+    return;
+  }
+
+  auto& store = engine::PinnedCandidateStore::Instance();
+  if (!pins_ || !CanUsePin(base)) {
+    QMessageBox::warning(this, window_title_, !pins_
+        ? Label("Cannot read pins. Reopen the dictionary.", "固定の情報を読み込めません。辞書を開き直してください。")
+        : Label("First select personal or contextual conversion.", "先に「優先」または「通常」を選んでください。"));
+    return;
+  }
+#ifdef _WIN32
+  if (RunLevel::IsElevatedByUAC()) {
+    QMessageBox::warning(this, window_title_,
+        Label("Reopen without administrator privileges.", "管理者権限を使わずに開き直してください。"));
+    return;
+  }
+#endif
+  UserDictionary::Entry entry;
+  ReadRow(row, &entry);
+  if (!user_dictionary::ValidateEntry(entry).ok() ||
+      entry.key() != dic_content_->item(row, 0)->text().toStdString() ||
+      entry.value() != dic_content_->item(row, 1)->text().toStdString()) {
+    QMessageBox::warning(this, window_title_,
+        Label("Check the reading and word.", "読みと単語を確認してください。"));
+    return;
+  }
+  const std::string key = PinReading(dic_content_->item(row, 0)->text());
+  std::optional<std::string> expected;
+  if (const auto it = pins_->find(key); it != pins_->end()) expected = it->second;
+  if (!entry_behavior::ConfirmPin(this, pin)) return;
+
+  SyncToStorage();
+  const auto first_save = storage_->Save();
+  const auto reload = [this] {
+    return !client_->PingServer() ||
+           (client_->CheckVersionOrRestartServer() && client_->Reload());
+  };
+  if (!first_save.ok()) {
+    if (absl::IsResourceExhausted(first_save)) reload();
+    QMessageBox::warning(this, window_title_,
+        Label("Check dictionary save status. Pin unchanged.", "辞書の保存状態を確認してください。固定は変更していません。"));
+    return;
+  }
+  const bool changed = pin ? store.PinIfUnchanged(key, entry.value(), expected)
+                           : store.Unpin(key, entry.value());
+  pins_ = store.Snapshot();
+  if (changed && unpin && requested != base) {
+    if (requested == EntryPolicy::kContext) {
+      entry_behavior::ExplainPause(this, *client_);
+    }
+    cell->setData(Qt::UserRole, next);
+    modified_ = true;
+    SyncToStorage();
+  }
+  for (int i = 0; i < dic_content_->rowCount(); ++i) RenderPolicy(i);
+  if (!changed) {
+    reload();
+    QMessageBox::warning(this, window_title_,
+        Label("Pin changed elsewhere or could not be written. Check the current state.",
+              "固定の競合または保存エラーです。固定状態を確認してください。"));
+    return;
+  }
+  bool saved = true;
+  if (unpin && requested != base) {
+    const auto status = storage_->Save();
+    saved = status.ok();
+    if (!saved && !absl::IsResourceExhausted(status)) {
+      // Only the pin removal succeeded. Do not retry the failed policy
+      // silently when the window is closed.
+      cell->setData(Qt::UserRole, static_cast<int>(base));
+      RenderPolicy(row);
+      modified_ = true;
+      SyncToStorage();
+    }
+  }
+  const bool refreshed = reload();
+  if (!saved || !refreshed || !pins_) {
+    QMessageBox::warning(this, window_title_,
+        Label("Pin updated. Check dictionary save and server reload before continuing.",
+              "固定は変更済みです。辞書の保存または再読み込みを確認できません。"));
+  }
+}
+
 void DictionaryTool::OnItemChanged(QTableWidgetItem* item) {
+  RefreshSearch();
+  if (item->column() == kBehavior) {
+    ChangePolicy(item->row());
+    sort_state_.sorted = false;
+    return;
+  }
+  if (item->column() <= 1 && dic_content_->item(item->row(), kBehavior)) {
+    RenderPolicy(item->row());
+  }
   if (item->column() == 0 && !item->text().isEmpty() &&
       !user_dictionary::IsValidReading(item->text().toStdString())) {
     QMessageBox::critical(
@@ -1336,7 +1671,7 @@ void DictionaryTool::OnHeaderClicked(int logicalIndex) {
     sort_state_.column = logicalIndex;
     sort_state_.order = Qt::AscendingOrder;
   }
-  modified_ = true;
+  RefreshSearch();
 }
 
 void DictionaryTool::OnContextMenuRequestedForContent(const QPoint& pos) {
@@ -1347,7 +1682,16 @@ void DictionaryTool::OnContextMenuRequestedForContent(const QPoint& pos) {
     return;
   }
 
-  QMenu* menu = new QMenu(this);
+  std::vector<int> rows;
+  GetSortedSelectedRows(&rows);
+  if (std::find(rows.begin(), rows.end(), item->row()) == rows.end()) {
+    dic_content_->clearSelection();
+    dic_content_->setCurrentItem(item);
+    dic_content_->selectRow(item->row());
+    rows = {item->row()};
+  }
+  QMenu actions(this);
+  QMenu* menu = &actions;
   QAction* add_action = menu->addAction(tr("Add a word"));
 
   // Count the number of selected words and create delete menu with an
@@ -1391,16 +1735,65 @@ void DictionaryTool::OnContextMenuRequestedForContent(const QPoint& pos) {
 
   menu->addSeparator();
   QMenu* change_category_to = menu->addMenu(tr("Change category to"));
-  const std::vector<std::string> pos_list = pos_list_provider_.GetPosList();
+  const auto pos_list = GrammarChoices(pos_list_provider_.GetPosList());
   std::vector<QAction*> change_pos_actions(pos_list.size());
   for (size_t i = 0; i < pos_list.size(); ++i) {
     change_pos_actions[i] = change_category_to->addAction(QUtf8(pos_list[i]));
+  }
+  auto* behavior = menu->addMenu(
+      Label("Change conversion behavior", "変換時の扱いを変更"));
+  const int pin = static_cast<int>(EntryPolicy::kPin);
+  auto* first = dic_content_->item(rows.front(), kBehavior);
+  int current = Policies().indexOf(first->text());
+  bool includes_pin = false;
+  bool includes_special = false;
+  for (int row : rows) {
+    const int shown = Policies().indexOf(dic_content_->item(row, kBehavior)->text());
+    if (shown != current) current = -1;
+    includes_pin |= shown == pin;
+    includes_special |= !CanUsePin(static_cast<EntryPolicy>(
+        dic_content_->item(row, kBehavior)->data(Qt::UserRole).toInt()));
+  }
+  const bool single = rows.size() == 1;
+  const bool can_pin = single && pins_ && CanUsePin(
+      static_cast<EntryPolicy>(first->data(Qt::UserRole).toInt()));
+  for (int i = 0; i < Policies().size(); ++i) {
+    auto* option = behavior->addAction(Policies().at(i));
+    option->setData(i);
+    option->setCheckable(true);
+    option->setChecked(current == i);
+    option->setToolTip(entry_behavior::Description(static_cast<EntryPolicy>(i)));
+    option->setEnabled(i == pin ? can_pin :
+        (single || (pins_ && !includes_pin && !includes_special)));
+  }
+  behavior->setToolTipsVisible(true);
+  if (!single && (includes_pin || includes_special || !pins_)) {
+    behavior->addSeparator();
+    behavior->addAction(Label("Edit pinned or special entries individually",
+                              "固定・特殊な行は個別に変更してください。固定の取得失敗時も一括変更はできません"))->setEnabled(false);
   }
   QAction* edit_comment_action = menu->addAction(tr("Edit comment"));
 
   QAction* selected_action = menu->exec(QCursor::pos());
 
-  if (selected_action == add_action) {
+  if (selected_action && selected_action->parent() == behavior) {
+    const int choice = selected_action->data().toInt();
+    if (choice == current) return;
+    if (!single && QMessageBox::question(this, window_title_,
+          Label("Change %1 selected words to %2?", "選択した %1 行を「%2」に変更しますか？")
+              .arg(static_cast<qulonglong>(rows.size())).arg(Policies().at(choice)),
+          QMessageBox::Yes | QMessageBox::No, QMessageBox::No) != QMessageBox::Yes) return;
+    const QSignalBlocker block(dic_content_);
+    const QScopedValueRollback<bool> busy(editing_policy_, true);
+    if (!single && choice == static_cast<int>(EntryPolicy::kContext))
+      entry_behavior::ExplainPause(this, *client_);
+    for (const int row : rows) {
+      dic_content_->item(row, kBehavior)->setText(Policies().at(choice));
+      ChangePolicy(row, single);
+    }
+    sort_state_.sorted = false;
+    RefreshSearch();
+  } else if (selected_action == add_action) {
     AddWord();
   } else if (selected_action == delete_action) {
     DeleteWord();
@@ -1433,23 +1826,64 @@ void DictionaryTool::OnContextMenuRequestedForList(const QPoint& pos) {
     return;
   }
 
-  QMenu* menu = new QMenu(this);
+  QMenu actions(this);
+  QMenu* menu = &actions;
 
+  const auto id = item->data(Qt::UserRole).toULongLong();
+  auto* dictionary = storage_->GetUserDictionary(id);
+  if (!dictionary) return;
+  dic_list_->setCurrentItem(item);
+  auto* enabled = menu->addAction(Label("Use in conversion", "この辞書を変換に使う"));
+  enabled->setCheckable(true);
+  enabled->setChecked(!dictionary->disabled());
+  enabled->setEnabled(dictionary->name() != user_dictionary::kHiddenCandidateDictionaryName);
   QAction* rename_action = menu->addAction(tr("Rename..."));
   QAction* delete_action = menu->addAction(tr("Delete"));
   QAction* import_action = menu->addAction(tr("Import to this dictionary..."));
   QAction* export_action = menu->addAction(tr("Export this dictionary..."));
   QAction* selected_action = menu->exec(QCursor::pos());
 
-  if ((rename_action != nullptr) && (selected_action == rename_action)) {
+  if (selected_action == enabled) {
+    SetInternalEnabled(enabled->isChecked());
+  } else if ((rename_action != nullptr) && (selected_action == rename_action)) {
     RenameDictionary();
   } else if ((delete_action != nullptr) && (selected_action == delete_action)) {
     DeleteDictionary();
   } else if ((import_action != nullptr) && (selected_action == import_action)) {
+#if defined(_WIN32) || defined(__APPLE__)
+    OpenDictionaryFile(FileUse::kAppend);
+#else
     ImportAndAppendDictionary();
+#endif
   } else if ((export_action != nullptr) && (selected_action == export_action)) {
     ExportDictionary();
   }
+}
+
+void DictionaryTool::SetInternalEnabled(bool enabled) {
+  const auto current = current_dictionary();
+  if (!current.item) return;
+  auto* dictionary = storage_->GetUserDictionary(current.id);
+  if (!dictionary || dictionary->name() == user_dictionary::kHiddenCandidateDictionaryName) return;
+  SyncToStorage();
+  const bool was_disabled = dictionary->disabled();
+  if (enabled) dictionary->clear_disabled();
+  else dictionary->set_disabled(true);
+  const auto status = SaveAndReloadServer();
+  if (!status.ok()) {
+    if (!absl::IsResourceExhausted(status)) {
+      if (was_disabled) dictionary->set_disabled(true);
+      else dictionary->clear_disabled();
+      UpdateUIStatus();
+      ReportError(status);
+      return;
+    }
+    ReportError(status);
+  }
+  current.item->setIcon(enabled ? QIcon() : style()->standardIcon(QStyle::SP_MediaPause));
+  current.item->setToolTip(enabled ? QString() :
+      Label("Disabled", "無効（共有の固定と学習履歴は残ります）"));
+  UpdateUIStatus();
 }
 
 DictionaryTool::DictionaryInfo DictionaryTool::current_dictionary() const {
@@ -1478,24 +1912,31 @@ void DictionaryTool::SyncToStorage() {
     return;
   }
 
-  dic->clear_entries();
-
-  for (int i = 0; i < dic_content_->rowCount(); ++i) {
-    UserDictionary::Entry* entry = dic->add_entries();
-    entry->set_key(dic_content_->item(i, 0)->text().toStdString());
-    entry->set_value(dic_content_->item(i, 1)->text().toStdString());
-    // TODO(yuryu): remove c_str() after changing ToPosType to take
-    // absl::string_view.
-    entry->set_pos(dictionary::UserPos::ToPosType(
-        dic_content_->item(i, 2)->text().toStdString()));
-    entry->set_comment(dic_content_->item(i, 3)->text().toStdString());
-    user_dictionary::SanitizeEntry(entry);
+  const QSignalBlocker blocked(dic_content_);
+  UserDictionary rebuilt;
+  // Sorting is presentation only. Keep storage order even after a later edit.
+  const int count = dic_content_->rowCount();
+  rebuilt.mutable_entries()->Reserve(count);
+  std::vector<int> order(dic->entries_size(), -1);
+  std::vector<int> added;
+  for (int i = 0; i < count; ++i) {
+    const int src = dic_content_->item(i, kBehavior)->data(kSourceRow).toInt();
+    if (src >= 0 && src < dic->entries_size()) order[src] = i;
+    else added.push_back(i);
   }
+  const auto save = [&](int i) {
+    ReadRow(i, rebuilt.add_entries(), dic);
+    dic_content_->item(i, kBehavior)->setData(kSourceRow, rebuilt.entries_size() - 1);
+  };
+  for (int i : order) if (i >= 0) save(i);
+  for (int i : added) save(i);
+  dic->mutable_entries()->Swap(rebuilt.mutable_entries());
 
   modified_ = false;
 }
 
 void DictionaryTool::CreateDictionaryHelper(const QString& dic_name) {
+  if (entry_behavior::ReservedName(this, dic_name)) return;
   absl::StatusOr<uint64_t> s =
       storage_->CreateDictionary(dic_name.toStdString());
   if (!s.status().ok()) {
@@ -1522,6 +1963,10 @@ bool DictionaryTool::InitDictionaryList() {
     QListWidgetItem* item = new QListWidgetItem(dic_list_);
     DCHECK(item);
     item->setText(QUtf8(storage_->dictionaries(i).name()));
+    if (storage_->dictionaries(i).disabled()) {
+      item->setIcon(style()->standardIcon(QStyle::SP_MediaPause));
+      item->setToolTip(Label("Disabled", "無効（共有の固定と学習履歴は残ります）"));
+    }
     item->setData(
         Qt::UserRole,
         QVariant(static_cast<qulonglong>(storage_->dictionaries(i).id())));
@@ -1607,25 +2052,13 @@ absl::Status DictionaryTool::SaveAndReloadServer() {
     return status;
   }
 
-  // If server is not running, we don't need to
-  // execute Reload command.
-  if (!client_->PingServer()) {
-    LOG(WARNING) << "Server is not running. Do nothing";
-    return status;
+  // Do not start a stopped server merely to acknowledge a disk save.
+  reload_pending_ = !client_->PingServer() ||
+                    !client_->CheckVersionOrRestartServer() || !client_->Reload();
+  if (reload_pending_) {
+    statusbar_->showMessage(Label("Saved. Server reload pending.",
+        "保存しました。サーバーへの反映を確認できません。"));
   }
-
-  // Update server version if need be.
-  if (!client_->CheckVersionOrRestartServer()) {
-    LOG(ERROR) << "CheckVersionOrRestartServer failed";
-    return status;
-  }
-
-  // We don't show any dialog even when an error happens, since
-  // dictionary serialization is finished correctly.
-  if (!client_->Reload()) {
-    LOG(ERROR) << "Reload command failed";
-  }
-
   return status;
 }
 
@@ -1635,19 +2068,31 @@ bool DictionaryTool::IsReadableToImport(const QString& file_name) {
 }
 
 bool DictionaryTool::IsWritableToExport(const QString& file_name) {
-  QFileInfo file_info(file_name);
-  if (file_info.exists()) {
-    return file_info.isFile() && file_info.isWritable();
-  } else {
-    QFileInfo dir_info(file_info.dir().absolutePath());
-    // This preprocessor conditional is a workaround for a problem
-    // that export fails on Windows.
-#ifdef _WIN32
-    return dir_info.isExecutable();
-#else   // _WIN32
-    return dir_info.isExecutable() && dir_info.isWritable();
-#endif  // _WIN32
+  // Never stat or canonicalize configured paths. They may be unavailable.
+  // Reserve matching leaf names even for disabled and currently absent files.
+  auto leaf = [](QString path) {
+    return QDir::fromNativeSeparators(path).section('/', -1)
+        .normalized(QString::NormalizationForm_C).toCaseFolded();
+  };
+  const QString name = leaf(file_name);
+  if (name.isEmpty() || name.contains(':') || name.endsWith('.') ||
+      name.endsWith(' ') || (name.startsWith(QStringLiteral("lexicon-")) &&
+                             name.endsWith(QStringLiteral(".tsv")))) return false;
+  config::Config current;
+  if (!client_->GetConfig(&current)) return false;
+  auto matches = [&](const std::string& path) {
+    return !path.empty() && name == leaf(QString::fromStdString(path));
+  };
+  for (const auto& rule : current.local_lexicon_defaults())
+    if (matches(rule.file_path())) return false;
+  if (matches(current.external_dictionary_path())) return false;
+  for (const auto& path : current.external_dictionary_paths()) {
+    if (matches(path)) return false;
   }
+  for (const auto& source : current.external_dictionary_source_options()) {
+    if (matches(source.path())) return false;
+  }
+  return true;
 }
 
 void DictionaryTool::UpdateUIStatus() {
@@ -1656,27 +2101,35 @@ void DictionaryTool::UpdateUIStatus() {
   new_action_->setEnabled(is_enable_new_dic);
   import_create_action_->setEnabled(is_enable_new_dic);
 
-  delete_action_->setEnabled(dic_list_->count() > 0);
-  import_append_action_->setEnabled(dic_list_->count() > 0);
-#ifdef _WIN32
-  import_default_ime_action_->setEnabled(dic_list_->count() > 0);
-#endif  // _WIN32
-
-  const bool is_enable_new_word =
-      dic_list_->count() > 0 && dic_content_->rowCount() < max_entry_size_;
-
-  new_word_button_->setEnabled(is_enable_new_word);
-  delete_word_button_->setEnabled(dic_content_->rowCount() > 0);
-
   const DictionaryInfo dic_info = current_dictionary();
+  const bool editable = dic_info.item != nullptr;
+  const auto* dic = editable ? storage_->GetUserDictionary(dic_info.id) : nullptr;
+  use_dictionary_->setEnabled(dic && dic->name() != user_dictionary::kHiddenCandidateDictionaryName);
+  use_dictionary_->setChecked(dic && !dic->disabled());
+  rename_action_->setEnabled(editable);
+  delete_action_->setEnabled(editable);
+  import_append_action_->setEnabled(editable);
+  if (legacy_append_) legacy_append_->setEnabled(editable);
+  export_action_->setEnabled(editable);
+#ifdef _WIN32
+  import_default_ime_action_->setEnabled(editable);
+#endif
+  new_word_button_->setEnabled(editable && dic_content_->rowCount() < max_entry_size_);
+  delete_word_button_->setEnabled(editable && dic_content_->selectionModel()->hasSelection());
+  RefreshSearch();
   if (dic_info.item != nullptr) {
     statusbar_message_ = tr("%1: %2 entries")
                              .arg(dic_info.item->text())
                              .arg(dic_content_->rowCount());
+    if (dic && dic->disabled()) statusbar_message_ += Label(" (disabled)", " （無効）");
   } else {
     statusbar_message_.clear();
   }
 
+  if (!lexicon_status_.isEmpty() && dic_info.item != nullptr) {
+    statusbar_message_ += QStringLiteral("  /  ") + lexicon_status_;
+  }
+  if (reload_pending_) statusbar_message_ += Label(" / Reload pending", " / 反映待ち");
   statusbar_->showMessage(statusbar_message_);
 }
 }  // namespace gui

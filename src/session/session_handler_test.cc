@@ -486,6 +486,21 @@ TEST_F(SessionHandlerTest, ElapsedTimeTest) {
   Clock::SetClockForUnitTest(nullptr);
 }
 
+TEST_F(SessionHandlerTest, LexiconReportRequiresExplicitConfigRequest) {
+  SessionHandler handler(CreateMockDataEngine());
+  commands::Command plain;
+  plain.mutable_input()->set_type(commands::Input::GET_CONFIG);
+  ASSERT_TRUE(handler.EvalCommand(&plain));
+  EXPECT_FALSE(plain.output().has_local_lexicon_report());
+  commands::Command query;
+  query.mutable_input()->set_type(commands::Input::GET_CONFIG);
+  query.mutable_input()->set_request_local_lexicon_report(true);
+  ASSERT_TRUE(handler.EvalCommand(&query));
+  ASSERT_TRUE(query.output().has_local_lexicon_report());
+  EXPECT_EQ(plain.output().config().SerializeAsString(),
+            query.output().config().SerializeAsString());
+}
+
 TEST_F(SessionHandlerTest, CompareAndSetConfigRoundTrip) {
   SessionHandler handler(CreateMockDataEngine());
   commands::Command read;

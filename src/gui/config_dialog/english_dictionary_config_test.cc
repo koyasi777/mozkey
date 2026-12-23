@@ -64,6 +64,67 @@ TEST(EnglishDictionaryConfigTest, DictionaryPreservesOtherSettings) {
   EXPECT_EQ(store.writes, 2);
 }
 
+TEST(EnglishDictionaryConfigTest, LexiconDraftSurvivesEnglishOnlyRace) {
+  Store store;
+  store.current = Dictionary();
+  Config draft, saved;
+  draft.add_local_lexicon_ids("medical");
+  draft.add_disabled_local_lexicon_ids("other");
+  ASSERT_EQ(Save(store, Editor::kPreferences, Config(), draft, &saved),
+            Output::CONFIG_UPDATE_SUCCESS);
+  EXPECT_TRUE(SameDictionary(saved, Dictionary()));
+  ASSERT_EQ(saved.local_lexicon_ids_size(), 1);
+  ASSERT_EQ(saved.disabled_local_lexicon_ids_size(), 1);
+  EXPECT_EQ(saved.local_lexicon_ids(0), "medical");
+  EXPECT_EQ(saved.disabled_local_lexicon_ids(0), "other");
+}
+
+TEST(EnglishDictionaryConfigTest, Phase11DefaultsSurviveUnrelatedEdits) {
+  Store store;
+  store.current = Dictionary();
+  Config draft, saved;
+  draft.add_local_lexicon_ids("medical");
+  auto* mode = draft.add_local_lexicon_defaults();
+  mode->set_id("medical");
+  mode->set_mode("pin");
+  ASSERT_EQ(Save(store, Editor::kPreferences, Config(), draft, &saved),
+            Output::CONFIG_UPDATE_SUCCESS);
+  ASSERT_EQ(saved.local_lexicon_defaults_size(), 1);
+  EXPECT_EQ(saved.local_lexicon_defaults(0).mode(), "pin");
+  EXPECT_TRUE(SameDictionary(saved, Dictionary()));
+  const auto original = saved;
+  store.current.mutable_local_lexicon_defaults(0)->set_mode("suppress");
+  draft = original;
+  draft.clear_local_lexicon_defaults();
+  EXPECT_EQ(Save(store, Editor::kPreferences, original, draft, &saved),
+            Output::CONFIG_UPDATE_CONFLICT);
+  EXPECT_EQ(store.current.local_lexicon_defaults(0).mode(), "suppress");
+}
+
+TEST(EnglishDictionaryConfigTest, LexiconSaveCannotOverwriteSuggestionChange) {
+  Store store;
+  Config original, draft, saved;
+  original.set_use_dictionary_suggest(true);
+  store.current.set_use_dictionary_suggest(false);
+  draft = original;
+  draft.add_local_lexicon_ids("sample");
+  EXPECT_EQ(Save(store, Editor::kPreferences, original, draft, &saved),
+            Output::CONFIG_UPDATE_CONFLICT);
+  EXPECT_FALSE(store.current.use_dictionary_suggest());
+  EXPECT_EQ(store.current.local_lexicon_ids_size(), 0);
+}
+
+TEST(EnglishDictionaryConfigTest, LexiconConcurrentChangeIsNotOverwritten) {
+  Store store;
+  store.current.add_local_lexicon_ids("other");
+  Config draft, saved;
+  draft.add_disabled_local_lexicon_ids("other");
+  EXPECT_EQ(Save(store, Editor::kPreferences, Config(), draft, &saved),
+            Output::CONFIG_UPDATE_CONFLICT);
+  EXPECT_EQ(store.writes, 1);
+  EXPECT_EQ(store.current.local_lexicon_ids_size(), 1);
+}
+
 TEST(EnglishDictionaryConfigTest, PreferencesKeepConcurrentDictionary) {
   Store store;
   store.current = Dictionary();

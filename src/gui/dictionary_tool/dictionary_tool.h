@@ -31,10 +31,15 @@
 #define MOZC_GUI_DICTIONARY_TOOL_DICTIONARY_TOOL_H_
 
 #include <QLabel>
+#include <QMenu>
+#include <QStringList>
 #include <QPushButton>
 #include <QSplitter>
 #include <QSplitterHandle>
 #include <cstdint>
+#include <map>
+#include <optional>
+#include <string>
 #include <memory>
 #include <vector>
 
@@ -46,7 +51,6 @@
 #include "dictionary/user_dictionary_storage.h"
 #include "dictionary/user_dictionary_util.h"
 #include "dictionary/user_pos.h"
-#include "gui/dictionary_tool/find_dialog.h"
 #include "gui/dictionary_tool/import_dialog.h"
 #include "gui/dictionary_tool/ui_dictionary_tool.h"
 
@@ -105,8 +109,29 @@ class DictionaryTool : public QMainWindow, private Ui::DictionaryTool {
   // Returns information on the current dictionary.
   DictionaryInfo current_dictionary() const;
 
+  void SetupPolicy(int row, user_dictionary::EntryPolicy policy, int original);
+  void RenderPolicy(int row);
+  void ChangePolicy(int row, bool explain = true);
+  void ReadRow(int row, user_dictionary::UserDictionary::Entry* entry,
+               user_dictionary::UserDictionary* transferring = nullptr);
+  std::optional<std::map<std::string, std::string>> pins_;
+  bool editing_policy_ = false;
+
   // Save content of the current dictionary to the UserDictionaryStorage
   void SyncToStorage();
+  enum class FileUse { kLink, kCreate, kAppend };
+  void OpenDictionaryFile(FileUse use);
+  void SetInternalEnabled(bool enabled);
+
+  // The editor remains the only mutable view of the current dictionary.
+  // The browser shares its search bar, but never writes file rows to storage.
+  class Browser;
+  Browser* browser_ = nullptr;  // Owned by this window.
+  void SetupBrowser(const QStringList& grammar);
+  void ShowEditor();
+  void RefreshSearch();
+  void ClearSearch();
+  void SelectLinkedFile(const std::string& id);
 
   // Setup GUI components to edit dictionary contents for a given
   // dictionary.
@@ -157,7 +182,7 @@ class DictionaryTool : public QMainWindow, private Ui::DictionaryTool {
 
   // Helper functions to check if a file with given name is readable
   // to import or writable to export without trying to open it.
-  static bool IsWritableToExport(const QString& file_name);
+  bool IsWritableToExport(const QString& file_name);
   static bool IsReadableToImport(const QString& file_name);
 
   // Helper function for DeleteWord and MoveTo.
@@ -169,13 +194,12 @@ class DictionaryTool : public QMainWindow, private Ui::DictionaryTool {
   QListWidgetItem* GetFirstSelectedDictionary() const;
 
   ImportDialog* import_dialog_;
-  FindDialog* find_dialog_;
   std::unique_ptr<UserDictionaryStorage> storage_;
 
   // ID of current selected dictionary. This needs to be maintained
   // separate from selection on the list widget because data is saved
   // on the previous dictionary after the selection on the widget is
-  // changed. It takes -1 when no dictionary is selected.
+  // changed. It is zero while reading an external file or searching all.
   uint64_t current_dic_id_;
 
   // POS shown in the combo box by default.
@@ -197,14 +221,17 @@ class DictionaryTool : public QMainWindow, private Ui::DictionaryTool {
   QAction* new_action_;
   QAction* rename_action_;
   QAction* delete_action_;
-  QAction* find_action_;
+  QAction* legacy_append_ = nullptr;
+  QAction* use_dictionary_;
   QAction* import_create_action_;
   QAction* import_append_action_;
   QAction* export_action_;
   QAction* import_default_ime_action_;
 
   // status message
+  QString lexicon_status_;
   QString statusbar_message_;
+  bool reload_pending_ = false;
 
   std::unique_ptr<client::ClientInterface> client_;
 

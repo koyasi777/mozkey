@@ -59,6 +59,8 @@
 #include "base/version.h"
 #include "config/roman_table_presets.h"
 #include "base/vlog.h"
+#include "config/local_lexicon_config.h"
+#include "google/protobuf/unknown_field_set.h"
 #include "protocol/config.pb.h"
 
 #ifdef _WIN32
@@ -69,6 +71,54 @@
 namespace mozc {
 namespace config {
 namespace {
+
+// Development profiles through Phase 16 encoded the two ID lists at the
+// numbers now used for Backspace booleans. Only strings have the old meaning.
+// Run at the profile boundary, never on an IPC request or an input event.
+void RestoreLegacyLexiconIds(Config* config) {
+  // 0 and 1 were also persisted as a retired boolean. Neither is a valid
+  // delay (100..10000 ms). Leave every valid main preference untouched.
+  if (config->has_live_backspace_delay_msec() &&
+      config->live_backspace_delay_msec() <= 1) {
+    config->clear_live_backspace_delay_msec();
+  }
+  const auto& fields = config->unknown_fields();
+  const auto legacy = [](const google::protobuf::UnknownField& field) {
+    return (field.number() == 1450 || field.number() == 1451) &&
+           field.type() == google::protobuf::UnknownField::TYPE_LENGTH_DELIMITED;
+  };
+  const bool current = config->local_lexicon_ids_size() != 0 ||
+                       config->disabled_local_lexicon_ids_size() != 0;
+  Config recovered;
+  int count = 0;
+  for (int i = 0; i < fields.field_count(); ++i) {
+    const auto& field = fields.field(i);
+    if (!legacy(field)) continue;
+    ++count;
+    if (current) continue;
+    if (count > kMaxLocalLexicons || !ValidLocalLexiconId(field.length_delimited()))
+      return;  // Keep the entire malformed record opaque, never a partial list.
+    if (field.number() == 1450) {
+      recovered.add_local_lexicon_ids(std::string(field.length_delimited()));
+    } else {
+      recovered.add_disabled_local_lexicon_ids(std::string(field.length_delimited()));
+    }
+  }
+  if (!count) return;
+  if (!current) {
+    recovered.mutable_local_lexicon_defaults()->CopyFrom(
+        config->local_lexicon_defaults());
+    if (!ValidLocalLexicons(recovered)) return;
+    CopyLocalLexicons(recovered, config);
+  }
+  // A subsequent save must not resurrect removed registrations. Preserve
+  // every other unknown tag and avoid writing anything just to migrate IDs.
+  auto* unknown = config->mutable_unknown_fields();
+  for (int i = unknown->field_count() - 1; i >= 0; --i) {
+    if (legacy(unknown->field(i))) unknown->DeleteSubrange(i, 1);
+  }
+}
+
 
 constexpr absl::string_view kFileNamePrefix = "user://config";
 
@@ -721,6 +771,7 @@ void ConfigHandlerImpl::ReloadLocked() {
   // Close the input stream before AtomicUpdate() replaces the same file.
   // Windows can reject the atomic rename while the old config file is open.
   is.reset();
+  if (loaded_from_file) RestoreLegacyLexiconIds(input_config.get());
 
   // Persist only the CUSTOM-keymap migration before normalization so
   // unrelated product defaults remain represented by field absence.

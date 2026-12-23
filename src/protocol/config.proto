@@ -204,11 +204,39 @@ message Config {
   reserved "simple_ascii_layout_mode", "simple_ascii_layout",
       "simple_ascii_layout_preset_id";
 
-  // Read-only UTF-8 TSV file (reading TAB candidate).  The source remains
+  // Opt-in profile-local lexicon-<id>.tsv sources. Lowercase ASCII IDs only.
+  // Empty disables external lexicons only. Never interpret these as paths.
+  repeated string local_lexicon_ids = 1458;
+  // Disabled registrations are retained without granting read access.
+  repeated string disabled_local_lexicon_ids = 1459;
+  // Retired per-feature permissions. On desktop, follow the main settings.
+  // 1450..1452 belong to live Backspace on main. Old local registrations
+  // at 1450/1451 used a different wire type and are read only on file load.
+  reserved 1453 to 1456;
+  reserved "local_lexicon_live", "local_lexicon_prediction",
+      "local_lexicon_suggestion", "local_lexicon_mitsume", "local_lexicon_zenz";
+
+  // Sparse overrides are keyed by ID, never by the position in an active
+  // or disabled list. Missing entries keep the original three-column meaning.
+  message LocalLexiconDefault {
+    optional string id = 1;
+    optional string mode = 2;
+    // No path means the original profile-local Phase 11 registration.
+    // The desktop UI resolves the format and encoding before activation.
+    optional string file_path = 3;
+    optional string text_format = 4;
+    optional string charset = 5;
+    optional string display_name = 6;
+    // Unset preserves strict parsing, including links saved before two-column support.
+    optional string missing_pos = 7;
+  }
+  repeated LocalLexiconDefault local_lexicon_defaults = 1457;
+
+  // Read-only TSV file (reading TAB candidate).  The source remains
   // disabled unless the user explicitly opts in.  Never reuse these field IDs.
   optional bool enable_external_dictionary = 1065 [default = false];
   optional string external_dictionary_path = 1066 [default = ""];
-  // Ordered UTF-8 TSV sources. The legacy path stays as a fallback.
+  // Ordered TSV sources. The legacy path stays as a fallback.
   repeated string external_dictionary_paths = 1067;
 
   // Metadata keyed by path, not by the position in external_dictionary_paths.
@@ -222,6 +250,8 @@ message Config {
     optional string path = 1;
     optional string display_name = 2;
     optional MatchMode match_mode = 3 [default = EXACT];
+    // Unset preserves strict UTF-8 for existing registrations.
+    optional string charset = 4 [default = "utf8"];
   }
   repeated ExternalDictionarySourceOptions external_dictionary_source_options = 1068;
 

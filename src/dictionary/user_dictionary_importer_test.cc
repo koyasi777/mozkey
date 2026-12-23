@@ -79,6 +79,31 @@ class TestInputIterator : public InputIteratorInterface {
 
 }  // namespace
 
+TEST(UserDictionaryImporter, LexiconContextMarkerIsLocalAndExplicit) {
+  StringTextLineIterator iter(
+      "はし\t橋\t名詞\t\tmozkey:context\n"
+      "はし\t橋\t名詞\n"
+      "はし\t橋\t名詞\t\tmozkey:context\n"
+      "れい\t例\t名詞\tmozkey:context\n");
+  UserDictionary dic;
+  ASSERT_TRUE(ImportFromTextLineIterator(MOZC, &iter, &dic).ok());
+  ASSERT_EQ(dic.entries_size(), 3);
+  EXPECT_TRUE(dic.entries(0).contextual());
+  EXPECT_FALSE(dic.entries(1).has_contextual());
+  EXPECT_FALSE(dic.entries(2).has_contextual());
+  EXPECT_EQ(dic.entries(2).comment(), "mozkey:context");
+}
+
+TEST(UserDictionaryImporter, LexiconMalformedMarkerNeverBecomesPersonal) {
+  StringTextLineIterator iter(
+      "はし\t橋\t名詞\t\tmozkey:context\textra\n"
+      "ぬま\t沼\t名詞\t\tmozkey:unknown\n"
+      "もり\t森\t名詞\t\textra\tmozkey:context\n");
+  UserDictionary dic;
+  EXPECT_FALSE(ImportFromTextLineIterator(MOZC, &iter, &dic).ok());
+  EXPECT_EQ(dic.entries_size(), 0);
+}
+
 TEST(UserDictionaryImporter, ImportFromNormalTextTest) {
   constexpr absl::string_view kInput =
       "きょうと\t京都\t名詞\n"

@@ -66,6 +66,9 @@ class EngineInterface {
   virtual void ApplyConfig(const config::Config& previous,
                            const config::Config& current) {}
 
+  virtual commands::LocalLexiconReport GetLocalLexiconReport(
+      const config::Config&) const { return {}; }
+
   // Reloads internal data, e.g., user dictionary, etc.
   // This function may read data from local files.
   // Returns true if successfully reloaded or did nothing.

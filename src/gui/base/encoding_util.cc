@@ -30,6 +30,7 @@
 #include "gui/base/encoding_util.h"
 
 #include <cstddef>
+#include <iterator>
 #include <cstdint>
 #include <string>
 
@@ -124,7 +125,7 @@ bool SjisToUtf8Internal(absl::string_view input, std::string *output) {
       return false;
     }
     const size_t index = ComputeIndex(first_byte, byte);
-    if (index >= sizeof(kSJISToUCS2Table)) {
+    if (index >= std::size(kSJISToUCS2Table)) {
       return false;
     }
     const uint16_t ucs2 = kSJISToUCS2Table[index];

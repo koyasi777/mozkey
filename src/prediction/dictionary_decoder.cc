@@ -47,6 +47,7 @@
 #include "base/number_util.h"
 #include "base/util.h"
 #include "dictionary/dictionary_interface.h"
+#include "dictionary/ordinary_lexicon.h"
 #include "dictionary/dictionary_token.h"
 #include "engine/modules.h"
 #include "prediction/decoder_util.h"
@@ -241,10 +242,38 @@ void DictionaryDecoder::AggregateUnigramForDesktop(
   DCHECK(request.request_type() == ConversionRequest::PREDICTION ||
          request.request_type() == ConversionRequest::SUGGESTION);
 
-  const ResultsSizeAdjuster adjuster(request, results);
-  GetPredictiveResultsForUnigram(dictionary_, request, UNIGRAM,
-                                 adjuster.cutoff_threshold(), zip_code_id_,
-                                 unknown_id_, results);
+  {
+    // Keep the native cutoff independent of the optional dictionary.
+    const ResultsSizeAdjuster adjuster(request, results);
+    GetPredictiveResultsForUnigram(dictionary_, request, UNIGRAM,
+                                   adjuster.cutoff_threshold(), zip_code_id_,
+                                   unknown_id_, results);
+  }
+  const auto& scope = request.local_scope();
+  if (!scope || scope->type != request.request_type() || request.incognito_mode() ||
+      request.options().use_already_typing_corrected_key ||
+      request.options().used_in_predictor_realtime_conversion ||
+      request.request().mixed_conversion() || request.context().is_private_input() ||
+      !request.context().local_lexicon_normal_input() ||
+      !LocalLexiconScope::AllowsPrediction(scope->type, request.config())) {
+    return;
+  }
+  const auto [base, expanded] = request.composer().GetQueriesForPrediction();
+  if (!expanded.empty() || base.empty() || base != request.key() ||
+      base != request.composer().GetQueryForConversion()) return;
+  auto first = scope->external.lock();
+  auto second = scope->personal.lock();
+  if (!first) first = std::move(second);
+  if (!first) return;
+  const size_t before = results->size();
+  constexpr size_t kVisits = 32;
+  PredictiveLookupCallback callback(UNIGRAM, results->size() + kVisits,
+                                    base.size(), expanded, zip_code_id_,
+                                    unknown_id_, results);
+  first->LookupPredictive(base, request.options(), modules_.GetPosMatcher(),
+                          modules_.GetUserDictionary(), kVisits, &callback,
+                          second.get());
+  if (results->size() != before) scope->completion_hit.store(true);
 }
 
 void DictionaryDecoder::AggregateUnigramForMixedConversion(

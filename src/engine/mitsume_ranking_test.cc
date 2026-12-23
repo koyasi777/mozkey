@@ -16,6 +16,7 @@
 #include "converter/inner_segment.h"
 #include "converter/segments.h"
 #include "mitsume/evidence.h"
+#include "protocol/config.pb.h"
 #include "request/conversion_request.h"
 #include "testing/gunit.h"
 
@@ -246,6 +247,53 @@ TEST_F(RankingTest, RejectsNonfiniteScore) {
   EXPECT_FALSE(Select(m, {0, std::numeric_limits<double>::infinity()}));
   EXPECT_EQ(current.conversion_segments_size(), 0);
 }
+TEST_F(RankingTest, LexiconDeferredWinnerConsumesGraphOnlyOnce) {
+  Boundary();
+  graph->unavailable = true;
+  auto menu = Prepare();
+  ASSERT_TRUE(menu);
+  EXPECT_EQ(calls, 0);
+  ASSERT_TRUE(Select(menu, {0, 3, 2, 1}));
+  ASSERT_EQ(current.conversion_segments_size(), 2);
+  EXPECT_EQ(current.conversion_segment(1).candidate(0).value, "練る");
+  EXPECT_FALSE(Select(menu, {0, 1, 2, 3}));
+  EXPECT_EQ(calls, 1);
+  EXPECT_EQ(current.conversion_segment(1).candidate(0).value, "練る");
+}
+
+TEST_F(RankingTest, LexiconCannotSubstituteNewScopeAtFinish) {
+  Hashi();
+  const auto m = Prepare();
+  ASSERT_TRUE(m);
+  config::Config config;
+  config.set_use_mitsume_unified_ranking(true);
+  auto scope = std::make_shared<LocalLexiconScope>();
+  scope->type = RequestType::CONVERSION;
+  const auto request = ConversionRequestBuilder()
+                           .SetConfig(config)
+                           .SetKey(key)
+                           .Build().WithLocalScope(scope);
+  EXPECT_FALSE(m->Finish(*owner, request, {key, m->surfaces(), {0, 1}}, current));
+  EXPECT_EQ(current.conversion_segments_size(), 0);
+  EXPECT_FALSE(Select(m, {0, 1}));
+}
+
+TEST_F(RankingTest, LexiconScopeDoesNotKeepUserIndexAlive) {
+  auto source = std::make_shared<int>(4);
+  auto one = std::make_shared<LocalLexiconScope>();
+  one->user_index = source;
+  auto second = std::make_shared<LocalLexiconScope>();
+  second->user_index = source;
+  EXPECT_TRUE(LocalLexiconScope::Same(one, second));
+  source.reset();
+  EXPECT_TRUE(one->user_index.expired());
+  second->user_index.reset();
+  EXPECT_FALSE(LocalLexiconScope::Same(one, second));
+  second->user_index = one->user_index;
+  ++second->generation;
+  EXPECT_FALSE(LocalLexiconScope::Same(one, second));
+}
+
 TEST_F(RankingTest, RejectsReorderedReply) {
   Hashi();
   auto m = Prepare();
@@ -254,6 +302,39 @@ TEST_F(RankingTest, RejectsReorderedReply) {
       m->Finish(*owner, Request(), {"はし", {"箸", "橋"}, {1, 0}}, current));
   EXPECT_EQ(current.conversion_segments_size(), 0);
 }
+// The cap includes the native surface and is applied before projection.
+// A protected alternative consumes a proposal slot but cannot reach scoring.
+class LexiconMenuTest : public RankingTest {
+ protected:
+  void MakeMenu(int blocked) {
+    key = "こう";
+    auto& segment = *native->add_segment();
+    Fill(segment, key, {"候"});
+    const char* alternatives[] = {"工", "口", "公", "港", "項", "高", "甲"};
+    for (int i = 0; i < blocked; ++i) {
+      Fill(segment, key, {alternatives[i]});
+      segment.mutable_candidate(i + 1)->ranking_constraints =
+          RankingConstraint::NO_TOP;
+      graph->Add({{key, alternatives[i]}});
+    }
+    Fill(segment, key, {"校"});
+    graph->Add({{key, "校"}});
+  }
+};
+
+TEST_F(LexiconMenuTest, LexiconEligibleEighthSurfaceReachesScoring) {
+  MakeMenu(6);
+  auto menu = Prepare();
+  ASSERT_TRUE(menu);
+  EXPECT_EQ(menu->surfaces(), (std::vector<std::string>{"候", "校"}));
+}
+
+TEST_F(LexiconMenuTest, LexiconNinthSurfaceDoesNotBackfill) {
+  MakeMenu(7);
+  EXPECT_FALSE(Prepare());
+  EXPECT_EQ(calls, 0);
+}
+
 TEST_F(RankingTest, CoalescesEquivalentSurfacesAndCapsAtEight) {
   auto& s = Hashi();
   for (const auto* text :

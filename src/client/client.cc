@@ -534,6 +534,28 @@ bool Client::IsDirectModeCommand(const commands::KeyEvent &key) const {
   return KeyInfoUtil::ContainsKey(direct_mode_keys_, key);
 }
 
+bool Client::GetLocalLexiconReport(config::Config* config,
+                                   commands::LocalLexiconReport* report) {
+  if (!config || !report) return false;
+  config->Clear();
+  report->Clear();
+  commands::Input input;
+  InitInput(&input);
+  input.set_type(commands::Input::GET_CONFIG);
+  input.set_request_local_lexicon_report(true);
+  commands::Output output;
+  if (!Call(input, &output) ||
+      output.error_code() != commands::Output::SESSION_SUCCESS ||
+      !output.has_config() || !output.has_local_lexicon_report() ||
+      output.local_lexicon_report().entries_size() > 16 ||
+      output.local_lexicon_report().candidate_sources_size() > 32 ||
+      output.local_lexicon_report().entries_size() !=
+          output.config().local_lexicon_ids_size()) return false;
+  *config = output.config();
+  *report = output.local_lexicon_report();
+  return true;
+}
+
 bool Client::GetConfig(config::Config *config) {
   commands::Input input;
   InitInput(&input);
