@@ -46,6 +46,8 @@
 #include "converter/converter_interface.h"
 #include "converter/history_reconstructor.h"
 #include "converter/immutable_converter_interface.h"
+#include "converter/lexicon_watcher.h"
+#include "converter/lexicon_conversion.h"
 #include "converter/reverse_converter.h"
 #include "converter/segments.h"
 #include "dictionary/dictionary_interface.h"
@@ -86,6 +88,26 @@ class Converter final : public ConverterInterface {
   [[nodiscard]]
   bool StartConversion(const ConversionRequest& request,
                        Segments* segments) const override;
+  bool IsSuppressedPair(absl::string_view key,
+                        absl::string_view value) const override {
+    return user_dictionary_.IsSuppressedEntry(key, value);
+  }
+  std::shared_ptr<const LocalLexiconScope> CaptureLocalScope(
+      const ConversionRequest& request) const override;
+  bool LocalScopeCurrent(const LocalLexiconScope& scope,
+                         const config::Config& cfg) const override;
+  [[nodiscard]] bool TryStartLocalConversion(
+      const ConversionRequest& request, Segments* segments,
+      bool* matched = nullptr, size_t segment_index = 0,
+      int resize_offset = 0) const override;
+  commands::LocalLexiconReport LocalLexiconReport(
+      const config::Config& cfg) const {
+    return lexicons_.Report(cfg);
+  }
+  void ConfigureLocalLexicons(const config::Config& cfg,
+                              bool refresh = false) {
+    lexicons_.Configure(cfg, refresh);
+  }
   [[nodiscard]] std::unique_ptr<ConversionAlternatives>
   StartConversionWithAlternatives(const ConversionRequest& request,
                                   Segments* segments) const override;
@@ -232,6 +254,14 @@ class Converter final : public ConverterInterface {
 
  private:
   friend class ConverterTestPeer;
+  bool ResizeOne(Segments* segments, const ConversionRequest& request,
+                 size_t index, int offset, LexiconConversion* view) const;
+  bool ResizeWithView(Segments* segments, const ConversionRequest& request,
+                      size_t start, absl::Span<const uint8_t> sizes,
+                      LexiconConversion* view) const;
+  void ApplyWithView(Segments* segments, const ConversionRequest& request,
+                     LexiconConversion* view) const;
+
   class Alternatives;
 
   // Complete Left id/Right id if they are not defined.
@@ -257,7 +287,8 @@ class Converter final : public ConverterInterface {
 
   // Rewrites and applies the suppression dictionary.
   void RewriteAndSuppressCandidates(const ConversionRequest& request,
-                                    Segments* segments) const;
+                                    Segments* segments,
+                                    LexiconConversion* view = nullptr) const;
 
   // Limits the number of candidates based on a request.
   // This method doesn't drop meta candidates for T13n conversion.
@@ -285,7 +316,8 @@ class Converter final : public ConverterInterface {
   // fails.
   bool ResizeSegmentsByResult(const ConversionRequest& request,
                               const prediction::Result& result,
-                              Segments* segments) const;
+                              Segments* segments,
+                              LexiconConversion* view = nullptr) const;
 
   // Applies each inner segment of `result` to the corresponding conversion
   // segment at `target_pos`.
@@ -303,11 +335,13 @@ class Converter final : public ConverterInterface {
   void PopulatePredictionResultsToSegments(
       const ConversionRequest& request,
       const prediction::Result& default_result,
-      absl::Span<const prediction::Result> results, Segments* segments) const;
+      absl::Span<const prediction::Result> results, Segments* segments,
+      LexiconConversion* view = nullptr) const;
 
   // Common to ordinary conversion and paths from a retained lattice.
   void ApplyPredictionAndRewriters(const ConversionRequest& request,
-                                   Segments* segments) const;
+                                   Segments* segments,
+                                   LexiconConversion* view = nullptr) const;
 
   // Applies prediction-layer outputs (e.g., user history prediction and
   // supplemental model post-correction) to conversion segments to minimize the
@@ -319,10 +353,12 @@ class Converter final : public ConverterInterface {
   // `prediction::Result`, the long-term goal is to eliminate dependency on
   // `Segments` entirely in favor of a unified `Result`-based pipeline.
   void MaybeApplyPredictionToConversion(const ConversionRequest& request,
-                                        Segments* segments) const;
+                                        Segments* segments,
+                                        LexiconConversion* view = nullptr) const;
 
   void ApplyPostProcessing(const ConversionRequest& request,
-                           Segments* segments) const;
+                           Segments* segments,
+                           LexiconConversion* view = nullptr) const;
 
   std::unique_ptr<engine::Modules> modules_;
   std::unique_ptr<const ImmutableConverterInterface> immutable_converter_;
@@ -334,6 +370,8 @@ class Converter final : public ConverterInterface {
   const HistoryReconstructor history_reconstructor_;
   const ReverseConverter reverse_converter_;
   const uint16_t general_noun_id_ = std::numeric_limits<uint16_t>::max();
+  // Destroy and join before any Modules or other resources are released.
+  LexiconWatcher lexicons_;
 };
 }  // namespace converter
 }  // namespace mozc

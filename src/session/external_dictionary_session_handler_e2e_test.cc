@@ -1,12 +1,15 @@
 // Copyright 2026 Mozkey contributors.
 // SessionHandler-level external-dictionary tests; no installed IME is touched.
 #include <cstdint>
+#include <chrono>
 #include <memory>
 #include <string>
+#include <thread>
 #include <utility>
 
 #include "base/file_util.h"
 #include "base/file/temp_dir.h"
+#include "base/system_util.h"
 #include "config/config_handler.h"
 #include "data_manager/data_manager.h"
 #include "data_manager/testing/mock_data_manager.h"
@@ -196,6 +199,92 @@ class ExternalDictionarySessionHandlerE2ETest
     }
     return false;
   }
+
+#if defined(_WIN32) || defined(__APPLE__)
+  // Obtain a real displayed ID on synthetic input. A missing positive
+  // control or an unavailable dictionary must fail the test.
+  void CheckPassiveSubmit(bool revoke_suggestion, bool incognito, bool refocus) {
+    const auto file = FileUtil::JoinPath(SystemUtil::GetUserProfileDirectory(),
+                                        "lexicon-passive.tsv");
+    ASSERT_TRUE(FileUtil::SetContents(
+        file, "ぬめれそぬめれそ\t架空語戊\t名詞\n").ok());
+    Initialize(false);
+    ASSERT_NE(handler_, nullptr);
+    auto cfg = config::ConfigHandler::GetCopiedConfig();
+    cfg.set_use_auto_conversion(false);
+    cfg.set_use_live_conversion(true);
+    cfg.set_live_conversion_min_key_length(2);
+    cfg.set_live_conversion_delay_msec(120);
+    cfg.set_use_mitsume_unified_ranking(false);
+    cfg.set_use_zenz_live_correction(false);
+    cfg.set_use_dictionary_suggest(true);
+    cfg.set_suggestions_size(9);
+    cfg.set_incognito_mode(false);
+    cfg.set_preedit_method(config::Config::ROMAN);
+    cfg.clear_local_lexicon_ids();
+    cfg.add_local_lexicon_ids("passive");
+    const auto publish = [&] {
+      commands::Command save;
+      save.mutable_input()->set_type(commands::Input::SET_CONFIG);
+      *save.mutable_input()->mutable_config() = cfg;
+      return handler_->EvalCommand(&save) &&
+             save.output().error_code() == commands::Output::SESSION_SUCCESS;
+    };
+    ASSERT_TRUE(publish());
+    int id = -1;
+    for (int attempt = 0; attempt < 40 && id < 0; ++attempt) {
+      ASSERT_TRUE(SendInput(commands::Input::SEND_COMMAND,
+                            commands::SessionCommand::RESET_CONTEXT));
+      commands::Command cmd;
+      const auto key = [&](int code) {
+        cmd.Clear();
+        auto* input = cmd.mutable_input();
+        input->set_id(session_id_);
+        input->set_type(commands::Input::SEND_KEY);
+        input->set_request_suggestion(true);
+        input->mutable_context()->set_revision(39);
+        input->mutable_context()->set_local_lexicon_normal_input(true);
+        if (code == 0) input->mutable_key()->set_special_key(commands::KeyEvent::ON);
+        else input->mutable_key()->set_key_code(code);
+        return handler_->EvalCommand(&cmd) &&
+               cmd.output().error_code() == commands::Output::SESSION_SUCCESS;
+      };
+      ASSERT_TRUE(key(0));
+      for (char c : std::string("numeresonumere")) ASSERT_TRUE(key(c));
+      const auto& out = cmd.output();
+      const auto& window = out.candidate_window();
+      if (out.callback().session_command().type() ==
+              commands::SessionCommand::APPLY_LIVE_CONVERSION &&
+          window.category() == commands::SUGGESTION && !window.has_focused_index()) {
+        for (const auto& item : window.candidate()) {
+          if (item.has_id() && item.value() == "架空語戊") id = item.id();
+        }
+      }
+      if (id < 0) std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    }
+    ASSERT_GE(id, 0);
+    if (revoke_suggestion || incognito) {
+      cfg.set_use_dictionary_suggest(!revoke_suggestion);
+      cfg.set_incognito_mode(incognito);
+      ASSERT_TRUE(publish());
+    }
+    commands::Command submit;
+    auto* input = submit.mutable_input();
+    input->set_id(session_id_);
+    input->set_type(commands::Input::SEND_COMMAND);
+    input->mutable_command()->set_type(commands::SessionCommand::SUBMIT_CANDIDATE);
+    input->mutable_command()->set_id(id);
+    if (refocus) input->mutable_context()->set_revision(40);
+    ASSERT_TRUE(handler_->EvalCommand(&submit));
+    ASSERT_EQ(submit.output().error_code(), commands::Output::SESSION_SUCCESS);
+    if (revoke_suggestion || incognito || refocus) {
+      EXPECT_FALSE(submit.output().has_result());
+    } else {
+      ASSERT_TRUE(submit.output().has_result());
+      EXPECT_EQ(submit.output().result().value(), "架空語戊");
+    }
+  }
+#endif
 
   TempDirectory dir_ = testing::MakeTempDirectoryOrDie();
   std::string path_;
@@ -422,6 +511,281 @@ TEST_F(ExternalDictionarySessionHandlerE2ETest,
   EXPECT_TRUE(ContainsSurface(out, exact)) << out.ShortDebugString();
   EXPECT_FALSE(ContainsSurface(out, prefix)) << out.ShortDebugString();
 }
+
+#if defined(_WIN32) || defined(__APPLE__)
+TEST_F(ExternalDictionarySessionHandlerE2ETest, LexiconPassiveDisplayedIdCommits) {
+  CheckPassiveSubmit(false, false, false);
+}
+
+TEST_F(ExternalDictionarySessionHandlerE2ETest, LexiconPassiveIdCannotRestoreDisabledSuggestion) {
+  CheckPassiveSubmit(true, false, false);
+}
+
+TEST_F(ExternalDictionarySessionHandlerE2ETest, LexiconPassiveIdCannotLeaveIncognito) {
+  CheckPassiveSubmit(false, true, false);
+}
+
+TEST_F(ExternalDictionarySessionHandlerE2ETest, LexiconPassiveIdCannotCrossFocus) {
+  CheckPassiveSubmit(false, false, true);
+}
+
+TEST_F(ExternalDictionarySessionHandlerE2ETest, LexiconLiveTimerNeedsMatchingFocus) {
+  const auto file = FileUtil::JoinPath(SystemUtil::GetUserProfileDirectory(),
+                                      "lexicon-timer.tsv");
+  ASSERT_TRUE(FileUtil::SetContents(file, "ぬめれそぬめれそ\t架空語丁\t名詞\n").ok());
+  Initialize(false);
+  ASSERT_NE(handler_, nullptr);
+  auto cfg = config::ConfigHandler::GetCopiedConfig();
+  cfg.set_use_live_conversion(true);
+  cfg.set_live_conversion_min_key_length(2);
+  cfg.set_live_conversion_delay_msec(120);
+  cfg.set_use_mitsume_unified_ranking(false);
+  cfg.set_use_zenz_live_correction(false);
+  cfg.set_use_dictionary_suggest(false);
+  cfg.set_preedit_method(config::Config::ROMAN);
+  cfg.clear_local_lexicon_ids();
+  cfg.add_local_lexicon_ids("timer");
+  cfg.set_use_live_backspace_reading(true);
+  cfg.set_resume_live_conversion_after_backspace(true);
+  commands::Command save;
+  save.mutable_input()->set_type(commands::Input::SET_CONFIG);
+  *save.mutable_input()->mutable_config() = cfg;
+  ASSERT_TRUE(handler_->EvalCommand(&save));
+  ASSERT_EQ(save.output().error_code(), commands::Output::SESSION_SUCCESS);
+  const auto convert = [&](int revision, bool restricted) {
+    if (!SendInput(commands::Input::SEND_COMMAND,
+                   commands::SessionCommand::RESET_CONTEXT)) {
+      ADD_FAILURE() << "reset failed";
+      return false;
+    }
+    commands::Command cmd;
+    auto key = [&](int code) {
+      cmd.Clear();
+      auto* in = cmd.mutable_input();
+      in->set_type(commands::Input::SEND_KEY);
+      in->set_id(session_id_);
+      in->mutable_context()->set_revision(39);
+      in->mutable_context()->set_local_lexicon_normal_input(true);
+      if (code == 0) in->mutable_key()->set_special_key(commands::KeyEvent::ON);
+      else in->mutable_key()->set_key_code(code);
+      return handler_->EvalCommand(&cmd) &&
+             cmd.output().error_code() == commands::Output::SESSION_SUCCESS;
+    };
+    if (!key(0)) { ADD_FAILURE() << "ON failed"; return false; }
+    for (char c : std::string("numeresonumereso")) {
+      if (!key(c)) { ADD_FAILURE() << "key failed"; return false; }
+    }
+    const auto callback = cmd.output().callback().session_command();
+    if (callback.type() != commands::SessionCommand::APPLY_LIVE_CONVERSION) {
+      ADD_FAILURE() << "missing live callback";
+      return false;
+    }
+    cmd.Clear();
+    auto* in = cmd.mutable_input();
+    in->set_type(commands::Input::SEND_COMMAND);
+    in->set_id(session_id_);
+    *in->mutable_command() = callback;
+    if (revision) in->mutable_context()->set_revision(revision);
+    if (restricted) in->mutable_context()->set_is_private_input(true);
+    if (!handler_->EvalCommand(&cmd) ||
+        cmd.output().error_code() != commands::Output::SESSION_SUCCESS) {
+      ADD_FAILURE() << "callback failed";
+      return false;
+    }
+    for (const auto& seg : cmd.output().preedit().segment())
+      if (seg.value() == "架空語丁") return true;
+    for (const auto& item : cmd.output().all_candidate_words().candidates())
+      if (item.value() == "架空語丁") return true;
+    return false;
+  };
+  bool ready = false;
+  for (int i = 0; i < 40 && !ready; ++i) {
+    ready = convert(39, false);
+    if (!ready) std::this_thread::sleep_for(std::chrono::milliseconds(100));
+  }
+  ASSERT_TRUE(ready);
+  EXPECT_FALSE(convert(0, false));
+  EXPECT_FALSE(convert(40, false));
+  EXPECT_FALSE(convert(39, true));
+  EXPECT_TRUE(convert(39, false));
+  commands::Command erase;
+  auto* input = erase.mutable_input();
+  input->set_type(commands::Input::SEND_KEY);
+  input->set_id(session_id_);
+  input->mutable_context()->set_revision(39);
+  input->mutable_context()->set_local_lexicon_normal_input(true);
+  input->mutable_key()->set_special_key(commands::KeyEvent::BACKSPACE);
+  ASSERT_TRUE(handler_->EvalCommand(&erase));
+  ASSERT_EQ(erase.output().error_code(), commands::Output::SESSION_SUCCESS);
+  EXPECT_TRUE(erase.output().consumed());
+  for (const auto& seg : erase.output().preedit().segment())
+    EXPECT_EQ(seg.value().find("架空語丁"), std::string::npos);
+  for (const auto& item : erase.output().all_candidate_words().candidates())
+    EXPECT_NE(item.value(), "架空語丁");
+}
+
+TEST_F(ExternalDictionarySessionHandlerE2ETest, Phase16FocusedReload) {
+  // Drive the real decoder, including a prefix crowded by ineligible entries.
+  const auto path = FileUtil::JoinPath(SystemUtil::GetUserProfileDirectory(),
+                                        "lexicon-focus.tsv");
+  std::string rows = "ぬめれそぬめれそ\t架空語戊\t名詞\n";
+  for (int i = 0; i < 33; ++i)
+    rows += "ぬめれそぬめれそと\t架空語" + std::to_string(i) + "\t名詞\tsuggest\n";
+  ASSERT_TRUE(FileUtil::SetContents(path, rows).ok());
+  Initialize(false);
+  ASSERT_NE(handler_, nullptr);
+  auto cfg = config::ConfigHandler::GetCopiedConfig();
+  cfg.set_use_auto_conversion(false);
+  cfg.set_use_live_conversion(false);
+  cfg.set_use_mitsume_unified_ranking(false);
+  cfg.set_use_zenz_live_correction(false);
+  cfg.set_use_dictionary_suggest(true);
+  cfg.set_suggestions_size(9);
+  cfg.set_incognito_mode(false);
+  cfg.set_presentation_mode(false);
+  cfg.set_preedit_method(config::Config::ROMAN);
+  cfg.clear_local_lexicon_ids();
+  cfg.add_local_lexicon_ids("focus");
+  commands::Command cmd;
+  cmd.mutable_input()->set_type(commands::Input::SET_CONFIG);
+  *cmd.mutable_input()->mutable_config() = cfg;
+  ASSERT_TRUE(handler_->EvalCommand(&cmd));
+  const auto ready = [&](int count) {
+    for (int i = 0; i < 100; ++i) {
+      commands::Command query;
+      query.mutable_input()->set_type(commands::Input::GET_CONFIG);
+      query.mutable_input()->set_request_local_lexicon_report(true);
+      if (!handler_->EvalCommand(&query)) return false;
+      const auto& report = query.output().local_lexicon_report();
+      if (report.entries_size() == 1 && report.entries(0).loaded_rows() ==
+          static_cast<uint32_t>(count) && !report.entries(0).using_previous()) return true;
+      std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    }
+    return false;
+  };
+  ASSERT_TRUE(ready(34));
+  const auto prepare = [&] {
+    cmd.Clear();
+    auto* in = cmd.mutable_input();
+    in->set_id(session_id_);
+    in->mutable_context()->set_revision(39);
+    in->mutable_context()->set_local_lexicon_normal_input(true);
+    in->set_request_suggestion(true);
+    return in;
+  };
+  const auto key = [&](int code) {
+    auto* in = prepare();
+    in->set_type(commands::Input::SEND_KEY);
+    if (!code) in->mutable_key()->set_special_key(commands::KeyEvent::ON);
+    else in->mutable_key()->set_key_code(code);
+    return handler_->EvalCommand(&cmd);
+  };
+  ASSERT_TRUE(key(0));
+  for (char c : std::string("numeresonumere")) ASSERT_TRUE(key(c));
+  int id = -1;
+  for (const auto& item : cmd.output().candidate_window().candidate())
+    if (item.has_id() && item.value() == "架空語戊") id = item.id();
+  ASSERT_GE(id, 0);
+  auto* in = prepare();
+  in->set_type(commands::Input::SEND_COMMAND);
+  in->mutable_command()->set_type(commands::SessionCommand::HIGHLIGHT_CANDIDATE);
+  in->mutable_command()->set_id(id);
+  ASSERT_TRUE(handler_->EvalCommand(&cmd));
+  ASSERT_TRUE(cmd.output().candidate_window().has_focused_index());
+  ASSERT_TRUE(FileUtil::SetContents(path, "るせれも\t架空語乙\t名詞\n").ok());
+  ASSERT_TRUE(ready(1));
+  const auto submit = [&] {
+    auto* input = prepare();
+    input->set_type(commands::Input::SEND_COMMAND);
+    input->mutable_command()->set_type(commands::SessionCommand::SUBMIT);
+    return handler_->EvalCommand(&cmd);
+  };
+  ASSERT_TRUE(submit());
+  EXPECT_FALSE(cmd.output().has_result());
+  EXPECT_FALSE(cmd.output().has_candidate_window());
+  EXPECT_GT(cmd.output().preedit().segment_size(), 0);
+  ASSERT_TRUE(submit());
+  EXPECT_EQ(cmd.output().result().value(), "ぬめれそぬめれ");
+}
+
+TEST_F(ExternalDictionarySessionHandlerE2ETest, LexiconSpaceUsesCurrentScope) {
+  const auto file = FileUtil::JoinPath(SystemUtil::GetUserProfileDirectory(),
+                                       "lexicon-session.tsv");
+  ASSERT_TRUE(FileUtil::SetContents(file, "ぬめれそぬめれそ\t架空語丙\t名詞\n").ok());
+  Initialize(false);
+  ASSERT_NE(handler_, nullptr);
+  auto cfg = config::ConfigHandler::GetCopiedConfig();
+  cfg.set_use_live_conversion(false);
+  cfg.set_use_mitsume_unified_ranking(false);
+  cfg.set_use_zenz_live_correction(false);
+  cfg.set_show_candidate_window_on_initial_conversion(true);
+  cfg.set_preedit_method(config::Config::ROMAN);
+  cfg.clear_local_lexicon_ids();
+  cfg.add_local_lexicon_ids("session");
+  commands::Command set;
+  set.mutable_input()->set_type(commands::Input::SET_CONFIG);
+  *set.mutable_input()->mutable_config() = cfg;
+  ASSERT_TRUE(handler_->EvalCommand(&set));
+  ASSERT_EQ(set.output().error_code(), commands::Output::SESSION_SUCCESS);
+
+  auto convert = [&](bool first, bool current, bool private_space) {
+    if (!SendInput(commands::Input::SEND_COMMAND,
+                   commands::SessionCommand::RESET_CONTEXT)) {
+      ADD_FAILURE() << "reset failed";
+      return false;
+    }
+    commands::Command cmd;
+    auto send = [&](int c, bool allow, bool restricted) {
+      cmd.Clear();
+      auto* in = cmd.mutable_input();
+      in->set_type(commands::Input::SEND_KEY);
+      in->set_id(session_id_);
+      if (c == 0) {
+        in->mutable_key()->set_special_key(commands::KeyEvent::ON);
+      } else if (c == ' ') {
+        in->mutable_key()->set_special_key(commands::KeyEvent::SPACE);
+      } else {
+        in->mutable_key()->set_key_code(c);
+      }
+      if (allow) in->mutable_context()->set_local_lexicon_normal_input(true);
+      if (restricted) in->mutable_context()->set_is_private_input(true);
+      return handler_->EvalCommand(&cmd) &&
+             cmd.output().error_code() == commands::Output::SESSION_SUCCESS;
+    };
+    if (!send(0, first, false)) {
+      ADD_FAILURE() << "ON failed";
+      return false;
+    }
+    for (char c : std::string("numeresonumereso")) {
+      if (!send(c, first, false)) {
+        ADD_FAILURE() << "key failed";
+        return false;
+      }
+    }
+    if (!send(' ', current, private_space)) {
+      ADD_FAILURE() << "SPACE failed";
+      return false;
+    }
+    for (const auto& c : cmd.output().all_candidate_words().candidates()) {
+      if (c.value() == "架空語丙") return true;
+    }
+    for (const auto& c : cmd.output().candidate_window().candidate()) {
+      if (c.value() == "架空語丙") return true;
+    }
+    return false;
+  };
+  bool ready = false;
+  for (int i = 0; i < 40 && !ready; ++i) {
+    ready = convert(true, true, false);
+    if (!ready) std::this_thread::sleep_for(std::chrono::milliseconds(100));
+  }
+  ASSERT_TRUE(ready);
+  EXPECT_FALSE(convert(true, false, false));
+  EXPECT_FALSE(convert(false, true, false));
+  EXPECT_FALSE(convert(true, true, true));
+  EXPECT_TRUE(convert(true, true, false));
+}
+#endif
 
 }  // namespace
 }  // namespace mozc

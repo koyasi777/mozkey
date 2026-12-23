@@ -403,7 +403,13 @@ bool SessionHandler::GetConfig(commands::Command* command) {
   // The config may have changed through another local path. Synchronize only
   // when necessary and return the same snapshot that sessions observe.
   UpdateSessions();
-  *command->mutable_output()->mutable_config() = *config_;
+  auto* output = command->mutable_output();
+  *output->mutable_config() = *config_;
+  output->clear_local_lexicon_report();
+  if (command->input().request_local_lexicon_report() && engine_) {
+    *output->mutable_local_lexicon_report() =
+        engine_->GetLocalLexiconReport(*config_);
+  }
   return true;
 }
 

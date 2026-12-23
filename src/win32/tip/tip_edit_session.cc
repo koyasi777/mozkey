@@ -311,7 +311,8 @@ class AsyncSessionCommandEditSessionImpl final
     // The timer can fire after focus changed. Give the server a fresh
     // revision and privacy veto without acquiring any more document text.
     commands::Context callback_context;
-    if (session_command_.type() == SessionCommand::APPLY_LIVE_CONVERSION) {
+    if (session_command_.type() == SessionCommand::APPLY_LIVE_CONVERSION ||
+        session_command_.type() == SessionCommand::APPLY_ZENZ_LIVE_CORRECTION) {
       if (auto* thread = text_service_->GetThreadContext()) {
         callback_context.set_revision(thread->GetFocusRevision());
         if (thread->GetInputModeManager()->IsPrivateInput()) {

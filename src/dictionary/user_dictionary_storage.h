@@ -114,6 +114,9 @@ class UserDictionaryStorage {
   // Returns the default user dictionary filename.
   static std::string GetDefaultUserDictionaryFileName();
 
+  // A single line, including LF. GUI exports use exclusive creation.
+  static std::string ExportLine(const UserDictionaryEntry& entry);
+
   // Export a dictionary to a file in TSV format.
   absl::Status ExportDictionary(uint64_t dictionary_id,
                                 absl::string_view filename) const;

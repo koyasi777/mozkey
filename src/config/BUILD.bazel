@@ -66,6 +66,22 @@ mozc_cc_test(
 )
 
 mozc_cc_library(
+    name = "local_lexicon_id",
+    hdrs = ["local_lexicon_id.h"],
+    visibility = ["//:__subpackages__"],
+)
+
+mozc_cc_library(
+    name = "local_lexicon_config",
+    hdrs = ["local_lexicon_config.h"],
+    visibility = ["//:__subpackages__"],
+    deps = [
+        ":local_lexicon_id",
+        "//protocol:config_cc_proto",
+    ],
+)
+
+mozc_cc_library(
     name = "external_dictionary_config",
     srcs = ["external_dictionary_config.cc"],
     hdrs = ["external_dictionary_config.h"],
@@ -90,7 +106,9 @@ mozc_cc_library(
         "//:__subpackages__",
     ],
     deps = [
+        ":local_lexicon_config",
         ":roman_table_presets",
+        "@com_google_protobuf//:protobuf",
         "//base:clock",
         "//base:config_file_stream",
         "//base:hash",
@@ -123,6 +141,7 @@ mozc_cc_test(
     deps = [
         ":config_handler",
         ":external_dictionary_config",
+        ":local_lexicon_config",
         "//base:clock",
         "//base:clock_mock",
         "//base:file_util",

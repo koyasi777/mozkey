@@ -64,6 +64,7 @@ class WordRegisterDialog : public QDialog, private Ui::WordRegisterDialog {
  private:
   enum ErrorCode {
     SAVE_SUCCESS,
+    CANCELED,
     SAVE_FAILURE,
     INVALID_KEY,
     INVALID_VALUE,

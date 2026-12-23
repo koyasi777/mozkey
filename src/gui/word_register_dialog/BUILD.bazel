@@ -79,6 +79,7 @@ mozc_cc_qt_library(
     ],
     deps = [
         "//base:const",
+        "//base:run_level",
         "//base:system_util",
         "//base:util",
         "//client",
@@ -88,6 +89,8 @@ mozc_cc_qt_library(
         "//dictionary:user_dictionary_storage",
         "//dictionary:user_dictionary_util",
         "//dictionary:user_pos",
+        "//engine:pinned_candidate_store",
+        "//gui/base:entry_behavior",
         "//gui/base:gui_base",
         "//gui/base:singleton_window_helper",
         "//protocol:commands_cc_proto",

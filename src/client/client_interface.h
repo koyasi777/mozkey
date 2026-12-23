@@ -151,6 +151,10 @@ class ClientInterface {
   virtual bool IsDirectModeCommand(const commands::KeyEvent& key) const = 0;
 
   // Get/Set config data
+  virtual bool GetLocalLexiconReport(config::Config*,
+                                     commands::LocalLexiconReport*) {
+    return false;
+  }
   virtual bool GetConfig(config::Config* config) = 0;
   virtual bool SetConfig(const config::Config& config) = 0;
 

@@ -199,8 +199,51 @@ std::optional<std::string> PinnedCandidateStore::Lookup(
   return it->second;
 }
 
+std::optional<PinnedCandidateStore::Entries> PinnedCandidateStore::Snapshot() {
+  std::lock_guard<std::mutex> lock(mu_);
+  loaded_ = false;
+  if (!LoadLocked()) return std::nullopt;
+  return entries_;
+}
+
+void PinnedCandidateStore::Invalidate() {
+  std::lock_guard<std::mutex> lock(mu_);
+  loaded_ = false;
+}
+
 bool PinnedCandidateStore::Pin(absl::string_view reading,
                                absl::string_view value) {
+  return PinImpl(reading, value, nullptr);
+}
+
+bool PinnedCandidateStore::PinIfUnchanged(
+    absl::string_view reading, absl::string_view value,
+    const std::optional<std::string>& expected) {
+  return PinImpl(reading, value, &expected);
+}
+
+bool PinnedCandidateStore::PinBatchIfUnchanged(const Entries& additions,
+                                                const Entries& expected) {
+  if (additions.empty()) return true;
+  if (additions.size() > kMaxEntries) return false;
+  for (const auto& [reading, value] : additions) {
+    if (!IsValidField(reading) || !IsValidField(value)) return false;
+  }
+  std::lock_guard<std::mutex> lock(mu_);
+  const ScopedPinFileLock file_lock(path_);
+  if (!file_lock.locked()) return false;
+  loaded_ = false;
+  if (!LoadLocked() || entries_ != expected) return false;
+  auto updated = entries_;
+  for (const auto& [reading, value] : additions) updated[reading] = value;
+  if (!SaveLocked(updated)) return false;
+  entries_ = std::move(updated);
+  return true;
+}
+
+bool PinnedCandidateStore::PinImpl(
+    absl::string_view reading, absl::string_view value,
+    const std::optional<std::string>* expected) {
   if (!IsValidField(reading) || !IsValidField(value)) return false;
   std::lock_guard<std::mutex> lock(mu_);
   // Serialize cooperating processes through the entire read-modify-rename.
@@ -209,6 +252,11 @@ bool PinnedCandidateStore::Pin(absl::string_view reading,
   if (!file_lock.locked()) return false;
   loaded_ = false;
   if (!LoadLocked()) return false;
+  if (expected) {
+    const auto it = entries_.find(std::string(reading));
+    if (expected->has_value() ? it == entries_.end() || it->second != **expected
+                              : it != entries_.end()) return false;
+  }
   std::map<std::string, std::string> updated = entries_;
   updated[std::string(reading)] = std::string(value);
   if (!SaveLocked(updated)) return false;

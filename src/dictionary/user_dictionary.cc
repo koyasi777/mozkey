@@ -39,6 +39,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -62,6 +63,7 @@
 #include "dictionary/dictionary_interface.h"
 #include "dictionary/dictionary_token.h"
 #include "dictionary/pos_matcher.h"
+#include "dictionary/ordinary_lexicon.h"
 #include "dictionary/user_dictionary_importer.h"
 #include "dictionary/user_dictionary_storage.h"
 #include "dictionary/user_dictionary_util.h"
@@ -73,8 +75,7 @@ namespace mozc {
 namespace dictionary {
 namespace {
 
-constexpr absl::string_view kHiddenCandidateDictionaryName =
-    "非表示候補";
+using user_dictionary::kHiddenCandidateDictionaryName;
 
 struct OrderByKey {
   bool operator()(const UserPos::Token& token, absl::string_view key) const {
@@ -157,7 +158,10 @@ class UserDictionary::TokensIndex {
 
   bool empty() const { return user_pos_tokens_.empty(); }
   size_t size() const { return user_pos_tokens_.size(); }
-  int cost_penalty() const { return cost_penalty_; }
+  bool ContextEntriesSkipped() const { return context_skipped_; }
+  std::shared_ptr<const OrdinaryLexicon> ContextLexicon() const {
+    return context_;
+  }
 
   std::vector<UserPos::Token>::const_iterator begin() const {
     return user_pos_tokens_.begin();
@@ -170,26 +174,61 @@ class UserDictionary::TokensIndex {
             std::atomic<bool>* canceled_signal) {
     DCHECK(canceled_signal);
     user_pos_tokens_.clear();
+    std::vector<Token> contextual;
+    // Only the normalized reading is owned. The protobuf remains immutable
+    // throughout Load. Free this temporary set before building the index.
+    using ContextEntry =
+        std::tuple<std::string, absl::string_view, int, absl::string_view>;
+    absl::flat_hash_set<ContextEntry> registrations;
     absl::flat_hash_set<uint64_t> seen;
 
     for (const UserDictionaryStorage::UserDictionary& dic :
          storage.dictionaries()) {
+      if (dic.disabled() && dic.name() != kHiddenCandidateDictionaryName) continue;
       for (const UserDictionaryStorage::UserDictionaryEntry& entry :
            dic.entries()) {
+        // The shared suppression list survives a disabled legacy container.
+        // Its display name must never enable ordinary or preferred entries.
+        if (dic.disabled() &&
+            entry.pos() != user_dictionary::UserDictionary::SUPPRESSION_WORD)
+          continue;
         if (canceled_signal->load()) {
           LOG(INFO) << "User dictionary loading is canceled";
           return;
         }
 
         if (!user_dictionary::ValidateEntry(entry).ok()) {
+          context_skipped_ |= entry.contextual();
           continue;
         }
 
-        // We cannot call NormalizeVoiceSoundMark inside NormalizeReading,
-        // because the normalization is user-visible.
-        // http://b/2480844
-        std::string reading = japanese::NormalizeVoicedSoundMark(
-            user_dictionary::NormalizeReading(entry.key()));
+        std::string reading = user_dictionary::NormalizeReading(entry.key());
+
+        // Keep the two policies independent even for the exact same spelling.
+        // The ordinary index deduplicates full connection identities later.
+        if (entry.contextual()) {
+          // Skip equivalent registrations before charging the form limit.
+          // Keep the first complete group in storage order, never a partial
+          // conjugation. Different connections still compete independently.
+          ContextEntry key{reading, entry.value(), entry.pos(), entry.locale()};
+          if (registrations.contains(key)) continue;
+          if (contextual.size() == OrdinaryLexicon::kMaxForms) {
+            context_skipped_ = true;
+            continue;
+          }
+          const auto forms = user_pos_.GetTokens(
+              reading, entry.value(), entry.pos(), entry.locale());
+          int cost = OrdinaryLexicon::kWordCost;
+          if (entry.pos() == user_dictionary::UserDictionary::NO_POS)
+            cost += OrdinaryLexicon::ShortReadingPenalty(reading);
+          if (!OrdinaryLexicon::AppendForms(reading, entry.value(), forms, cost,
+                                             &contextual)) {
+            context_skipped_ = true;
+          } else {
+            registrations.insert(std::move(key));
+          }
+          continue;
+        }
 
         DCHECK(user_dictionary::UserDictionary_PosType_IsValid(entry.pos()));
         static_assert(user_dictionary::UserDictionary_PosType_PosType_MAX <=
@@ -197,7 +236,7 @@ class UserDictionary::TokensIndex {
         const char pos_type_as_char[] = {static_cast<char>(entry.pos())};
         const uint64_t fp = CityFingerprint(
             absl::StrCat(reading, "\t", entry.value(), "\t",
-                         absl::string_view(pos_type_as_char, 1)));
+                         absl::string_view(pos_type_as_char, 1), entry.locale()));
         if (!seen.insert(fp).second) {
           MOZC_VLOG(1) << "Found dup item";
           continue;
@@ -210,7 +249,7 @@ class UserDictionary::TokensIndex {
           const absl::string_view comment =
               absl::StripAsciiWhitespace(entry.comment());
           for (auto& token :
-               user_pos_.GetTokens(reading, entry.value(), entry.pos())) {
+               user_pos_.GetTokens(reading, entry.value(), entry.pos(), entry.locale())) {
             strings::Assign(token.comment, comment);
             token.is_explicit_user_registration =
                 token.key == reading && token.value == entry.value();
@@ -219,35 +258,15 @@ class UserDictionary::TokensIndex {
         }
       }
     }
+    registrations.clear();
+    if (!contextual.empty()) {
+      context_ = OrdinaryLexicon::FromForms(std::move(contextual));
+    }
     user_pos_tokens_.shrink_to_fit();
 
     // Sort first by key and then by POS ID.
     std::sort(user_pos_tokens_.begin(), user_pos_tokens_.end(),
               OrderByKeyThenById());
-
-    // Adds cost penalty based on dictionary entry count N: 500 * log(N + 1).
-    //
-    // Background:
-    // User dictionary entries default to static minimum costs defined in
-    // user_pos.def. When users carelessly or unconsciously import large
-    // 3rd-party dictionaries, low-quality entries over-trigger and overpower
-    // standard system candidates.
-    //
-    // Theoretical Justification:
-    // Assuming a uniform prior probability P = 1/N across N entries, the
-    // self-information penalty in Mozc cost scaling (approx. 500 * (-ln P)) is
-    // 500 * ln(N + 1). Using N + 1 generalizes to 0 penalty when N = 0.
-    //
-    // Cost penalty examples per N:
-    // - N = 0: +0
-    // - N = 1: +346
-    // - N = 10: +1,198
-    // - N = 100: +2,307
-    // - N = 1,000: +3,454
-    // - N = 10,000: +4,605
-    // - N = 100,000: +5,756
-    cost_penalty_ =
-        static_cast<int>(500.0 * std::log(user_pos_tokens_.size() + 1));
 
     MOZC_VLOG(1) << user_pos_tokens_.size() << " user dic entries loaded";
   }
@@ -262,9 +281,10 @@ class UserDictionary::TokensIndex {
 
  private:
   const UserPos& user_pos_;
+  bool context_skipped_ = false;
+  std::shared_ptr<const OrdinaryLexicon> context_;
   SuppressionDictionary suppression_dictionary_;
   std::vector<UserPos::Token> user_pos_tokens_;
-  int cost_penalty_ = 0;
 };
 
 class UserDictionary::UserDictionaryReloader {
@@ -549,6 +569,14 @@ bool UserDictionary::IsSuppressedEntry(absl::string_view key,
   return GetTokens()->IsSuppressedEntry(key, value);
 }
 
+bool UserDictionary::ContextEntriesSkipped() const {
+  return GetTokens()->ContextEntriesSkipped();
+}
+
+std::shared_ptr<const OrdinaryLexicon> UserDictionary::ContextLexicon() const {
+  return GetTokens()->ContextLexicon();
+}
+
 bool UserDictionary::HasSuppressedEntries() const {
   return GetTokens()->HasSuppressedEntries();
 }
@@ -560,8 +588,7 @@ bool UserDictionary::AddSuppressionEntry(absl::string_view key,
     return false;
   }
 
-  const std::string normalized_key = japanese::NormalizeVoicedSoundMark(
-      user_dictionary::NormalizeReading(key));
+  const std::string normalized_key = user_dictionary::NormalizeReading(key);
 
   UserDictionaryStorage::UserDictionaryEntry new_entry;
   new_entry.set_key(normalized_key);
@@ -626,8 +653,7 @@ bool UserDictionary::AddSuppressionEntry(absl::string_view key,
         entry.value() != value) {
       continue;
     }
-    const std::string existing_key = japanese::NormalizeVoicedSoundMark(
-        user_dictionary::NormalizeReading(entry.key()));
+    const std::string existing_key = user_dictionary::NormalizeReading(entry.key());
     if (existing_key == normalized_key) {
       const bool loaded = Load(storage.GetProto());
       unlock();
@@ -688,7 +714,7 @@ std::vector<std::string> UserDictionary::GetPosList() const {
 std::string UserDictionary::GetFileName() const { return filename_; }
 
 void UserDictionary::PopulateTokenFromUserPosToken(
-    const UserPos::Token& user_pos_token, RequestType request_type,
+    const UserPos::Token& user_pos_token, RequestType /*request_type*/,
     Token* token) const {
   token->key = user_pos_token.key;
   token->value = user_pos_token.value;
@@ -710,24 +736,8 @@ void UserDictionary::PopulateTokenFromUserPosToken(
     token->lid = token->rid = pos_matcher_.GetUnknownId();
   }
 
-  // * Overwrites costs.
-  // Locale is not Japanese.
-  if (user_pos_token.has_attribute(UserPos::Token::NON_JA_LOCALE)) {
-    token->cost = 10000;
-  } else {
-    token->cost = UserPos::GetCostFromPosType(user_pos_token.pos_type(),
-                                              GetTokens()->cost_penalty());
-    DCHECK_GT(token->cost, 0);
-  }
-
-  // The treatment for the words with default POS (NO_POS).
-  // Shorter keys have more penalty so that they are not shown in the context.
-  // TODO(taku): Better to apply this cost for all user defined words?
-  if (user_pos_token.pos_type() == user_dictionary::UserDictionary::NO_POS &&
-      (request_type == PREFIX || request_type == EXACT)) {
-    const int key_length = strings::AtLeastCharsLen(token->key, 4);
-    token->cost += (4 - key_length) * 2000;
-  }
+  token->cost = OrdinaryLexicon::PreferredTokenCost(user_pos_token);
+  DCHECK_GT(token->cost, 0);
 }
 
 }  // namespace dictionary

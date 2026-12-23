@@ -85,6 +85,11 @@ class UserDictionary : public UserDictionaryInterface {
   bool IsSuppressedEntry(absl::string_view key,
                          absl::string_view value) const override;
 
+  bool ContextEntriesSkipped() const override;
+  std::weak_ptr<const void> UserIndexVersion() const override {
+    return GetTokens();
+  }
+  std::shared_ptr<const OrdinaryLexicon> ContextLexicon() const override;
   bool HasSuppressedEntries() const override;
 
   // Adds an exact suppression entry to the auto-managed hidden-candidate

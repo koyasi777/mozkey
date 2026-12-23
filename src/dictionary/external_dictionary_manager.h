@@ -17,6 +17,7 @@
 #include "absl/status/status.h"
 #include "absl/status/statusor.h"
 #include "absl/strings/string_view.h"
+#include "dictionary/local_lexicon_file.h"
 
 namespace mozc::dictionary {
 
@@ -27,7 +28,22 @@ class ExternalDictionaryManager final {
   struct SourceSpec {
     std::string path;
     bool allow_prefix = false;
+    std::string charset = "utf8";
+    bool operator==(const SourceSpec&) const = default;
   };
+
+  // Diagnostic data only. No paths, candidate text or filesystem messages.
+  enum class Problem { kNone, kFile, kChanged, kEncoding, kFormat, kLimit };
+  struct SourceReport {
+    Problem problem = Problem::kNone;
+    size_t line = 0;
+    std::string charset;
+    size_t count = 0;
+    bool loaded = false;
+  };
+  // Never pair an older report with a reordered or reconfigured list.
+  std::vector<SourceReport> GetSourceReports(
+      const std::vector<SourceSpec>& expected) const;
 
   struct Snapshot {
     struct PrefixEntry {
@@ -80,12 +96,15 @@ class ExternalDictionaryManager final {
   void Stop();
 
  private:
-  struct Source {
-    std::string path;
-    bool allow_prefix = false;
+  struct Source : SourceSpec {
+    SourceReport report;
     std::shared_ptr<const Snapshot> good;
     // FileUtil::GetModificationTime returns a uint64_t timestamp.
+#if defined(_WIN32) || defined(__APPLE__)
+    std::optional<LocalLexiconFile::Stamp> modified_at;
+#else
     std::optional<uint64_t> modified_at;
+#endif
     std::chrono::steady_clock::time_point full_read_at{};
     bool has_full_read = false;
     std::shared_ptr<const std::string> last_contents;
@@ -98,7 +117,7 @@ class ExternalDictionaryManager final {
   void ReclaimRetiredSnapshotsLocked();
   void RefreshStatusLocked();
   static absl::StatusOr<std::shared_ptr<const Snapshot>> ParseTsv(
-      absl::string_view contents);
+      absl::string_view contents, size_t* bad_line);
 
   const std::chrono::milliseconds poll_interval_;
   mutable std::mutex mu_;

@@ -37,8 +37,8 @@
    <rect>
     <x>0</x>
     <y>0</y>
-    <width>700</width>
-    <height>420</height>
+    <width>1000</width>
+    <height>590</height>
    </rect>
   </property>
   <property name="windowTitle">
@@ -51,8 +51,16 @@
       <property name="orientation">
        <enum>Qt::Horizontal</enum>
       </property>
-      <widget class="QListWidget" name="dic_list_"/>
-      <widget class="mozc::gui::DictionaryContentTableWidget" name="dic_content_"/>
+      <widget class="QWidget" name="sidebar">
+       <layout class="QVBoxLayout" name="sourceLayout">
+        <item><widget class="QListWidget" name="dic_list_"/></item>
+       </layout>
+      </widget>
+      <widget class="QWidget" name="wordPanel">
+       <layout class="QVBoxLayout" name="wordLayout">
+        <item><widget class="mozc::gui::DictionaryContentTableWidget" name="dic_content_"/></item>
+       </layout>
+      </widget>
      </widget>
     </item>
    </layout>

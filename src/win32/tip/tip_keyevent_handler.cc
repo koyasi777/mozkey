@@ -433,6 +433,12 @@ void FillMozcContextForOnKey(
     return;
   }
 
+  if (generic_info->local_lexicon_normal_input &&
+      !generic_info->is_private_input_scope &&
+      !generic_info->used_legacy_imm32_fallback) {
+    mozc_context->set_local_lexicon_normal_input(true);
+  }
+
   std::string generic_preceding;
   if (generic_info->has_preceding_text) {
     generic_preceding = WideToUtf8(generic_info->preceding_text);

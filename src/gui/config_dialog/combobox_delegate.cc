@@ -27,6 +27,8 @@
 // (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 // OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
+#include <QPointer>
+
 #include "gui/config_dialog/combobox_delegate.h"
 
 #include <QComboBox>
@@ -41,8 +43,9 @@ QWidget *ComboBoxDelegate::createEditor(QWidget *parent,
                                         const QStyleOptionViewItem &option,
                                         const QModelIndex &index) const {
   QComboBox *editor = new QComboBox(parent);
-  connect(editor, SIGNAL(currentIndexChanged(const QString &)), this,
-          SLOT(CommitAndCloseEditor(const QString &)));
+  // Qt 6. Initial population and setEditorData must not submit edits.
+  connect(editor, &QComboBox::textActivated, this,
+          &ComboBoxDelegate::CommitAndCloseEditor);
   for (int i = 0; i < item_list_.size(); ++i) {
     editor->addItem(item_list_.at(i));
   }
@@ -82,9 +85,10 @@ void ComboBoxDelegate::updateEditorGeometry(QWidget *editor,
 }
 
 void ComboBoxDelegate::CommitAndCloseEditor(const QString &) {
-  QComboBox *editor = qobject_cast<QComboBox *>(sender());
-  emit commitData(editor);
-  emit closeEditor(editor);
+  QPointer<QComboBox> editor = qobject_cast<QComboBox *>(sender());
+  if (!editor) return;
+  emit commitData(editor.data());
+  if (editor) emit closeEditor(editor.data());
 }
 
 }  // namespace gui

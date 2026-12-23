@@ -38,6 +38,11 @@
 #include <utility>
 #include <vector>
 
+#include "client/client_interface.h"
+#include "dictionary/local_lexicon_file.h"
+#include "protocol/commands.pb.h"
+#include "protocol/config.pb.h"
+
 namespace mozc::gui {
 namespace {
 constexpr size_t kMaxSources = 32;
@@ -50,6 +55,31 @@ std::string ToUtf8(const QString& value) {
   return value.toUtf8().toStdString();
 }
 using SourceOptions = config::ExternalDictionarySourceOptions;
+
+QString CharsetName(const std::string& code) {
+  if (code == "utf8") return QStringLiteral("UTF-8");
+  if (code == "utf16") return QStringLiteral("UTF-16");
+  if (code == "sjis") return QStringLiteral("Shift_JIS");
+  return code == "auto" ? QStringLiteral("自動判定") : QStringLiteral("未対応");
+}
+
+using ReportRow = commands::LocalLexiconReport::CandidateSource;
+QString LoadState(const ReportRow& row) {
+  QString state;
+  switch (row.problem()) {
+    case ReportRow::OK:
+      return row.loaded() ? QStringLiteral("読み込み済み") : QStringLiteral("読み込み待ち");
+    case ReportRow::FILE_ERROR: state = QStringLiteral("未検出・読込不可"); break;
+    case ReportRow::READING_CHANGED_FILE: state = QStringLiteral("更新中"); break;
+    case ReportRow::INVALID_ENCODING: state = QStringLiteral("文字コードエラー"); break;
+    case ReportRow::INVALID_TSV: state = QStringLiteral("形式エラー"); break;
+    case ReportRow::LIMIT_EXCEEDED: state = QStringLiteral("上限超過"); break;
+    default: state = QStringLiteral("状態不明"); break;
+  }
+  if (row.line()) state += QStringLiteral("（%1行目）").arg(row.line());
+  if (row.loaded()) state += QStringLiteral("・前回分を使用中");
+  return state;
+}
 
 int SingleSelectedRow(const QTableWidget* table) {
   const auto rows = table->selectionModel()->selectedRows();
@@ -112,7 +142,7 @@ class ExternalDictionaryDropTable final : public QTableWidget {
 
 void ShowHelp(QWidget* parent) {
   QDialog dialog(parent);
-  dialog.setWindowTitle(QStringLiteral("外部辞書の使い方・活用例"));
+  dialog.setWindowTitle(QStringLiteral("変換候補辞書の使い方・活用例"));
   dialog.setMinimumSize(580, 420);
   dialog.resize(740, 530);
   auto* root = new QVBoxLayout(&dialog);
@@ -140,17 +170,17 @@ void ShowHelp(QWidget* parent) {
     tabs->addTab(page, title);
   };
   add_page(QStringLiteral("基本・書式"), QStringLiteral(
-      "1. UTF-8 の TSV ファイルを用意します。\n"
+      "1. 読みと候補の2列 TSV を用意します。UTF-8、UTF-16、Shift_JIS に対応します。\n"
       "2. 追加… または一覧へのドラッグ＆ドロップでファイルを登録し、"
-      "外部辞書を使用する を有効にします。複数ファイルをまとめて追加でき、"
+      "変換候補辞書を使用する を有効にします。複数ファイルをまとめて追加でき、"
       "登録済みのファイルはスキップされます。\n"
       "3. 決定し、設定画面から開いた場合は設定画面側でも保存します。\n"
       "4. 登録した読みを入力し、通常の変換操作で候補を選択します。\n\n"
       "読みと候補をタブで区切った2列構成です。品詞やコストは不要です。"
       "空行と # から始まるコメント行は無視されます。空欄、値に含まれるタブ・改行は使用できません。\n\n"
-      "編集… で辞書名と一致方式を変更できます。名前が空欄ならファイル名が表示されます。"
+      "編集… で辞書名・一致方式・文字コードを変更できます。名前が空欄ならファイル名が表示されます。"
       "名前を変更しても元のファイルは変更されません。パスをコピー でファイルの所在を確認できます。\n\n"
-      "一覧では複数の辞書を選択できます。削除 ボタンまたは右クリックメニューから選択中の辞書をまとめて削除できます。"
+      "一覧では複数の辞書を選択できます。登録解除 ボタンまたは右クリックメニューからまとめて登録を解除できます。"
       "削除されるのは登録情報だけで、元の TSV ファイルは削除されません。"),
       QStringLiteral("せいひんえー\tABC-1234\n0312345678\t山田 太郎"));
   add_page(QStringLiteral("一致方式"), QStringLiteral(
@@ -182,7 +212,7 @@ void ShowHelp(QWidget* parent) {
       "外部プログラムで為替・天気・ニュース・予定などの情報を定期的に取得し、"
       "TSV を更新すると、変化する情報も変換候補として利用できます。\n\n"
       "1. Python や PowerShell などで情報を取得し、UTF-8 の2列 TSV を生成します。\n"
-      "2. ファイルを外部辞書に登録します（通常は完全一致で十分です）。\n"
+      "2. ファイルを変換候補辞書に登録します（通常は完全一致で十分です）。\n"
       "3. 外部プログラムで同じパスの TSV を定期的に更新します。"
       "一時ファイルに書き込んでから置き換える方法を推奨します。\n"
       "4. 更新が反映された後に読みを入力し、通常変換します。再登録や再起動は不要です。\n\n"
@@ -199,11 +229,11 @@ void ShowHelp(QWidget* parent) {
       "外部プログラムや業務システムでローカル TSV を生成・更新できます。"
       "Git での管理も可能です。Mozkey が外部システムに直接接続する機能ではありません。\n\n"
       "ファイルの変更は通常約3秒以内に検出されます。読み込みに失敗した場合は最後に正常に読み込んだ内容が保持されます。"
-      "一覧の状態はファイルの存在・読み取り可否であり、TSV の解析結果を保証するものではありません。\n\n"
+      "「状態を更新」で保存済みの設定に対する読み込み結果を確認できます。件数は各ファイル内で重複を除いた読みと候補の組数です。統合時には別途上限があります。\n\n"
       "上限：32ファイル、1ファイル16 MiB、1ファイルおよび統合辞書それぞれ20万エントリ、"
-      "同じ読みにつき64候補、読み256 bytes、候補1024 bytes（UTF-8）、最大16文節。\n\n"
-      "外部辞書はユーザー辞書とは独立しています。通常の文章変換に参加させたい語彙はユーザー辞書を使用してください。"
-      "外部辞書で新たに追加された候補は学習対象外です。シークレットモード・パスワード入力欄・"
+      "同じ読みにつき64候補、読み256 bytes、候補1024 bytes（UTF-8）、最大16文節。ファイルサイズは変換前後とも16 MiB以内です。\n\n"
+      "変換候補辞書はユーザー辞書とは独立しています。通常の文章変換に参加させたい語彙はユーザー辞書に取り込むか、ユーザー辞書の外部ファイルとして参照してください。"
+      "変換候補辞書で新たに追加された候補は学習対象外です。シークレットモード・パスワード入力欄・"
       "プライベート入力では追加されません。ただし入力先アプリや OS による保存は防ぎません。"));
   root->addWidget(tabs, 1);
   auto* close = new QDialogButtonBox(QDialogButtonBox::Close, &dialog);
@@ -215,30 +245,32 @@ void ShowHelp(QWidget* parent) {
 }  // namespace
 
 bool ExternalDictionarySettingsDialog::Edit(
-    QWidget* parent, bool* enabled, std::vector<config::ExternalDictionarySourceOptions>* sources) {
+    QWidget* parent, bool* enabled, std::vector<config::ExternalDictionarySourceOptions>* sources,
+    client::ClientInterface* client) {
   if (enabled == nullptr || sources == nullptr) return false;
-  ExternalDictionarySettingsDialog dialog(parent, *enabled, *sources);
+  ExternalDictionarySettingsDialog dialog(parent, *enabled, *sources, client);
   if (dialog.exec() != QDialog::Accepted) return false;
   return dialog.CollectAndValidate(enabled, sources);
 }
 
 ExternalDictionarySettingsDialog::ExternalDictionarySettingsDialog(
-    QWidget* parent, bool enabled, const std::vector<config::ExternalDictionarySourceOptions>& sources)
-    : QDialog(parent), sources_(sources) {
-  setWindowTitle(QStringLiteral("外部辞書の設定"));
+    QWidget* parent, bool enabled, const std::vector<config::ExternalDictionarySourceOptions>& sources,
+    client::ClientInterface* client)
+    : QDialog(parent), client_(client), sources_(sources) {
+  setWindowTitle(QStringLiteral("変換候補辞書の設定"));
   setMinimumSize(690, 360);
-  resize(860, 480);
+  resize(980, 530);
   auto* root = new QVBoxLayout(this);
   root->setContentsMargins(18, 16, 18, 16);
   root->setSpacing(12);
 
   auto* lead = new QLabel(QStringLiteral(
-      "TSV ファイルを登録すると、Mozkey の変換候補に自動で追加されます。"
+      "入力した読みに対応する文字列を変換候補に追加します。読みと候補をタブで区切った2列TSVを登録してください。"
       "\nファイルを更新すれば、通常は約3秒以内に再読み込みされます。"), this);
   lead->setWordWrap(true);
   root->addWidget(lead);
 
-  enabled_checkbox_ = new QCheckBox(QStringLiteral("外部辞書を使用する"), this);
+  enabled_checkbox_ = new QCheckBox(QStringLiteral("変換候補辞書を使用する"), this);
   enabled_checkbox_->setChecked(enabled);
   root->addWidget(enabled_checkbox_);
 
@@ -253,10 +285,10 @@ ExternalDictionarySettingsDialog::ExternalDictionarySettingsDialog(
   auto* list_row = new QHBoxLayout();
   table_ = new ExternalDictionaryDropTable(
       this, [this](const QStringList& files) { AddFilePaths(files); });
-  table_->setColumnCount(3);
+  table_->setColumnCount(5);
   table_->setHorizontalHeaderLabels(
       {QStringLiteral("辞書名"), QStringLiteral("一致方式"),
-       QStringLiteral("状態")});
+       QStringLiteral("文字コード"), QStringLiteral("件数"), QStringLiteral("状態")});
   table_->setSelectionBehavior(QAbstractItemView::SelectRows);
   table_->setSelectionMode(QAbstractItemView::ExtendedSelection);
   table_->setContextMenuPolicy(Qt::CustomContextMenu);
@@ -266,13 +298,18 @@ ExternalDictionarySettingsDialog::ExternalDictionarySettingsDialog(
   table_->horizontalHeader()->setSectionResizeMode(0, QHeaderView::Stretch);
   table_->horizontalHeader()->setSectionResizeMode(1, QHeaderView::ResizeToContents);
   table_->horizontalHeader()->setSectionResizeMode(2, QHeaderView::ResizeToContents);
+  table_->horizontalHeader()->setSectionResizeMode(3, QHeaderView::ResizeToContents);
+  table_->horizontalHeader()->setSectionResizeMode(4, QHeaderView::ResizeToContents);
+  table_->horizontalHeader()->setMinimumSectionSize(52);
+  table_->horizontalHeaderItem(3)->setToolTip(
+      QStringLiteral("ファイルごとの読み込み件数（同じ読みと候補の重複を除く）"));
   table_->setAlternatingRowColors(true);
   list_row->addWidget(table_, 1);
 
   auto* buttons = new QVBoxLayout();
   auto* add = new QPushButton(QStringLiteral("追加…"), this);
   edit_button_ = new QPushButton(QStringLiteral("編集…"), this);
-  remove_button_ = new QPushButton(QStringLiteral("削除"), this);
+  remove_button_ = new QPushButton(QStringLiteral("登録解除"), this);
   up_button_ = new QPushButton(QStringLiteral("上へ"), this);
   down_button_ = new QPushButton(QStringLiteral("下へ"), this);
   copy_path_button_ = new QPushButton(QStringLiteral("パスをコピー"), this);
@@ -298,7 +335,7 @@ ExternalDictionarySettingsDialog::ExternalDictionarySettingsDialog(
 
   auto* hint = new QLabel(QStringLiteral(
       "完全一致は上から順に追加し、前方一致は読み順に追加します。重複はまとめます。"
-      "\n通常の第1候補は変更しません。登録したファイル自体は変更されません。"), this);
+      "\n通常の第1候補と原本は変更しません。状態と件数は保存済みの設定に基づきます。"), this);
   hint->setWordWrap(true);
   root->addWidget(hint);
 
@@ -310,6 +347,11 @@ ExternalDictionarySettingsDialog::ExternalDictionarySettingsDialog(
   auto* help = new QPushButton(QStringLiteral("使い方・活用例…"), this);
   help->setAutoDefault(false);
   footer_row->addWidget(help);
+  auto* refresh = new QPushButton(QStringLiteral("状態を更新"), this);
+  refresh->setAutoDefault(false);
+  refresh->setToolTip(QStringLiteral("保存済みの設定に対する読み込み結果を確認します。"));
+  connect(refresh, &QPushButton::clicked, this, [this] { RefreshStatus(); });
+  footer_row->addWidget(refresh);
   footer_row->addStretch(1);
   footer_row->addWidget(footer);
   root->addLayout(footer_row);
@@ -332,7 +374,7 @@ ExternalDictionarySettingsDialog::ExternalDictionarySettingsDialog(
             if (count == 0) return;
             QMenu menu(this);
             auto* remove = menu.addAction(
-                QStringLiteral("選択中の%1件を削除").arg(count));
+                QStringLiteral("選択中の%1件を登録解除").arg(count));
             if (menu.exec(table_->viewport()->mapToGlobal(pos)) == remove) {
               RemoveSelected();
             }
@@ -352,6 +394,7 @@ ExternalDictionarySettingsDialog::ExternalDictionarySettingsDialog(
     }
     accept();
   });
+  connect(enabled_checkbox_, &QCheckBox::toggled, this, [this] { RefreshStatus(); });
   RefreshRows();
 }
 
@@ -371,16 +414,54 @@ void ExternalDictionarySettingsDialog::RefreshRows() {
     table_->setItem(static_cast<int>(i), 1, new QTableWidgetItem(
         source.match_mode() == SourceOptions::EXACT_AND_PREFIX
             ? QStringLiteral("完全一致＋前方一致") : QStringLiteral("完全一致")));
-    const QFileInfo info(path);
-    const QString state = info.isFile() && info.isReadable()
-        ? QStringLiteral("ファイルあり") : QStringLiteral("未検出・読込不可");
-    table_->setItem(static_cast<int>(i), 2, new QTableWidgetItem(state));
   }
+  RefreshStatus();
   if (!sources_.empty()) {
     SelectOnlyRow(table_, std::max(0, std::min(
         previous, static_cast<int>(sources_.size()) - 1)));
   }
   UpdateSelectionActions();
+}
+
+void ExternalDictionarySettingsDialog::RefreshStatus() {
+  // Query only the engine's saved snapshot. No second file parser in Qt.
+  config::Config saved;
+  commands::LocalLexiconReport report;
+  const bool received = !sources_.empty() && client_ &&
+                        client_->GetLocalLexiconReport(&saved, &report);
+  const auto active = config::GetExternalDictionarySources(saved);
+  const bool enabled = enabled_checkbox_->isChecked();
+  for (int i = 0; i < static_cast<int>(sources_.size()); ++i) {
+    const auto& src = sources_[i];
+    QString code = CharsetName(src.charset());
+    QString count = QStringLiteral("—");
+    QString state = QStringLiteral("状態不明");
+    const auto it = std::find_if(active.begin(), active.end(), [&](const auto& a) {
+      return a.path() == src.path() && a.charset() == src.charset() &&
+             a.match_mode() == src.match_mode();
+    });
+    if (received && (enabled != saved.enable_external_dictionary() || it == active.end())) {
+      state = QStringLiteral("保存後に反映");
+    } else if (!enabled) {
+      state = QStringLiteral("無効");
+    } else if (received && (saved.incognito_mode() || saved.presentation_mode())) {
+      state = QStringLiteral("状態非表示");
+    } else if (received && it != active.end() &&
+               report.candidate_sources_size() == static_cast<int>(active.size())) {
+      const auto& row = report.candidate_sources(static_cast<int>(it - active.begin()));
+      state = LoadState(row);
+      if (row.loaded()) {
+        count = QString::number(row.entry_count());
+        if (src.charset() == "auto")
+          code = QStringLiteral("自動（%1）").arg(CharsetName(row.resolved_charset()));
+      }
+    }
+    table_->setItem(i, 2, new QTableWidgetItem(code));
+    table_->setItem(i, 3, new QTableWidgetItem(count));
+    auto* item = new QTableWidgetItem(state);
+    item->setToolTip(state);
+    table_->setItem(i, 4, item);
+  }
 }
 
 void ExternalDictionarySettingsDialog::UpdateSelectionActions() {
@@ -401,36 +482,52 @@ void ExternalDictionarySettingsDialog::UpdateSelectionActions() {
 
 void ExternalDictionarySettingsDialog::AddFiles() {
   const QStringList files = QFileDialog::getOpenFileNames(
-      this, QStringLiteral("外部 TSV 辞書を追加"), QString(),
+      this, QStringLiteral("変換候補辞書を追加"), QString(),
       QStringLiteral("TSV ファイル (*.tsv);;すべてのファイル (*)"));
   AddFilePaths(files);
 }
 
 void ExternalDictionarySettingsDialog::AddFilePaths(const QStringList& files) {
   bool limit_reached = false;
+  bool unavailable = false;
   bool added = false;
   for (const QString& file : files) {
     if (file.isEmpty()) continue;
-    const QFileInfo info(file);
-    if (!info.isFile()) continue;
-    const QString absolute_path = QDir::cleanPath(info.absoluteFilePath());
+    const QString absolute_path = QDir::fromNativeSeparators(file);
     const std::string path = ToUtf8(absolute_path);
     if (std::any_of(sources_.begin(), sources_.end(),
-                    [&path, &info](const auto& source) {
-                      if (source.path() == path) return true;
-                      const QFileInfo existing(FromUtf8(source.path()));
-                      return existing.isFile() && existing == info;
-                    })) {
+                    [&](const auto& source) {
+                      const auto saved = QDir::fromNativeSeparators(FromUtf8(source.path()));
+#ifdef _WIN32
+                      return saved.compare(absolute_path, Qt::CaseInsensitive) == 0;
+#else
+                      return saved == absolute_path;
+#endif
+                    })) continue;
+#if defined(_WIN32) || defined(__APPLE__)
+    const auto probe = dictionary::ReadDictionaryFile(
+        path, nullptr, dictionary::DictionaryFileUse::kCandidateProbe);
+    if (probe.state != dictionary::LocalLexiconFile::kUnchanged) {
+#else
+    if (!QFileInfo(file).isFile()) {
+#endif
+      unavailable = true;
       continue;
     }
     if (sources_.size() >= kMaxSources) {
       limit_reached = true;
       break;
     }
-    sources_.emplace_back().set_path(path);
+    auto& added_source = sources_.emplace_back();
+    added_source.set_path(path);
+    added_source.set_charset("auto");
     added = true;
   }
   if (added) RefreshRows();
+  if (unavailable) {
+    QMessageBox::warning(this, windowTitle(),
+        QStringLiteral("追加できないファイルがあります。16 MiB 以下の通常のローカルファイルを指定してください。"));
+  }
   if (limit_reached) {
     QMessageBox::warning(this, windowTitle(),
                          QStringLiteral("登録できるファイルは最大32個です。"));
@@ -455,6 +552,17 @@ void ExternalDictionarySettingsDialog::EditSelected() {
   mode->addItem(QStringLiteral("完全一致＋前方一致"));
   mode->setCurrentIndex(source.match_mode() == SourceOptions::EXACT_AND_PREFIX ? 1 : 0);
   layout->addWidget(mode);
+  layout->addWidget(new QLabel(QStringLiteral("文字コード"), &dialog));
+  auto* charset = new QComboBox(&dialog);
+  for (const char* code : {"auto", "utf8", "utf16", "sjis"})
+    charset->addItem(CharsetName(code), QString::fromLatin1(code));
+  charset->setCurrentIndex(charset->findData(FromUtf8(source.charset())));
+  layout->addWidget(charset);
+  auto* encoding_hint = new QLabel(QStringLiteral(
+      "自動判定はBOM、UTF-8、Shift_JISの順です。BOMなしのUTF-16 LEは「UTF-16」を選択してください。"
+      "文字化けする場合は文字コードを指定してください。"), &dialog);
+  encoding_hint->setWordWrap(true);
+  layout->addWidget(encoding_hint);
   auto* hint = new QLabel(QStringLiteral(
       "完全一致では登録された読み全体と一致した場合だけ候補が出ます。"
       "\n前方一致では3文字以上の入力から、登録語の先頭が一致する候補も追加します。"), &dialog);
@@ -468,6 +576,8 @@ void ExternalDictionarySettingsDialog::EditSelected() {
   connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
   connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
   if (dialog.exec() != QDialog::Accepted) return;
+  if (charset->currentIndex() >= 0)
+    source.set_charset(ToUtf8(charset->currentData().toString()));
   source.set_display_name(ToUtf8(name->text().trimmed()));
   source.set_match_mode(mode->currentIndex() == 1
                             ? SourceOptions::EXACT_AND_PREFIX : SourceOptions::EXACT);

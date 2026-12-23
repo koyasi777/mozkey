@@ -45,6 +45,7 @@
 #include "converter/segmenter.h"
 #include "converter/segments.h"
 #include "dictionary/dictionary_interface.h"
+#include "dictionary/ordinary_lexicon.h"
 #include "dictionary/pos_group.h"
 #include "dictionary/pos_matcher.h"
 #include "engine/modules.h"
@@ -64,6 +65,11 @@ class ImmutableConverter : public ImmutableConverterInterface {
   [[nodiscard]] bool Convert(const ConversionOptions& options,
                              Segments* segments, Lattice* lattice) const override;
 
+  [[nodiscard]] bool ConvertWithLexicon(
+      const ConversionOptions& options, Segments* segments,
+      const dictionary::LexiconSources& sources,
+      Lattice* retained = nullptr) const override;
+
   [[nodiscard]] bool RestoreWithBoundaries(
       const ConversionOptions& options, Lattice& lattice,
       Segments& fixed) const override;
@@ -72,6 +78,11 @@ class ImmutableConverter : public ImmutableConverterInterface {
                              Segments* segments) const override;
 
  private:
+
+  bool ConvertInternal(const ConversionOptions& options, Segments* segments,
+                       Lattice* lattice,
+                       const dictionary::OrdinaryLexicon::Sources* lexicon) const;
+
   friend class ImmutableConverterTestPeer;
 
   enum InsertCandidatesType {
@@ -86,8 +97,9 @@ class ImmutableConverter : public ImmutableConverterInterface {
   };
 
   void InsertDummyCandidates(Segment* segment, size_t expand_size) const;
-  std::vector<Node*> Lookup(int begin_pos, const ConversionOptions& options,
-                            bool is_reverse, Lattice* lattice) const;
+  std::vector<Node*> Lookup(
+      int begin_pos, const ConversionOptions& options, bool is_reverse,
+      Lattice* lattice, const dictionary::OrdinaryLexicon::Sources* lexicon = nullptr) const;
   void AddCharacterTypeBasedNodes(absl::string_view key_substr,
                                   Lattice* lattice,
                                   BaseNodeListBuilder* builder) const;
@@ -102,14 +114,15 @@ class ImmutableConverter : public ImmutableConverterInterface {
   bool ResegmentPersonalName(size_t pos, Lattice* lattice) const;
 
   bool MakeLattice(const ConversionOptions& options, Segments* segments,
-                   Lattice* lattice) const;
+                   Lattice* lattice,
+                   const dictionary::OrdinaryLexicon::Sources* lexicon = nullptr) const;
   bool MakeLatticeNodesForHistorySegments(const Segments& segments,
                                           const ConversionOptions& options,
                                           Lattice* lattice) const;
-  void MakeLatticeNodesForConversionSegments(const Segments& segments,
-                                             const ConversionOptions& options,
-                                             absl::string_view history_key,
-                                             Lattice* lattice) const;
+  void MakeLatticeNodesForConversionSegments(
+      const Segments& segments, const ConversionOptions& options,
+      absl::string_view history_key, Lattice* lattice,
+      const dictionary::OrdinaryLexicon::Sources* lexicon) const;
   // Fixes for "好む" vs "この|無", "大|代" vs "代々" preferences.
   // If the last node ends with "prefix", give an extra
   // wcost penalty. In this case  "無" doesn't tend to appear at

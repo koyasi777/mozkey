@@ -908,7 +908,8 @@ std::optional<std::string> ReadLeftOfUnmeasuredCaret(
   } else {
     Output output_for_callback;
     mozc::commands::Context current;
-    if (useMitsume_ && command->type() == SessionCommand::APPLY_LIVE_CONVERSION) {
+    if (command->type() == SessionCommand::APPLY_LIVE_CONVERSION ||
+        command->type() == SessionCommand::APPLY_ZENZ_LIVE_CORRECTION) {
       // A callback is not a key. Recheck the client and secure-input state,
       // and reuse the focus revision without a second document snapshot.
       if (!sender || sender != [self client] ||
@@ -916,7 +917,7 @@ std::optional<std::string> ReadLeftOfUnmeasuredCaret(
         [self invalidateMitsumeFocus];
         return;
       }
-      if (mitsumePrefix_ && sender == mitsumeClient_) {
+      if (sender == mitsumeClient_) {
         current.set_revision(focusRevision_);
       }
     }
@@ -1704,6 +1705,18 @@ std::optional<std::string> ReadLeftOfUnmeasuredCaret(
       // A client can invalidate a range between the length and text calls.
       context.clear_preceding_text();
     }
+  }
+
+  // No new document read. Only the active IMK client on a normal key event.
+  if (!secureEventInput && !suppressSuggestion_ && sender &&
+      sender == [self client] && [event type] == NSEventTypeKeyDown &&
+      mode_ != mozc::commands::DIRECT) {
+    context.set_local_lexicon_normal_input(true);
+    if (mitsumeClient_ != sender) {
+      [self invalidateMitsumeFocus];
+      mitsumeClient_ = sender;
+    }
+    context.set_revision(focusRevision_);
   }
 
   // IMK reads surrounding text only before marking. Reuse that bounded

@@ -218,6 +218,13 @@ bool UserDictionaryStorage::Lock() {
 
 bool UserDictionaryStorage::UnLock() { return process_mutex_->UnLock(); }
 
+std::string UserDictionaryStorage::ExportLine(const UserDictionaryEntry& entry) {
+  return absl::StrCat(entry.key(), "\t", entry.value(), "\t",
+                      dictionary::UserPos::GetStringPosType(entry.pos()), "\t",
+                      entry.comment(), entry.contextual() ? "\tmozkey:context" : "",
+                      "\n");
+}
+
 absl::Status UserDictionaryStorage::ExportDictionary(
     uint64_t dictionary_id, absl::string_view filename) const {
   const int index = GetUserDictionaryIndex(dictionary_id);
@@ -233,12 +240,10 @@ absl::Status UserDictionaryStorage::ExportDictionary(
 
   const UserDictionary& dic = proto_.dictionaries(index);
   for (size_t i = 0; i < dic.entries_size(); ++i) {
-    const UserDictionaryEntry& entry = dic.entries(i);
-    ofs << entry.key() << "\t" << entry.value() << "\t"
-        << dictionary::UserPos::GetStringPosType(entry.pos()) << "\t"
-        << entry.comment() << std::endl;
+    ofs << ExportLine(dic.entries(i));
   }
-
+  ofs.flush();
+  if (!ofs) return absl::DataLossError("Incomplete dictionary export");
   return absl::OkStatus();
 }
 

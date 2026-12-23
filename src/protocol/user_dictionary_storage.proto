@@ -125,11 +125,20 @@ message UserDictionary {
     // "名詞:ja".
     optional string locale = 12 [default = ""];
 
+    // Personal entries without this flag retain their legacy ranking.
+    // Special actions still use their wire-compatible POS tags. Pins live
+    // exclusively in PinnedCandidateStore, never in a dictionary or import.
+    optional bool contextual = 13 [default = false];
+    // Preserve the last grammatical POS across a special-action edit.
+    optional PosType grammatical_pos = 14;
+
     reserved 10;  // deprecated removed
     reserved 11;  // deprecated auto_registered
   }
 
   repeated Entry entries = 4;
+  // Do not reuse the retired enabled tag. Existing dictionaries remain active.
+  optional bool disabled = 7 [default = false];
 
   reserved 5;  // deprecated removed
   reserved 6;  // deprecated syncable

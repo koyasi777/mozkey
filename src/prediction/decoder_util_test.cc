@@ -89,6 +89,52 @@ TEST(DecoderUtilTest, ResultsSizeAdjuster) {
   EXPECT_EQ(results.size(), 60);
 }
 
+TEST(DecoderUtilTest, LexiconSuggestionBudgetCountsOnlyNewResults) {
+  const auto request = ConversionRequestBuilder()
+                           .SetRequestType(ConversionRequest::SUGGESTION)
+                           .Build();
+  for (int added : {255, 256, 257}) {
+    SCOPED_TRACE(added);
+    std::vector<Result> results(2);
+    results[0].value = "既存";
+    results[1].value = "先行";
+    {
+      const ResultsSizeAdjuster adjuster(request, &results);
+      PredictiveLookupCallback cb(UNIGRAM, 300, 3, 100, 200, &results);
+      for (int i = 0; i < added; ++i) {
+        Token token("はし", "語" + std::to_string(i), 4000, 1, 1, Token::NONE);
+        ASSERT_EQ(cb.OnToken("はし", "はし", token),
+                  DictionaryInterface::Callback::TRAVERSE_CONTINUE);
+      }
+      ASSERT_EQ(adjuster.GetAddedResults().size(), added);
+    }
+    ASSERT_EQ(results.size(), added == 255 ? 257 : 2);
+    EXPECT_EQ(results[0].value, "既存");
+    EXPECT_EQ(results[1].value, "先行");
+    if (added == 255) EXPECT_EQ(results.back().value, "語254");
+  }
+}
+
+TEST(DecoderUtilTest, LexiconDuplicateConsumesSuggestionBudgetBeforeDisplay) {
+  for (auto type : {ConversionRequest::SUGGESTION, ConversionRequest::PREDICTION}) {
+    const auto request = ConversionRequestBuilder().SetRequestType(type).Build();
+    for (bool duplicate : {false, true}) {
+      std::vector<Result> results;
+      {
+        const ResultsSizeAdjuster adjuster(request, &results);
+        PredictiveLookupCallback cb(UNIGRAM, adjuster.cutoff_threshold(), 6,
+                                    100, 200, &results);
+        for (int i = 0; i < 255 + static_cast<int>(duplicate); ++i) {
+          Token t("はし", "語" + std::to_string(i % 255), 4000, 1, 1, Token::NONE);
+          cb.OnToken("はし", "はし", t);
+        }
+      }
+      EXPECT_EQ(results.size(), !duplicate ? 255 :
+                    (type == ConversionRequest::SUGGESTION ? 0 : 256));
+    }
+  }
+}
+
 TEST(DecoderUtilTest, IsNoisyNumberToken) {
   Token token;
   // Non-number key

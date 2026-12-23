@@ -11,6 +11,7 @@
 #include "converter/converter_interface.h"
 #include "converter/segments.h"
 #include "mitsume/evidence.h"
+#include "protocol/config.pb.h"
 #include "request/conversion_request.h"
 
 namespace mozc::engine {
@@ -29,6 +30,8 @@ class MitsumeRanking {
   ~MitsumeRanking();
 
   const std::vector<std::string>& surfaces() const { return surfaces_; }
+  bool matched_local() const { return matched_local_; }
+  bool Current(const config::Config& config) const;
   bool Finish(const ConverterInterface& converter,
               const ConversionRequest& request, const mitsume::Evidence& scores,
               Segments& current);
@@ -37,6 +40,8 @@ class MitsumeRanking {
   struct State;
   explicit MitsumeRanking(std::unique_ptr<State> state);
   std::unique_ptr<State> state_;
+  std::shared_ptr<const LocalLexiconScope> scope_;
+  bool matched_local_ = false;
   std::vector<std::string> surfaces_;
 };
 }  // namespace mozc::engine

@@ -1903,6 +1903,8 @@ TEST_F(MozcImkInputControllerTest,
 
   EXPECT_TRUE(SendKeyEvent(kVK_Tab, controller_, mock_client_));
 
+  EXPECT_FALSE(sendContext.local_lexicon_normal_input());
+  EXPECT_FALSE(sendContext.has_revision());
   ASSERT_TRUE(sendContext.has_input_field_type());
   EXPECT_EQ(sendContext.input_field_type(), commands::Context::PASSWORD);
   EXPECT_FALSE(sendContext.has_preceding_text());
@@ -2051,9 +2053,11 @@ TEST_F(MozcImkInputControllerTest, ZeroReportedLengthWithCaretUsesOnlyLeft) {
   EXPECT_CALL(*mock_mozc_client_, SendKeyWithContext(_, _, NotNull()))
       .WillOnce(DoAll(SaveArg<1>(&sent), SetArgPointee<2>(output), Return(true)));
   EXPECT_TRUE(SendKeyEvent(kVK_Tab, controller_, mock_client_));
-  EXPECT_EQ(sent.has_revision(), mitsume::MacNanoEnabled());
+  // A normal key carries focus identity even without a usable prefix.
+  EXPECT_TRUE(sent.local_lexicon_normal_input());
+  EXPECT_TRUE(sent.has_revision());
   EXPECT_EQ(sent.has_preceding_text(), mitsume::MacNanoEnabled());
-  if (sent.has_revision()) EXPECT_EQ(sent.preceding_text(), "食事の");
+  if (sent.has_preceding_text()) EXPECT_EQ(sent.preceding_text(), "食事の");
   EXPECT_EQ(sent.zenz_preceding_text(), "食事の");
   EXPECT_FALSE(sent.has_zenz_following_text());
   EXPECT_EQ([mock_client_ getCounter:"attributedSubstringFromRange:"],
@@ -2131,11 +2135,16 @@ TEST_F(MozcImkInputControllerTest, MitsumePrefixAndLiveRevision) {
   EXPECT_TRUE(SendKeyEvent(kVK_Tab, controller_, mock_client_));
   EXPECT_TRUE(SendKeyEvent(kVK_Space, controller_, mock_client_));
   EXPECT_EQ(first.preceding_text(), "食事の");
-  EXPECT_EQ(first.has_revision(), mitsume::MacNanoEnabled());
-  EXPECT_EQ(next.has_revision(), first.has_revision());
+  EXPECT_TRUE(first.local_lexicon_normal_input());
+  EXPECT_TRUE(next.local_lexicon_normal_input());
+  EXPECT_TRUE(first.has_revision());
+  EXPECT_TRUE(next.has_revision());
   EXPECT_EQ(next.revision(), first.revision());
-  EXPECT_EQ(next.has_preceding_text(), first.has_revision());
-  if (first.has_revision()) EXPECT_EQ(next.preceding_text(), first.preceding_text());
+  // Only Mitsume reuses the prefix while marked text is active.
+  EXPECT_EQ(next.has_preceding_text(), mitsume::MacNanoEnabled());
+  if (next.has_preceding_text()) {
+    EXPECT_EQ(next.preceding_text(), first.preceding_text());
+  }
   EXPECT_EQ([mock_client_ getCounter:"attributedSubstringFromRange:"], 1);
 
   marked.mutable_callback()->mutable_session_command()->set_type(
@@ -2145,7 +2154,10 @@ TEST_F(MozcImkInputControllerTest, MitsumePrefixAndLiveRevision) {
                                      _, NotNull()))
       .WillOnce(DoAll(SaveArg<1>(&callback), Return(false)));
   [controller_ processOutput:&marked client:mock_client_];
-  EXPECT_EQ(callback.has_revision(), first.has_revision());
+  EXPECT_TRUE(callback.has_revision());
+  EXPECT_FALSE(callback.local_lexicon_normal_input());
+  EXPECT_FALSE(callback.has_following_text());
+  EXPECT_FALSE(callback.has_zenz_following_text());
   EXPECT_EQ(callback.revision(), first.revision());
   EXPECT_FALSE(callback.has_preceding_text());
   EXPECT_FALSE(callback.has_zenz_preceding_text());
@@ -2154,7 +2166,9 @@ TEST_F(MozcImkInputControllerTest, MitsumePrefixAndLiveRevision) {
   [controller_ deactivateServer:mock_client_];
   [controller_ activateServer:mock_client_];
   EXPECT_TRUE(SendKeyEvent(kVK_Tab, controller_, mock_client_));
-  EXPECT_FALSE(after.has_revision());
+  EXPECT_TRUE(after.local_lexicon_normal_input());
+  EXPECT_TRUE(after.has_revision());
+  EXPECT_NE(after.revision(), first.revision());
   EXPECT_FALSE(after.has_preceding_text());
 }
 
@@ -2186,7 +2200,9 @@ TEST_F(MozcImkInputControllerTest, MitsumeVerifiedEmptySurroundings) {
   mock_client_.expectedRange = NSMakeRange(0, 0);
   ASSERT_TRUE(SendKeyEvent(kVK_Tab, controller_, mock_client_));
   EXPECT_EQ(empty.verified_empty_surroundings(), mitsume::MacNanoEnabled());
-  EXPECT_EQ(empty.has_revision(), mitsume::MacNanoEnabled());
+  // Normal-input focus identity is independent of Nano and text availability.
+  EXPECT_TRUE(empty.local_lexicon_normal_input());
+  EXPECT_TRUE(empty.has_revision());
   EXPECT_EQ(empty.has_preceding_text(), mitsume::MacNanoEnabled());
   EXPECT_TRUE(empty.preceding_text().empty());
   EXPECT_TRUE(empty.has_zenz_preceding_text());
@@ -2205,11 +2221,18 @@ TEST_F(MozcImkInputControllerTest, MitsumeVerifiedEmptySurroundings) {
   ASSERT_TRUE(SendKeyEvent(kVK_Tab, controller_, mock_client_));
   EXPECT_FALSE(start.verified_empty_surroundings());
   EXPECT_EQ(start.zenz_following_text(), "abc");
-  EXPECT_EQ(start.has_revision(), mitsume::MacNanoEnabled());
+  EXPECT_TRUE(start.local_lexicon_normal_input());
+  EXPECT_TRUE(start.has_revision());
+  EXPECT_EQ(start.revision(), empty.revision());
   mock_client_.expectedRange = NSMakeRange(NSNotFound, 0);
   ASSERT_TRUE(SendKeyEvent(kVK_Tab, controller_, mock_client_));
   EXPECT_FALSE(invalid.verified_empty_surroundings());
-  EXPECT_FALSE(invalid.has_revision());
+  EXPECT_TRUE(invalid.local_lexicon_normal_input());
+  EXPECT_TRUE(invalid.has_revision());
+  EXPECT_EQ(invalid.revision(), empty.revision());
+  EXPECT_FALSE(invalid.has_preceding_text());
+  EXPECT_FALSE(invalid.has_zenz_preceding_text());
+  EXPECT_FALSE(invalid.has_zenz_following_text());
 }
 
 TEST_F(MozcImkInputControllerTest, MitsumeLongDocumentStartNeedsNoSubstring) {
@@ -2254,25 +2277,36 @@ TEST_F(MozcImkInputControllerTest, MitsumeEmptyDocumentAndSecureTransition) {
       .WillOnce(DoAll(SaveArg<1>(&secure), SetArgPointee<2>(result), Return(true)))
       .WillOnce(DoAll(SaveArg<1>(&resumed), SetArgPointee<2>(result), Return(true)));
   EXPECT_TRUE(SendKeyEvent(kVK_Tab, controller_, mock_client_));
-  EXPECT_EQ(empty.has_revision(), mitsume::MacNanoEnabled());
+  EXPECT_TRUE(empty.local_lexicon_normal_input());
+  EXPECT_TRUE(empty.has_revision());
   EXPECT_EQ(empty.has_preceding_text(), mitsume::MacNanoEnabled());
   EXPECT_TRUE(empty.preceding_text().empty());
   mock_client_.expectedRange = NSMakeRange(NSNotFound, 0);
   EXPECT_TRUE(SendKeyEvent(kVK_Tab, controller_, mock_client_));
   EXPECT_FALSE(invalid.has_preceding_text());
-  EXPECT_FALSE(invalid.has_revision());
+  EXPECT_TRUE(invalid.local_lexicon_normal_input());
+  EXPECT_TRUE(invalid.has_revision());
+  EXPECT_EQ(invalid.revision(), empty.revision());
   controller_.secureEventInputStateForTest = 1;
   const auto reads = [mock_client_ getCounter:"selectedRange"];
   EXPECT_TRUE(SendKeyEvent(kVK_Tab, controller_, mock_client_));
   EXPECT_EQ(secure.input_field_type(), commands::Context::PASSWORD);
   EXPECT_FALSE(secure.verified_empty_surroundings());
+  EXPECT_FALSE(secure.local_lexicon_normal_input());
   EXPECT_FALSE(secure.has_revision());
+  EXPECT_FALSE(secure.has_following_text());
+  EXPECT_FALSE(secure.has_zenz_preceding_text());
+  EXPECT_FALSE(secure.has_zenz_following_text());
   EXPECT_FALSE(secure.has_preceding_text());
   EXPECT_EQ([mock_client_ getCounter:"selectedRange"], reads);
   mock_client_.expectedRange = NSMakeRange(0, 0);
   controller_.secureEventInputStateForTest = 0;
   EXPECT_TRUE(SendKeyEvent(kVK_Tab, controller_, mock_client_));
-  if (empty.has_revision()) EXPECT_NE(empty.revision(), resumed.revision());
+  EXPECT_TRUE(resumed.local_lexicon_normal_input());
+  EXPECT_TRUE(resumed.has_revision());
+  EXPECT_NE(empty.revision(), resumed.revision());
+  EXPECT_EQ(resumed.has_preceding_text(), mitsume::MacNanoEnabled());
+  EXPECT_TRUE(resumed.preceding_text().empty());
 }
 
 TEST_F(MozcImkInputControllerTest, fillSurroundingContext) {

@@ -104,6 +104,58 @@ bool IsValidReading(absl::string_view reading);
 // output of this function.
 std::string NormalizeReading(absl::string_view input);
 
+inline constexpr absl::string_view kHiddenCandidateDictionaryName = "非表示候補";
+
+enum class EntryPolicy {
+  kPersonal, kContext, kPin, kSuggest, kExpand, kSuppress,
+};
+
+inline bool SpecialPos(UserDictionary::PosType pos) {
+  return pos == UserDictionary::SUGGESTION_ONLY ||
+         pos == UserDictionary::ABBREVIATION ||
+         pos == UserDictionary::SUPPRESSION_WORD;
+}
+
+inline EntryPolicy PolicyOf(const UserDictionary::Entry& entry) {
+  switch (entry.pos()) {
+    case UserDictionary::SUGGESTION_ONLY: return EntryPolicy::kSuggest;
+    case UserDictionary::ABBREVIATION: return EntryPolicy::kExpand;
+    case UserDictionary::SUPPRESSION_WORD: return EntryPolicy::kSuppress;
+    default: return entry.contextual() ? EntryPolicy::kContext
+                                      : EntryPolicy::kPersonal;
+  }
+}
+
+inline UserDictionary::PosType GrammarOf(const UserDictionary::Entry& entry) {
+  if (!SpecialPos(entry.pos())) return entry.pos();
+  return entry.has_grammatical_pos() && !SpecialPos(entry.grammatical_pos())
+             ? entry.grammatical_pos() : UserDictionary::NOUN;
+}
+
+// Keep old special entries readable by older engines. Pinning is a separate
+// preference for a reading/surface; no pin operation is performed here.
+inline void SetPolicy(EntryPolicy policy, UserDictionary::PosType grammar,
+                      UserDictionary::Entry* entry) {
+  if (policy == EntryPolicy::kPin) return;  // Do not change the underlying row.
+  if (SpecialPos(grammar)) grammar = UserDictionary::NOUN;
+  auto pos = grammar;
+  switch (policy) {
+    case EntryPolicy::kSuggest: pos = UserDictionary::SUGGESTION_ONLY; break;
+    case EntryPolicy::kExpand: pos = UserDictionary::ABBREVIATION; break;
+    case EntryPolicy::kSuppress: pos = UserDictionary::SUPPRESSION_WORD; break;
+    default: break;
+  }
+  if (SpecialPos(pos)) {
+    if (entry->has_grammatical_pos() || !SpecialPos(entry->pos()) ||
+        grammar != UserDictionary::NOUN) entry->set_grammatical_pos(grammar);
+  } else {
+    entry->clear_grammatical_pos();
+  }
+  entry->set_pos(pos);
+  if (policy == EntryPolicy::kContext) entry->set_contextual(true);
+  else entry->clear_contextual();
+}
+
 // Returns the error status of the validity for the given entry.
 // The validation process is as follows:
 // - Checks the reading

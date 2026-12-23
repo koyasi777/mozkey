@@ -72,6 +72,7 @@ struct ExternalConversionSegment {
 class ConversionAlternatives {
  public:
   virtual ~ConversionAlternatives() = default;
+  virtual bool MatchedLocalLexicon() const { return false; }
   virtual void Enumerate(Segment& paths) const = 0;
   virtual bool MayResize(const ConversionRequest& request,
                          const Segments& preview) const = 0;
@@ -93,6 +94,27 @@ class ConverterInterface {
   [[nodiscard]]
   virtual bool StartConversion(const ConversionRequest& request,
                                Segments* segments) const = 0;
+
+  virtual bool IsSuppressedPair(absl::string_view, absl::string_view) const {
+    return false;
+  }
+  // Only foreground entry points can issue a scope. Internal conversions
+  // do not consult a global toggle or the permanent dictionary list.
+  virtual std::shared_ptr<const LocalLexiconScope> CaptureLocalScope(
+      const ConversionRequest&) const { return nullptr; }
+  virtual bool LocalScopeCurrent(const LocalLexiconScope&,
+                                 const config::Config&) const { return false; }
+
+  // Foreground conversion only. Nested conversions and predictors keep
+  // calling StartConversion. Other implementations retain existing behavior.
+  // Nonzero offset re-evaluates an explicit width change on a draft.
+  // Success means the draft was adopted. matched records actual node hits.
+  [[nodiscard]] virtual bool TryStartLocalConversion(
+      const ConversionRequest& request, Segments* segments,
+      bool* matched = nullptr, size_t segment_index = 0,
+      int resize_offset = 0) const {
+    return false;
+  }
 
   // Optional capability. A null result leaves the caller on the normal
   // conversion path, with no speculative state to publish.

@@ -32,6 +32,7 @@
 
 #include <cstddef>
 #include <functional>
+#include <memory>
 #include <string>
 #include <utility>
 #include <vector>
@@ -294,6 +295,8 @@ class InlineCallback : public DictionaryInterface::Callback {
   TokenHandler token_handler_;
 };
 
+class OrdinaryLexicon;
+
 class UserDictionaryInterface : public DictionaryInterface {
  public:
   virtual ~UserDictionaryInterface() = default;
@@ -330,6 +333,13 @@ class UserDictionaryInterface : public DictionaryInterface {
 
   // Returns the filename of user dictionary.
   virtual std::string GetFileName() const { return ""; }
+  // A single warning bit for the opt-in status view. No entry data.
+  virtual bool ContextEntriesSkipped() const { return false; }
+  // Non-owning identity of the entire user index, including suppression.
+  virtual std::weak_ptr<const void> UserIndexVersion() const { return {}; }
+  virtual std::shared_ptr<const OrdinaryLexicon> ContextLexicon() const {
+    return nullptr;
+  }
 };
 
 }  // namespace dictionary

@@ -61,14 +61,6 @@ mozc_qt_moc(
 )
 
 mozc_qt_moc(
-    name = "moc_find_dialog",
-    srcs = [
-        "find_dialog.h",
-    ],
-    outs = ["moc_find_dialog.cc"],
-)
-
-mozc_qt_moc(
     name = "moc_import_dialog",
     srcs = [
         "import_dialog.h",
@@ -90,14 +82,6 @@ mozc_qt_uic(
         "dictionary_tool.ui",
     ],
     outs = ["ui_dictionary_tool.h"],
-)
-
-mozc_qt_uic(
-    name = "uic_find_dialog",
-    srcs = [
-        "find_dialog.ui",
-    ],
-    outs = ["ui_find_dialog.h"],
 )
 
 mozc_qt_uic(
@@ -126,13 +110,13 @@ mozc_cc_qt_library(
     srcs = [
         "dictionary_content_table_widget.cc",
         "dictionary_tool.cc",
+        "dictionary_files.cc",
+        "dictionary_browser.cc",
         "dictionary_tool_libmain.cc",
-        "find_dialog.cc",
         "import_dialog.cc",
         "zero_width_splitter.cc",
         ":moc_dictionary_content_table_widget",
         ":moc_dictionary_tool",
-        ":moc_find_dialog",
         ":moc_import_dialog",
         ":moc_zero_width_splitter",
         ":qrc_dictionary_tool",
@@ -140,11 +124,9 @@ mozc_cc_qt_library(
     hdrs = [
         "dictionary_content_table_widget.h",
         "dictionary_tool.h",
-        "find_dialog.h",
         "import_dialog.h",
         "zero_width_splitter.h",
         ":uic_dictionary_tool",
-        ":uic_find_dialog",
         ":uic_import_dialog",
     ],
     deps = [
@@ -161,12 +143,18 @@ mozc_cc_qt_library(
         "//config:config_handler",
         "//config:external_dictionary_config",
         "//data_manager:pos_list_provider",
+        "//config:local_lexicon_config",
+        "//config:local_lexicon_id",
+        "//dictionary:dictionary_text",
+        "//dictionary:lexicon_tsv",
         "//dictionary:user_dictionary",
         "//dictionary:user_dictionary_importer",
         "//dictionary:user_dictionary_storage",
         "//dictionary:user_dictionary_util",
         "//dictionary:user_pos",
+        "//engine:pinned_candidate_store",
         "//gui/base:encoding_util",
+        "//gui/base:entry_behavior",
         "//gui/base:external_dictionary_settings_dialog",
         "//gui/base:gui_base",
         "//gui/base:msime_user_dictionary_importer",

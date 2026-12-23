@@ -4,6 +4,7 @@
 #include <atomic>
 #include <cstddef>
 #include <functional>
+#include <optional>
 #include <string>
 #include <thread>
 #include <vector>
@@ -14,6 +15,65 @@
 
 namespace mozc::engine {
 namespace {
+
+TEST(PinnedCandidateStoreTest, Phase12BatchPinsCheckSnapshot) {
+  auto dir = mozc::TempDirectory::Default().CreateTempDirectory();
+  ASSERT_TRUE(dir.ok());
+  const auto path = FileUtil::JoinPath(dir->path(), "pins.tsv");
+  PinnedCandidateStore tool(path), server(path);
+  PinnedCandidateStore::Entries additions = {{"はし", "橋"}, {"はこ", "箱"}};
+  ASSERT_TRUE(tool.PinBatchIfUnchanged(additions, {}));
+  const auto snapshot = tool.Snapshot();
+  ASSERT_TRUE(snapshot);
+  EXPECT_EQ(*snapshot, additions);
+  ASSERT_TRUE(server.Pin("はし", "端"));
+  EXPECT_FALSE(tool.PinBatchIfUnchanged(additions, *snapshot));
+  const auto next = tool.Snapshot();
+  ASSERT_TRUE(next);
+  EXPECT_EQ(next->at("はし"), "端");
+  additions["bad"] = "bad\tvalue";
+  EXPECT_FALSE(tool.PinBatchIfUnchanged(additions, *next));
+  EXPECT_EQ(tool.Snapshot(), next);
+}
+
+TEST(PinnedCandidateStoreTest, LexiconEditorRejectsStalePinChanges) {
+  auto dir = mozc::TempDirectory::Default().CreateTempDirectory();
+  ASSERT_TRUE(dir.ok());
+  const auto path = FileUtil::JoinPath(dir->path(), "pins.tsv");
+  PinnedCandidateStore tool(path);
+  PinnedCandidateStore server(path);
+  const auto empty = tool.Snapshot();
+  ASSERT_TRUE(empty);
+  EXPECT_TRUE(empty->empty());
+  ASSERT_TRUE(server.Pin("はし", "橋"));
+  EXPECT_FALSE(tool.PinIfUnchanged("はし", "端", std::nullopt));
+  const auto before = tool.Snapshot();
+  ASSERT_TRUE(before);
+  ASSERT_TRUE(before->contains("はし"));
+  EXPECT_EQ(before->at("はし"), "橋");
+  ASSERT_TRUE(server.Pin("はし", "箸"));
+  EXPECT_FALSE(tool.PinIfUnchanged("はし", "端", std::string("橋")));
+  EXPECT_FALSE(tool.Unpin("はし", "橋"));
+  ASSERT_TRUE(tool.PinIfUnchanged("はし", "端", std::string("箸")));
+  server.Invalidate();
+  EXPECT_EQ(server.Lookup("はし"), std::optional<std::string>("端"));
+  ASSERT_TRUE(tool.Unpin("はし", "端"));
+  server.Invalidate();
+  EXPECT_FALSE(server.Lookup("はし"));
+}
+
+TEST(PinnedCandidateStoreTest, LexiconEditorReadErrorNeverMeansEmpty) {
+  auto dir = mozc::TempDirectory::Default().CreateTempDirectory();
+  ASSERT_TRUE(dir.ok());
+  const auto path = FileUtil::JoinPath(dir->path(), "pins.tsv");
+  ASSERT_TRUE(FileUtil::SetContents(path, "invalid").ok());
+  PinnedCandidateStore tool(path);
+  EXPECT_FALSE(tool.Snapshot());
+  EXPECT_FALSE(tool.PinIfUnchanged("はし", "橋", std::nullopt));
+  const auto bytes = FileUtil::GetContents(path);
+  ASSERT_TRUE(bytes.ok());
+  EXPECT_EQ(*bytes, "invalid");
+}
 
 TEST(PinnedCandidateStoreTest, ReplacementPersistenceAndConditionalUnpin) {
   auto temp_dir = mozc::TempDirectory::Default().CreateTempDirectory();

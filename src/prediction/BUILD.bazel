@@ -806,6 +806,7 @@ mozc_cc_library(
         "//base:util",
         "//converter:attribute",
         "//converter:node_list_builder",
+        "//dictionary:dictionary_impl",
         "//dictionary:dictionary_interface",
         "//dictionary:dictionary_token",
         "//engine:modules",
