@@ -480,7 +480,7 @@ TEST_F(LexiconFileTest, LexiconPredictionScopeCannotAuthorizeConversion) {
   ASSERT_NO_FATAL_FAILURE(Start());
   const auto converter = engine_->GetConverter();
   const auto prediction = ConversionRequestBuilder().SetContext(context_)
-      .SetRequestType(RequestType::PREDICTION).SetConfigView(config_)
+      .SetConfigView(config_).SetRequestType(RequestType::PREDICTION)
       .SetKey("ぬめれそぬめれそ").Build();
   const auto scope = converter->CaptureLocalScope(prediction);
   ASSERT_TRUE(scope);
