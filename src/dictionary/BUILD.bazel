@@ -281,7 +281,6 @@ mozc_cc_test(
     ],
     deps = [
         ":dictionary_impl",
-        "//request:options",
         ":dictionary_interface",
         ":dictionary_mock",
         ":dictionary_test_util",
@@ -299,6 +298,7 @@ mozc_cc_test(
         "//base/file:temp_dir",
         "//data_manager/testing:mock_data_manager",
         "//protocol:user_dictionary_storage_cc_proto",
+        "//request:options",
         "//testing:gunit_main",
         "//testing:mozctest",
         "@com_google_absl//absl/log:check",

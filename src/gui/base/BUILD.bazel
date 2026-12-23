@@ -46,12 +46,15 @@ package(default_visibility = ["//gui:__subpackages__"])
 
 mozc_cc_library(
     name = "encoding_util",
-    # Pure C++ codec. No Qt or GUI dependency in the dictionary worker.
-    visibility = ["//dictionary:__pkg__", "//gui:__subpackages__"],
     srcs = ["encoding_util.cc"],
     hdrs = [
         "encoding_util.h",
         "sjis_to_ucs2_table.h",
+    ],
+    # Pure C++ codec. No Qt or GUI dependency in the dictionary worker.
+    visibility = [
+        "//dictionary:__pkg__",
+        "//gui:__subpackages__",
     ],
     deps = [
         "//base:util",
@@ -97,8 +100,8 @@ mozc_cc_qt_library(
     name = "entry_behavior",
     hdrs = ["entry_behavior.h"],
     deps = [
-        "//config:local_lexicon_config",
         "//client:client_interface",
+        "//config:local_lexicon_config",
         "//dictionary:user_dictionary_util",
         "//dictionary:user_pos",
         "//protocol:config_cc_proto",
