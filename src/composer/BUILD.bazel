@@ -193,12 +193,36 @@ mozc_cc_test(
 )
 
 mozc_cc_library(
+    name = "key_display",
+    srcs = ["key_display.cc"],
+    hdrs = ["key_display.h"],
+    visibility = [
+        "//engine:__pkg__",
+        "//gui/config_dialog:__pkg__",
+        "//session:__pkg__",
+    ],
+    deps = ["//base:port"],
+)
+
+mozc_cc_test(
+    name = "key_display_test",
+    size = "small",
+    srcs = ["key_display_test.cc"],
+    deps = [
+        ":key_display",
+        "//base:port",
+        "//testing:gunit_main",
+    ],
+)
+
+mozc_cc_library(
     name = "key_event_util",
     srcs = ["key_event_util.cc"],
     hdrs = ["key_event_util.h"],
     visibility = [
         "//client:__pkg__",
         "//gui/config_dialog:__pkg__",
+        "//mac:__pkg__",
         "//session:__pkg__",
         "//win32/base:__pkg__",
     ],
@@ -231,6 +255,7 @@ mozc_cc_library(
     visibility = [
         "//client:__pkg__",
         "//gui/config_dialog:__pkg__",
+        "//mac:__pkg__",
         "//session:__pkg__",
         "//unix/emacs:__pkg__",
     ],

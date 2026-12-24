@@ -48,6 +48,9 @@ class KeyBindingFilter : public QObject {
 
   enum KeyState { DENY_KEY, ACCEPT_KEY, SUBMIT_KEY };
 
+  void SetBinding(const QString &binding);
+  QString GetBinding() const;
+
  protected:
   bool eventFilter(QObject *obj, QEvent *event) override;
 
@@ -71,6 +74,11 @@ class KeyBindingFilter : public QObject {
   QString modifier_required_key_;
   QString modifier_non_required_key_;
   QString unknown_key_;
+#ifdef __APPLE__
+  // The displayed text cannot be converted back to a keymap binding.
+  QString binding_;
+  QString command_key_name_;
+#endif
   QLineEdit *line_edit_;
   QPushButton *ok_button_;
 };
@@ -114,6 +122,7 @@ class KeyBindingEditor : public QDialog, private Ui::KeyBindingEditor {
   std::unique_ptr<key_binding_editor_internal::KeyBindingFilter> filter_;
   QComboBox *ctrl_side_combo_ = nullptr;
   QComboBox *shift_side_combo_ = nullptr;
+  QComboBox *command_side_combo_ = nullptr;
   bool updating_modifier_side_controls_ = false;
 };
 

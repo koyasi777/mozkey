@@ -30,17 +30,33 @@
 #ifndef MOZC_GUI_CONFIG_DIALOG_KEYBINDING_EDITOR_DELEGATE_H_
 #define MOZC_GUI_CONFIG_DIALOG_KEYBINDING_EDITOR_DELEGATE_H_
 
+#ifdef __APPLE__
+#include <QStyledItemDelegate>
+#else
 #include <QItemDelegate>
+#endif
 #include <QModelIndex>
 #include <QObject>
 
 namespace mozc {
 namespace gui {
 
-class KeyBindingEditorDelegate : public QItemDelegate {
+#ifdef __APPLE__
+// QStyledItemDelegate formats text for both painting and size hints without
+// changing the model data used by editing, validation and TSV export.
+using KeyBindingDelegateBase = QStyledItemDelegate;
+#else
+using KeyBindingDelegateBase = QItemDelegate;
+#endif
+
+class KeyBindingEditorDelegate : public KeyBindingDelegateBase {
   Q_OBJECT
  public:
   explicit KeyBindingEditorDelegate(QObject *parent = nullptr);
+
+#ifdef __APPLE__
+  QString displayText(const QVariant &value, const QLocale &locale) const override;
+#endif
 
   QWidget *createEditor(QWidget *parent, const QStyleOptionViewItem &option,
                         const QModelIndex &index) const override;

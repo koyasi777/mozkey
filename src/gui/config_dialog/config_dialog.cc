@@ -129,6 +129,8 @@
 #include "config/roman_table_presets.h"
 #include "gui/base/util.h"
 #include "gui/base/external_dictionary_settings_dialog.h"
+#include "composer/key_display.h"
+#include "gui/config_dialog/keybinding_label.h"
 #include "gui/config_dialog/keymap_editor.h"
 #include "gui/config_dialog/roman_table_editor.h"
 #include "protocol/config.pb.h"
@@ -349,6 +351,24 @@ ConfigDialog::ConfigDialog()
       initial_windows_ime_icon_style_(
           static_cast<int>(config::Config::WINDOWS_IME_ICON_DEFAULT)) {
   setupUi(this);
+#ifdef __APPLE__
+  // Only the first occurrence denotes a physical key. In the second
+  // sentence of the tooltip "Backspace" is a command name.
+  const auto localize_backspace = [](QString text) {
+    const QString key = QStringLiteral("Backspace");
+    const auto pos = text.indexOf(key);
+    if (pos >= 0) {
+      text.replace(pos, key.size(), KeyBindingLabel("Backspace"));
+    }
+    return text;
+  };
+  liveBackspaceReadingCheckBox->setText(
+      localize_backspace(liveBackspaceReadingCheckBox->text()));
+  liveBackspaceReadingCheckBox->setToolTip(
+      localize_backspace(liveBackspaceReadingCheckBox->toolTip()));
+  deleteLearningOnCommitUndoCheckBox->setToolTip(
+      localize_backspace(deleteLearningOnCommitUndoCheckBox->toolTip()));
+#endif  // __APPLE__
 
   // Both scrollable tabs must preserve the native tab-page background and
   // avoid stylesheets that can affect checkbox and separator rendering.
@@ -2356,10 +2376,10 @@ void ShowZenzFeedbackManagementDialog(QWidget* parent,
                              "mixed_japanese_ascii / sensitive_like などの"
                              "非可逆な文脈クラスだけを保存します。\n\n"
                              "【いつ採用として記録されるか】\n"
-                             "Zenz 補正が表示され、その補正結果を Enter や"
+                             "Zenz 補正が表示され、その補正結果を %1 や"
                              "句読点・記号の単打確定などでそのまま確定した場合、"
                              "採用候補として一時保留されます。"
-                             "その後、次の実テキスト入力までに Backspace / Escape / "
+                             "その後、次の実テキスト入力までに %2 / %3 / "
                              "Revert / Undo などで取り消されなかった場合だけ、"
                              "採用として保存されます。"
                              "また、表示された Zenz 補正を通常変換へ戻した後、または"
@@ -2368,7 +2388,7 @@ void ShowZenzFeedbackManagementDialog(QWidget* parent,
                              "hidden match は Zenz feedback の統計だけを更新し、通常 Mozc "
                              "履歴への追加学習は行いません。\n\n"
                              "【いつ却下として記録されるか】\n"
-                             "Zenz 補正が表示された後に Space や候補移動などで"
+                             "Zenz 補正が表示された後に %4 や候補移動などで"
                              "通常変換へ戻り、最終的に Zenz 補正とは異なる値で"
                              "確定された場合、その Zenz 補正は却下として保存されます。"
                              "自動ブロック中も、hidden Zenz 補正と同じ読み全体を"
@@ -2421,7 +2441,11 @@ void ShowZenzFeedbackManagementDialog(QWidget* parent,
                              "そのため、この画面でフィードバック学習データを削除しても、"
                              "通常の変換履歴にすでに反映された内容は削除されません。"
                              "通常の変換履歴を消したい場合は、設定画面の辞書タブ内にある"
-                             "学習履歴のクリアを使用してください。"));
+                             "学習履歴のクリアを使用してください。")
+                             .arg(KeyBindingLabel("Enter"),
+                                  KeyBindingLabel("Backspace"),
+                                  KeyBindingLabel("Escape"),
+                                  KeyBindingLabel("Space")));
                    });
 
   QHBoxLayout* search_layout = new QHBoxLayout;
@@ -4206,14 +4230,11 @@ void PaintRefinedCandidatePreview(
                                  QStringLiteral("勧める"),
                                  QStringLiteral("すすめる")};
   const QString description = QStringLiteral("ひらがな");
+  const QString label = QString::fromStdString(
+      key_display::DefaultCandidateActionLabel(suggestion));
 #ifdef __APPLE__
-  const QString label = suggestion
-      ? QStringLiteral("control+fn+deleteで履歴から削除")
-      : QString();
   constexpr int edge = 0;  // Native Mac layout has no extra body edge row.
 #else
-  const QString label = suggestion ? QStringLiteral("Ctrl+Delで履歴削除")
-                                   : QStringLiteral("Ctrl+Delで候補非表示");
   const int edge = suggestion ? appearance::kCompactBodyEdgePadding
                               : appearance::kBodyEdgePadding;
 #endif

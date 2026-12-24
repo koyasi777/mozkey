@@ -252,6 +252,8 @@ mozc_objc_test(
         ":mozc_imk_input_controller",
         "//base/mac:mac_util",
         "//client:client_mock",
+        "//composer:key_event_util",
+        "//composer:key_parser",
         "//mitsume:mac_runtime",
         "//protocol:candidate_window_cc_proto",
         "//renderer:renderer_interface",
@@ -299,6 +301,7 @@ mozc_objc_library(
         ":init_specialcharmap",
     ],
     deps = [
+        "//composer:key_event_util",
         "//protocol:commands_cc_proto",
         "@com_google_absl//absl/base",
         "@com_google_absl//absl/log",
@@ -313,6 +316,8 @@ mozc_objc_test(
     deps = [
         ":keycode_map",
         "//base/protobuf:text_format",
+        "//composer:key_event_util",
+        "//composer:key_parser",
         "//protocol:commands_cc_proto",
         "//testing:gunit_main_objc",
     ],

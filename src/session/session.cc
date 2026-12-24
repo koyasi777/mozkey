@@ -53,6 +53,7 @@
 #include "base/util.h"
 #include "composer/composer.h"
 #include "composer/english_input_exceptions.h"
+#include "composer/key_display.h"
 #include "composer/key_event_util.h"
 #include "composer/table.h"
 #include "engine/engine_converter_interface.h"
@@ -1973,58 +1974,6 @@ ImeContext::State GetEffectiveStateForTestSendKey(const commands::KeyEvent& key,
   return state;
 }
 
-std::string AbbreviateCandidateActionKeyToken(absl::string_view token) {
-  if (token == "Control" || token == "control" || token == "Ctrl" ||
-      token == "ctrl") {
-    return "Ctrl";
-  }
-  if (token == "Delete" || token == "delete") {
-    return "Del";
-  }
-  if (token == "Backspace" || token == "backspace") {
-    return "Bksp";
-  }
-  if (token == "Escape" || token == "escape") {
-    return "Esc";
-  }
-  if (token == "Insert" || token == "insert") {
-    return "Ins";
-  }
-  if (token == "PageUp" || token == "pageup") {
-    return "PgUp";
-  }
-  if (token == "PageDown" || token == "pagedown") {
-    return "PgDn";
-  }
-  return std::string(token);
-}
-
-std::string FormatCandidateActionKeyLabel(absl::string_view key_name) {
-  std::string result;
-  size_t begin = 0;
-  while (begin < key_name.size()) {
-    while (begin < key_name.size() && key_name[begin] == ' ') {
-      ++begin;
-    }
-    if (begin == key_name.size()) {
-      break;
-    }
-
-    size_t end = key_name.find(' ', begin);
-    if (end == absl::string_view::npos) {
-      end = key_name.size();
-    }
-
-    if (!result.empty()) {
-      result.push_back('+');
-    }
-    result.append(
-        AbbreviateCandidateActionKeyToken(key_name.substr(begin, end - begin)));
-    begin = end + 1;
-  }
-  return result;
-}
-
 void MergeCommandResult(const commands::Result& step_result,
                         commands::Result* accumulated_result) {
   if (!accumulated_result->has_key() && !accumulated_result->has_value()) {
@@ -2393,6 +2342,7 @@ bool Session::SendCommand(commands::Command* command) {
         break;
     }
     SetTransliterationPresentationScope(command);
+    AttachMacCommandBindings(command);
     MaybeSetUndoStatus(command);
     return result;
   }
@@ -2517,11 +2467,18 @@ bool Session::SendCommand(commands::Command* command) {
   }
 
   SetTransliterationPresentationScope(command);
+  AttachMacCommandBindings(command);
   MaybeSetUndoStatus(command);
   return result;
 }
 
 bool Session::TestSendKey(commands::Command* command) {
+  const auto& input = command->input();
+  if (KeyEventUtil::HasMacCommand(KeyEventUtil::GetModifiers(input.key()))) {
+    command->mutable_output()->set_consumed(
+        CanHandleMacCommand(input.key(), input.context()));
+    return true;
+  }
   UpdateTime();
   UpdatePreferences(command);
   TransformInput(command->mutable_input());
@@ -2673,6 +2630,14 @@ void Session::UpdateCompositionDirection(const commands::Context& context) {
 }
 
 bool Session::SendKey(commands::Command* command) {
+  // A binding can disappear while the previous preedit is on screen. Decline
+  // before touching live conversion, learning, undo, or deferred sequences.
+  const auto& input = command->input();
+  if (KeyEventUtil::HasMacCommand(KeyEventUtil::GetModifiers(input.key())) &&
+      !CanHandleMacCommand(input.key(), input.context())) {
+    command->mutable_output()->set_consumed(false);
+    return true;
+  }
   const auto previous_ticket = pending_mitsume_ ? pending_mitsume_->ticket : 0;
   // With a TSF caret inside the composition, preceding_text can end in
   // the previous *display*, e.g. 車ｓｈ while the composer holds しゃｓｈ.
@@ -2768,6 +2733,7 @@ bool Session::SendKey(commands::Command* command) {
   }
 
   SetTransliterationPresentationScope(command);
+  AttachMacCommandBindings(command);
   MaybeSetUndoStatus(command);
   return result;
 }
@@ -3520,8 +3486,8 @@ bool HaveSamePassiveSuggestionCandidates(
     const commands::CandidateWindow& rhs);
 }  // namespace
 
-bool Session::SendKeyCompositionState(commands::Command* command) {
-  keymap::CommandSequence command_sequence;
+bool Session::LookupComposition(const commands::KeyEvent& key,
+                                keymap::CommandSequence* sequence) const {
   const keymap::KeyMapManager* keymap = &context_->GetKeyMapManager();
   // During delayed live conversion, the real converter may still have an
   // obsolete SUGGESTION state.  Select the keymap from the visible window.
@@ -3530,14 +3496,14 @@ bool Session::SendKeyCompositionState(commands::Command* command) {
           ? IsPassiveLiveSuggestionCandidateWindow(
                 pending_live_conversion_suggestion_candidate_window_)
           : context_->converter().CheckState(EngineConverterInterface::SUGGESTION);
-  const bool result =
-      has_visible_suggestion
-          ? keymap->GetCommandSequenceSuggestion(command->input().key(),
-                                                 &command_sequence)
-          : keymap->GetCommandSequenceComposition(command->input().key(),
-                                                  &command_sequence);
+  return has_visible_suggestion
+             ? keymap->GetCommandSequenceSuggestion(key, sequence)
+             : keymap->GetCommandSequenceComposition(key, sequence);
+}
 
-  if (!result &&
+bool Session::SendKeyCompositionState(commands::Command* command) {
+  keymap::CommandSequence command_sequence;
+  if (!LookupComposition(command->input().key(), &command_sequence) &&
       !TryUnboundCapsShiftText(*context_, command, &command_sequence)) {
     return DoNothing(command);
   }
@@ -3576,6 +3542,86 @@ bool Session::IsLiveCompositionConversion() const {
          context_->GetConfig().use_live_conversion();
 }
 
+bool Session::LookupConversion(const commands::KeyEvent& key, bool is_prediction,
+                               bool live_keymap_active, bool zenz_visible,
+                               bool* specialized,
+                               keymap::CommandSequence* sequence) const {
+  const keymap::KeyMapManager* keymap = &context_->GetKeyMapManager();
+  *specialized = false;
+  bool result = false;
+  if (is_prediction) {
+    result = keymap->GetCommandSequencePrediction(key, sequence);
+  } else if (zenz_visible && live_keymap_active) {
+    result = keymap->GetCommandSequenceZenzLiveConversion(key, sequence, specialized);
+  } else if (zenz_visible) {
+    result = keymap->GetCommandSequenceZenzConversion(key, sequence, specialized);
+  } else if (live_keymap_active) {
+    result = keymap->GetCommandSequenceLiveConversion(key, sequence, specialized);
+  } else {
+    result = keymap->GetCommandSequenceConversion(key, sequence);
+  }
+
+  // Resolve keys against the visible interaction target, not merely the
+  // underlying CONVERSION state.  A specialized LiveConversion/ZenzConversion
+  // rule still wins; a passive Suggestion action overrides the ordinary
+  // Conversion fallback while that suggestion is visible.
+  //
+  // Only single-step, suggestion-specific actions cross this state boundary.
+  // Other keys (including Space and Backspace), and custom multi-step macros,
+  // keep their ordinary conversion semantics.
+  if (live_keymap_active && !is_prediction && !*specialized &&
+      IsPassiveLiveSuggestionCandidateWindow(
+          live_conversion_suggestion_candidate_window_)) {
+    keymap::CommandSequence suggestion_sequence;
+    if (keymap->GetCommandSequenceExplicitSuggestion(
+            key, &suggestion_sequence) &&
+        suggestion_sequence.size() == 1 &&
+        (suggestion_sequence.front() == "CommitFirstSuggestion" ||
+         suggestion_sequence.front() == "PredictAndConvert")) {
+      *sequence = std::move(suggestion_sequence);
+      result = true;
+    }
+  }
+
+  return result;
+}
+
+bool Session::CanHandleMacCommand(const commands::KeyEvent& key,
+                                  const commands::Context& context) const {
+  if (!KeyEventUtil::IsMacCommandChord(key) || key.has_activated() ||
+      context.is_private_input() ||
+      context.input_field_type() != commands::Context::NORMAL ||
+      context_->composer().GetInputFieldType() != commands::Context::NORMAL ||
+      context_->client_context().is_private_input() ||
+      context_->client_context().input_field_type() != commands::Context::NORMAL) {
+    return false;
+  }
+  keymap::CommandSequence sequence;
+  if (context_->state() == ImeContext::COMPOSITION) {
+    return LookupComposition(key, &sequence) && !sequence.empty();
+  }
+  if (context_->state() != ImeContext::CONVERSION) return false;
+  bool specialized = false;
+  return LookupConversion(
+             key, context_->converter().CheckState(EngineConverterInterface::PREDICTION),
+             IsLiveCompositionConversion(), HasVisibleZenzLiveCorrection(),
+             &specialized, &sequence) &&
+         !sequence.empty();
+}
+
+void Session::AttachMacCommandBindings(commands::Command* command) const {
+  auto* output = command->mutable_output();
+  output->clear_mac_command_binding();
+  if (!output->consumed() || output->preedit().segment_size() == 0) return;
+  // Empty by default. Only configured chords need lookup, never all letters.
+  for (const auto& [info, key] :
+       context_->GetKeyMapManager().mac_command_bindings()) {
+    if (CanHandleMacCommand(key, command->input().context())) {
+      output->add_mac_command_binding(info);
+    }
+  }
+}
+
 bool Session::SendKeyConversionState(commands::Command* command) {
   keymap::CommandSequence command_sequence;
   const keymap::KeyMapManager* keymap = &context_->GetKeyMapManager();
@@ -3587,46 +3633,9 @@ bool Session::SendKeyConversionState(commands::Command* command) {
   const bool live_keymap_active = IsLiveCompositionConversion();
   const bool zenz_visible = HasVisibleZenzLiveCorrection();
   bool specialized_override = false;
-  bool result = false;
-  if (is_prediction) {
-    result = keymap->GetCommandSequencePrediction(command->input().key(),
-                                                 &command_sequence);
-  } else if (zenz_visible && live_keymap_active) {
-    result = keymap->GetCommandSequenceZenzLiveConversion(
-        command->input().key(), &command_sequence, &specialized_override);
-  } else if (zenz_visible) {
-    result = keymap->GetCommandSequenceZenzConversion(
-        command->input().key(), &command_sequence, &specialized_override);
-  } else if (live_keymap_active) {
-    result = keymap->GetCommandSequenceLiveConversion(
-        command->input().key(), &command_sequence, &specialized_override);
-  } else {
-    result = keymap->GetCommandSequenceConversion(command->input().key(),
-                                                  &command_sequence);
-  }
-
-  // Resolve keys against the visible interaction target, not merely the
-  // underlying CONVERSION state.  A specialized LiveConversion/ZenzConversion
-  // rule still wins; a passive Suggestion action overrides the ordinary
-  // Conversion fallback while that suggestion is visible.
-  //
-  // Only single-step, suggestion-specific actions cross this state boundary.
-  // Other keys (including Space and Backspace), and custom multi-step macros,
-  // keep their ordinary conversion semantics.
-  if (live_keymap_active && !is_prediction && !specialized_override &&
-      IsPassiveLiveSuggestionCandidateWindow(
-          live_conversion_suggestion_candidate_window_)) {
-    keymap::CommandSequence suggestion_sequence;
-    if (keymap->GetCommandSequenceExplicitSuggestion(
-            command->input().key(), &suggestion_sequence) &&
-        suggestion_sequence.size() == 1 &&
-        (suggestion_sequence.front() == "CommitFirstSuggestion" ||
-         suggestion_sequence.front() == "PredictAndConvert")) {
-      command_sequence = std::move(suggestion_sequence);
-      result = true;
-    }
-  }
-
+  bool result = LookupConversion(
+      command->input().key(), is_prediction, live_keymap_active, zenz_visible,
+      &specialized_override, &command_sequence);
   if (!result) {
     result = TryUnboundCapsShiftText(*context_, command, &command_sequence);
   }
@@ -12423,18 +12432,13 @@ void Session::MaybeUpdateCandidateActionFooter(
   // Keep the compact action footer free of the legacy logo area.
   footer->set_logo_visible(false);
   if (bindings.empty()) {
-    // EngineOutput historically emits a fixed Ctrl+Del instruction.  The
-    // final Session output must not advertise an action that is unreachable
-    // in the active keymap.
+    // Do not advertise the engine fallback when the action is unbound.
     footer->clear_label();
     return;
   }
 
-  const std::string key_label =
-      FormatCandidateActionKeyLabel(bindings.front());
   footer->set_label(
-      absl::StrCat(key_label,
-                   deletable ? "で履歴削除" : "で候補非表示"));
+      key_display::CandidateActionLabel(bindings.front(), deletable));
 }
 
 void Session::OutputMode(commands::Command* command) const {

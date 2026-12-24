@@ -185,6 +185,7 @@ KeyMapManager::KeyMapManager(const config::Config& config) {
 }
 
 void KeyMapManager::Reset() {
+  mac_command_bindings_.clear();
   keymap_direct_.Clear();
   keymap_precomposition_.Clear();
   keymap_composition_.Clear();
@@ -400,6 +401,31 @@ bool KeyMapManager::AddCommand(const std::string& state_name,
     return false;
   }
 
+  const bool mac_command =
+      KeyEventUtil::HasMacCommand(KeyEventUtil::GetModifiers(key_event));
+  if (mac_command) {
+    if (!KeyEventUtil::IsMacCommandChord(key_event) ||
+        state_name == "Direct" || state_name == "DirectInput" ||
+        state_name == "Precomposition" || state_name == "ZeroQuerySuggestion") {
+      return false;
+    }
+    for (const auto& step : command_sequence) {
+      if (step == "InsertCharacter" || step == "EditInsert") return false;
+    }
+  }
+  const auto add_rule = [&](auto& map, auto command) {
+    const bool added =
+        map.AddRule(key_event, command, command_sequence, key_event_name);
+    if (added && mac_command) {
+      KeyInformation info;
+      if (KeyEventUtil::GetKeyInformation(key_event, &info)) {
+        mac_command_bindings_.try_emplace(info, key_event);
+      }
+    }
+    // Preserve existing handling of non-Command rules.
+    return !mac_command || added;
+  };
+
   const std::string& first_command_name = command_sequence.front();
 
   if (state_name == "DirectInput" || state_name == "Direct") {
@@ -408,9 +434,7 @@ bool KeyMapManager::AddCommand(const std::string& state_name,
       return false;
     }
 
-    keymap_direct_.AddRule(key_event, command, command_sequence,
-                           key_event_name);
-    return true;
+    return add_rule(keymap_direct_, command);
   }
 
   if (state_name == "Precomposition") {
@@ -419,9 +443,7 @@ bool KeyMapManager::AddCommand(const std::string& state_name,
       return false;
     }
 
-    keymap_precomposition_.AddRule(key_event, command, command_sequence,
-                                    key_event_name);
-    return true;
+    return add_rule(keymap_precomposition_, command);
   }
 
   if (state_name == "Composition") {
@@ -430,9 +452,7 @@ bool KeyMapManager::AddCommand(const std::string& state_name,
       return false;
     }
 
-    keymap_composition_.AddRule(key_event, command, command_sequence,
-                                 key_event_name);
-    return true;
+    return add_rule(keymap_composition_, command);
   }
 
   if (state_name == "Conversion") {
@@ -441,9 +461,7 @@ bool KeyMapManager::AddCommand(const std::string& state_name,
       return false;
     }
 
-    keymap_conversion_.AddRule(key_event, command, command_sequence,
-                                key_event_name);
-    return true;
+    return add_rule(keymap_conversion_, command);
   }
 
   if (state_name == "LiveConversion") {
@@ -452,9 +470,7 @@ bool KeyMapManager::AddCommand(const std::string& state_name,
       return false;
     }
 
-    keymap_live_conversion_.AddRule(key_event, command, command_sequence,
-                                    key_event_name);
-    return true;
+    return add_rule(keymap_live_conversion_, command);
   }
 
   if (state_name == "ZenzConversion") {
@@ -463,9 +479,7 @@ bool KeyMapManager::AddCommand(const std::string& state_name,
       return false;
     }
 
-    keymap_zenz_conversion_.AddRule(key_event, command, command_sequence,
-                                    key_event_name);
-    return true;
+    return add_rule(keymap_zenz_conversion_, command);
   }
 
   if (state_name == "ZeroQuerySuggestion") {
@@ -474,9 +488,7 @@ bool KeyMapManager::AddCommand(const std::string& state_name,
       return false;
     }
 
-    keymap_zero_query_suggestion_.AddRule(
-        key_event, command, command_sequence, key_event_name);
-    return true;
+    return add_rule(keymap_zero_query_suggestion_, command);
   }
 
   if (state_name == "Suggestion") {
@@ -485,9 +497,7 @@ bool KeyMapManager::AddCommand(const std::string& state_name,
       return false;
     }
 
-    keymap_suggestion_.AddRule(key_event, command, command_sequence,
-                                key_event_name);
-    return true;
+    return add_rule(keymap_suggestion_, command);
   }
 
   if (state_name == "Prediction") {
@@ -496,9 +506,7 @@ bool KeyMapManager::AddCommand(const std::string& state_name,
       return false;
     }
 
-    keymap_prediction_.AddRule(key_event, command, command_sequence,
-                                key_event_name);
-    return true;
+    return add_rule(keymap_prediction_, command);
   }
 
   return false;

@@ -51,6 +51,7 @@
 #include <QJsonObject>
 #include <QJsonParseError>
 #include <QJsonValue>
+#include <QKeySequence>
 #include <QLabel>
 #include <QLineEdit>
 #include <QMenu>
@@ -565,11 +566,22 @@ int RunEditor() {
   dialog.setWindowTitle(QString::fromUtf8("英字表記辞書の管理"));
   dialog.resize(880, 550);
   auto* layout = new QVBoxLayout(&dialog);
+  // Table selection uses Qt's native application shortcuts, independent
+  // of the IME keymap (where Ctrl means physical Control even on macOS).
+#ifdef __APPLE__
+  const QString selection_keys = QStringLiteral("command / shift");
+  const QString select_all =
+      QKeySequence(QKeySequence::SelectAll).toString(QKeySequence::NativeText);
+#else
+  const QString selection_keys = QStringLiteral("Ctrl / Shift");
+  const QString select_all = QStringLiteral("Ctrl+A");
+#endif
   auto* explanation = new QLabel(
       QString::fromUtf8("登録した小文字の打鍵列に対して優先表記を指定します。"
                         "新規追加は［自動英字化］です。"
                         "後続の英字で別の単語になる場合は［候補のみ］も選べます。"
-                        "Ctrl / Shift で複数行選択、列見出しで並び替えができます。"),
+                        "%1 で複数行選択、列見出しで並び替えができます。")
+          .arg(selection_keys),
       &dialog);
   explanation->setWordWrap(true);
   layout->addWidget(explanation);
@@ -627,7 +639,8 @@ int RunEditor() {
       QString::fromUtf8("英字表記辞書を完全に初期化"), &dialog);
   auto* remove = new QPushButton(QString::fromUtf8("選択行を削除"), &dialog);
   remove->setToolTip(QString::fromUtf8(
-      "Ctrl / Shift で複数行を選択できます。Ctrl+A で全行選択できます。"));
+      "%1 で複数行を選択できます。%2 で全行選択できます。")
+                         .arg(selection_keys, select_all));
   auto* import_button = new QPushButton(QString::fromUtf8("インポート"), &dialog);
   auto* export_button = new QPushButton(QString::fromUtf8("エクスポート"), &dialog);
   for (auto* button : {add, recommended, remove, import_button,

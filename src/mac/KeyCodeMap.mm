@@ -29,10 +29,13 @@
 
 #import "mac/KeyCodeMap.h"
 
+#include <algorithm>
 #include <map>
 
 #import <Carbon/Carbon.h>
+#import <IOKit/hidsystem/ev_keymap.h>
 
+#include "composer/key_event_util.h"
 #include "protocol/commands.pb.h"
 
 using mozc::commands::KeyEvent;
@@ -44,6 +47,56 @@ using mozc::commands::KeyEvent;
 #include "mac/init_specialkeymap.h"
 
 static const unichar kYenMark = 0xA5;
+
+namespace {
+constexpr NSUInteger kShiftSides = NX_DEVICELSHIFTKEYMASK | NX_DEVICERSHIFTKEYMASK;
+constexpr NSUInteger kGestureFlags =
+    NSEventModifierFlagShift | NSEventModifierFlagControl | NSEventModifierFlagOption;
+
+NSUInteger ShiftSideForKey(unsigned short code) {
+  if (code == kVK_Shift) return NX_DEVICELSHIFTKEYMASK;
+  if (code == kVK_RightShift) return NX_DEVICERSHIFTKEYMASK;
+  return 0;
+}
+
+constexpr NSUInteger kCommandSides = NX_DEVICELCMDKEYMASK | NX_DEVICERCMDKEYMASK;
+constexpr NSUInteger kChordKeys = NSEventModifierFlagCommand | NSEventModifierFlagShift;
+constexpr NSUInteger kAllowedChord = kChordKeys | NSEventModifierFlagCapsLock;
+
+// IMK can retain the virtual key code in flagsChanged while stripping both
+// device-specific masks. Only accept an uninterrupted sequence of presses.
+NSUInteger ChordPress(NSUInteger previous, unsigned short code, NSUInteger flags) {
+  const NSUInteger shift = ShiftSideForKey(code);
+  const NSUInteger command = code == kVK_Command ? NX_DEVICELCMDKEYMASK
+                             : code == kVK_RightCommand ? NX_DEVICERCMDKEYMASK : 0;
+  if ((!shift && !command) ||
+      (flags & NSEventModifierFlagDeviceIndependentFlagsMask & ~kAllowedChord)) {
+    return 0;
+  }
+  // Some clients deliver the same flagsChanged twice before a single key-down.
+  // Merging a repeated side is idempotent. Opposite sides are still ambiguous,
+  // and every notification must agree with the current modifier flags.
+  const NSUInteger sides = previous | command | shift;
+  if ((sides & kCommandSides) == kCommandSides || (sides & kShiftSides) == kShiftSides) {
+    return 0;
+  }
+  if (!!(flags & NSEventModifierFlagCommand) != !!(sides & kCommandSides) ||
+      !!(flags & NSEventModifierFlagShift) != !!(sides & kShiftSides)) return 0;
+  for (NSUInteger mask : {kCommandSides, kShiftSides}) {
+    if ((flags & mask) && (flags & mask) != (sides & mask)) return 0;
+  }
+  return sides;
+}
+
+NSUInteger ChordFlags(NSUInteger flags, NSUInteger pending) {
+  if (!(pending & kCommandSides) || !(flags & NSEventModifierFlagCommand) ||
+      !!(flags & NSEventModifierFlagShift) != !!(pending & kShiftSides)) return flags;
+  for (NSUInteger mask : {kCommandSides, kShiftSides}) {
+    if ((flags & mask) && (flags & mask) != (pending & mask)) return flags;
+  }
+  return flags | pending;
+}
+}  // namespace
 
 @interface KeyCodeMap ()
 // Extract Mac modifier flag bits from |flags| and set them into
@@ -77,6 +130,8 @@ static const unichar kYenMark = 0xA5;
 - (void)addModifierFlags:(NSUInteger)flags toMozcKeyEvent:(KeyEvent *)keyEvent {
   if ((flags & NSEventModifierFlagShift)) {
     keyEvent->add_modifier_keys(KeyEvent::SHIFT);
+    if (flags & NX_DEVICELSHIFTKEYMASK) keyEvent->add_modifier_keys(KeyEvent::LEFT_SHIFT);
+    if (flags & NX_DEVICERSHIFTKEYMASK) keyEvent->add_modifier_keys(KeyEvent::RIGHT_SHIFT);
   }
   if (flags & NSEventModifierFlagControl) {
     keyEvent->add_modifier_keys(KeyEvent::CTRL);
@@ -87,15 +142,56 @@ static const unichar kYenMark = 0xA5;
 }
 
 - (void)resetModifierState {
+  pendingChordSides_ = 0;
+  chordAmbiguous_ = NO;
   modifierFlags_ = 0;
+  heldShiftSides_ = 0;
   shiftUsedByKey_ = NO;
+  suppressGesture_ = NO;
+  lastWasCommandOnly_ = NO;
 }
 
 - (BOOL)handleModifierFlagsChange:(NSEvent *)event toMozcKeyEvent:(KeyEvent *)keyEvent {
-  NSUInteger newFlags = [event modifierFlags];
-  // Clear unused modifier flag bits.
-  newFlags = newFlags &
-             (NSEventModifierFlagShift | NSEventModifierFlagControl | NSEventModifierFlagOption);
+  const NSUInteger flags = [event modifierFlags];
+  const NSUInteger newFlags = flags & kGestureFlags;
+  const unsigned short code = [event keyCode];
+  // A client may deliver Command+letter but omit Command up. Only an
+  // unambiguous new Shift press can leave suppression without seeing all-up.
+  // A remaining Shift from Command+Shift is not a new press.
+  const NSUInteger side = ShiftSideForKey(code);
+  if (lastWasCommandOnly_ && side && newFlags == NSEventModifierFlagShift &&
+      !(flags & NSEventModifierFlagCommand) &&
+      (!(flags & kShiftSides) || (flags & kShiftSides) == side)) {
+    [self resetModifierState];
+  }
+  // A menu may consume the non-modifier key before IMK sees it. Neither
+  // Command nor the remaining modifiers constitute a standalone gesture.
+  if (suppressGesture_ || (flags & NSEventModifierFlagCommand) ||
+      code == kVK_Command || code == kVK_RightCommand) {
+    [self resetModifierState];
+    lastWasCommandOnly_ = (flags & NSEventModifierFlagCommand) && !newFlags;
+    suppressGesture_ = (newFlags | (flags & NSEventModifierFlagCommand)) != 0;
+    return NO;
+  }
+
+  // Prefer sides reported by this event. With independent flags only, use
+  // the initial Shift press. Overlapping presses without side bits are
+  // ambiguous: never turn them into a single-side tap.
+  if (!(newFlags & NSEventModifierFlagShift)) {
+    heldShiftSides_ = 0;
+  } else if (flags & kShiftSides) {
+    heldShiftSides_ = flags & kShiftSides;
+  } else if (side) {
+    if (heldShiftSides_ && heldShiftSides_ != side) {
+      [self resetModifierState];
+      suppressGesture_ = YES;
+      return NO;
+    }
+    heldShiftSides_ = side;
+  }
+  if (heldShiftSides_ == kShiftSides && (modifierFlags_ & NSEventModifierFlagShift)) {
+    modifierFlags_ |= kShiftSides;
+  }
   // A key-down clears the pending tap. A subsequent flags snapshot with
   // Shift still held is not a second press. Do not re-arm a Shift tap
   // until we observe Shift up. Keep existing multi-modifier gestures.
@@ -111,7 +207,7 @@ static const unichar kYenMark = 0xA5;
     // 2. only control is released
     // 3. alt is newly pressed
     // At that time, modifierFlags_ should be shift+alt.
-    modifierFlags_ = newFlags;
+    modifierFlags_ = newFlags | heldShiftSides_;
   }
   // If new modifier key is not pressed (i.e. some keys are released),
   // we do not update |modifierFlags_| at that time.  |modifierFlags_|
@@ -130,6 +226,47 @@ static const unichar kYenMark = 0xA5;
   [self addModifierFlags:modifierFlags_ toMozcKeyEvent:keyEvent];
   modifierFlags_ = 0;
   return YES;
+}
+
+- (void)updateCommandBindings:(const mozc::commands::Output *)output {
+  pendingChordSides_ = 0;
+  chordAmbiguous_ = NO;
+  commandBindings_.clear();
+  if (output && output->consumed() && output->preedit().segment_size() > 0) {
+    const auto &bindings = output->mac_command_binding();
+    commandBindings_.assign(bindings.begin(), bindings.end());
+  }
+}
+
+- (BOOL)matchCommandChord:(NSEvent *)event toMozcKeyEvent:(KeyEvent *)keyEvent {
+  const NSUInteger flags = ChordFlags(event.modifierFlags, [event isARepeat] ? 0 : pendingChordSides_);
+  if (commandBindings_.empty() || event.type != NSEventTypeKeyDown ||
+      (flags & NSEventModifierFlagDeviceIndependentFlagsMask & ~kAllowedChord)) {
+    return NO;
+  }
+  NSString *chars = event.charactersIgnoringModifiers;
+  if (chars.length != 1) return NO;
+  unichar letter = [chars characterAtIndex:0];
+  if (letter >= 'A' && letter <= 'Z') letter += 'a' - 'A';
+  if (letter < 'a' || letter > 'z') return NO;
+
+  // A side-specific shortcut still requires an exact advertised match.
+  KeyEvent chord;
+  chord.set_key_code(letter);
+  chord.add_modifier_keys(KeyEvent::MAC_COMMAND);
+  const NSUInteger sides = flags & kCommandSides;
+  if (sides == NX_DEVICELCMDKEYMASK) chord.add_modifier_keys(KeyEvent::LEFT_MAC_COMMAND);
+  if (sides == NX_DEVICERCMDKEYMASK) chord.add_modifier_keys(KeyEvent::RIGHT_MAC_COMMAND);
+  [self addModifierFlags:flags toMozcKeyEvent:&chord];
+  if (!mozc::KeyEventUtil::IsMacCommandChord(chord)) return NO;
+  for (const auto info : mozc::KeyEventUtil::GetKeyInformationLookupCandidates(chord)) {
+    if (std::find(commandBindings_.begin(), commandBindings_.end(), info) !=
+        commandBindings_.end()) {
+      *keyEvent = chord;
+      return YES;
+    }
+  }
+  return NO;
 }
 
 - (BOOL)isModeSwitchingKey:(NSEvent *)event {
@@ -157,10 +294,35 @@ static const unichar kYenMark = 0xA5;
   // the case of input is symbol.
 
   if ([event type] == NSEventTypeFlagsChanged) {
-    return [self handleModifierFlagsChange:event toMozcKeyEvent:keyEvent];
+    // The tap recognizer resets itself during Command gestures. Capture the
+    // chord transition separately and restore only that state afterwards.
+    const NSUInteger flags = event.modifierFlags;
+    const bool tracking = !commandBindings_.empty() && (flags & kChordKeys);
+    const NSUInteger sides = tracking && !chordAmbiguous_
+                                 ? ChordPress(pendingChordSides_, event.keyCode, flags)
+                                 : 0;
+    const BOOL handled = [self handleModifierFlagsChange:event toMozcKeyEvent:keyEvent];
+    pendingChordSides_ = sides;
+    chordAmbiguous_ = tracking && !sides;
+    return handled;
   } else {
     modifierFlags_ = 0;
-    shiftUsedByKey_ = ([event modifierFlags] & NSEventModifierFlagShift) != 0;
+    const NSUInteger flags = [event modifierFlags];
+    lastWasCommandOnly_ = (flags & NSEventModifierFlagCommand) && !(flags & kGestureFlags);
+    shiftUsedByKey_ = (flags & NSEventModifierFlagShift) != 0;
+    if (!shiftUsedByKey_ || (flags & kShiftSides)) {
+      heldShiftSides_ = shiftUsedByKey_ ? flags & kShiftSides : 0;
+    }
+    if (flags & NSEventModifierFlagCommand) {
+      suppressGesture_ = YES;
+      const BOOL matched = [self matchCommandChord:event toMozcKeyEvent:keyEvent];
+      pendingChordSides_ = 0;
+      chordAmbiguous_ = YES;
+      return matched;
+    }
+    pendingChordSides_ = 0;
+    chordAmbiguous_ = NO;
+    if (!(flags & kGestureFlags)) suppressGesture_ = NO;
   }
 
   NSString *inputString = [event characters];
@@ -202,12 +364,6 @@ static const unichar kYenMark = 0xA5;
     }
   }
 
-  if (nsModifiers & NSEventModifierFlagCommand) {
-    // When command key is pressed, it is not a mozc key command.
-    // Just ignore.
-    return NO;
-  }
-
 #ifdef DEBUG
   // We enclose this logging with DEBUG explicitly because we found
   // that stringWithFormat is sometimes not trustworthy and DLOG(INFO)
@@ -221,7 +377,7 @@ static const unichar kYenMark = 0xA5;
     // don't put any modifiers.
     return YES;
   }
-  [self addModifierFlags:nsModifiers toMozcKeyEvent:keyEvent];
+  [self addModifierFlags:(nsModifiers | heldShiftSides_) toMozcKeyEvent:keyEvent];
   return YES;
 }
 

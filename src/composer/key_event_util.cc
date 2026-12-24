@@ -42,6 +42,9 @@ namespace {
 
 using ::mozc::commands::KeyEvent;
 
+constexpr uint32_t kCommandSides =
+    KeyEvent::LEFT_MAC_COMMAND | KeyEvent::RIGHT_MAC_COMMAND;
+constexpr uint32_t kCommandMask = KeyEvent::MAC_COMMAND | kCommandSides;
 constexpr uint32_t kAltMask =
     KeyEvent::ALT | KeyEvent::LEFT_ALT | KeyEvent::RIGHT_ALT;
 constexpr uint32_t kCtrlMask =
@@ -160,7 +163,7 @@ absl::InlinedVector<KeyEvent, 9> KeyEventUtil::GetKeyEventLookupCandidates(
   const auto append_side_variants = [&append_candidate](
                                         const KeyEvent& source_event) {
     const uint32_t modifiers = GetModifiers(source_event);
-    absl::InlinedVector<uint32_t, 3> side_modifier_masks;
+    absl::InlinedVector<uint32_t, 4> side_modifier_masks;
     if ((modifiers & (KeyEvent::LEFT_CTRL | KeyEvent::RIGHT_CTRL)) != 0) {
       side_modifier_masks.push_back(KeyEvent::LEFT_CTRL | KeyEvent::RIGHT_CTRL);
     }
@@ -171,6 +174,9 @@ absl::InlinedVector<KeyEvent, 9> KeyEventUtil::GetKeyEventLookupCandidates(
       side_modifier_masks.push_back(KeyEvent::LEFT_ALT | KeyEvent::RIGHT_ALT);
     }
 
+    if (modifiers & kCommandSides) {
+      side_modifier_masks.push_back(kCommandSides);
+    }
     const uint32_t combination_count = 1u << side_modifier_masks.size();
     for (size_t generalized_count = 0;
          generalized_count <= side_modifier_masks.size();
@@ -265,7 +271,7 @@ bool KeyEventUtil::KeyBindingPatternsOverlap(const KeyEvent& lhs,
       return false;
     }
   }
-  constexpr uint32_t kSideAwareModifierMask =
+  constexpr uint32_t kSideAwareModifierMask = kCommandMask |
       KeyEvent::CTRL | KeyEvent::LEFT_CTRL | KeyEvent::RIGHT_CTRL |
       KeyEvent::SHIFT | KeyEvent::LEFT_SHIFT | KeyEvent::RIGHT_SHIFT |
       KeyEvent::ALT | KeyEvent::LEFT_ALT | KeyEvent::RIGHT_ALT;
@@ -294,6 +300,8 @@ bool KeyEventUtil::KeyBindingPatternsOverlap(const KeyEvent& lhs,
                          KeyEvent::RIGHT_CTRL) &&
          family_overlaps(KeyEvent::SHIFT, KeyEvent::LEFT_SHIFT,
                          KeyEvent::RIGHT_SHIFT) &&
+         family_overlaps(KeyEvent::MAC_COMMAND, KeyEvent::LEFT_MAC_COMMAND,
+                         KeyEvent::RIGHT_MAC_COMMAND) &&
          family_overlaps(KeyEvent::ALT, KeyEvent::LEFT_ALT,
                          KeyEvent::RIGHT_ALT);
 }
@@ -306,7 +314,7 @@ void KeyEventUtil::NormalizeModifiers(const KeyEvent& key_event,
   // LEFT (or RIGHT) ctrl is set.
   // LEFT_CTRL (or others) is not handled on Japanese, so we remove these.
   constexpr uint32_t kIgnorableModifierMask =
-      (KeyEvent::CAPS | KeyEvent::LEFT_ALT | KeyEvent::RIGHT_ALT |
+      (kCommandSides | KeyEvent::CAPS | KeyEvent::LEFT_ALT | KeyEvent::RIGHT_ALT |
        KeyEvent::LEFT_CTRL | KeyEvent::RIGHT_CTRL | KeyEvent::LEFT_SHIFT |
        KeyEvent::RIGHT_SHIFT);
 
@@ -386,6 +394,9 @@ void KeyEventUtil::RemoveModifiers(const KeyEvent& key_event,
   DCHECK(new_key_event);
   *new_key_event = key_event;
 
+  if (HasMacCommand(remove_modifiers)) {
+    remove_modifiers |= kCommandSides;
+  }
   if (HasAlt(remove_modifiers)) {
     remove_modifiers |= KeyEvent::LEFT_ALT | KeyEvent::RIGHT_ALT;
   }
@@ -432,6 +443,21 @@ bool KeyEventUtil::MaybeGetKeyStub(const KeyEvent& key_event,
   }
 
   return true;
+}
+
+bool KeyEventUtil::HasMacCommand(uint32_t modifiers) {
+  return (modifiers & kCommandMask) != 0;
+}
+
+bool KeyEventUtil::IsMacCommandChord(const KeyEvent& key) {
+  const uint32_t mods = GetModifiers(key);
+  return !key.has_modifiers() && !key.has_special_key() &&
+         !key.has_key_string() && key.key_code() >= 'a' &&
+         key.key_code() <= 'z' && (mods & KeyEvent::MAC_COMMAND) &&
+         !(mods & ~(kCommandMask | kShiftMask)) &&
+         (mods & kCommandSides) != kCommandSides &&
+         (!(mods & kShiftMask) || (mods & KeyEvent::SHIFT)) &&
+         (mods & kShiftMask) != kShiftMask;
 }
 
 bool KeyEventUtil::HasAlt(uint32_t modifiers) {

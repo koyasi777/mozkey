@@ -33,6 +33,7 @@
 #import <Foundation/Foundation.h>
 
 #import "mac/KeyCodeMap.h"
+#import <IOKit/hidsystem/ev_keymap.h>
 
 #include <objc/objc-class.h>
 
@@ -47,11 +48,17 @@
 #include "absl/time/time.h"
 #include "base/mac/mac_util.h"
 #include "client/client_mock.h"
+#include "composer/key_event_util.h"
+#include "composer/key_parser.h"
 #include "mitsume/mac_runtime.h"
 #include "protocol/candidate_window.pb.h"
 #include "renderer/renderer_interface.h"
 #include "testing/gmock.h"
 #include "testing/gunit.h"
+
+@interface MozcImkInputController (CallbackTestAccess)
+- (void)dispatchSessionCommand:(const mozc::commands::SessionCommand *)command client:(id)sender;
+@end
 
 @interface MockIMKServer : NSObject <ServerCallback> {
   // The controller which accepts user's clicks
@@ -423,6 +430,249 @@ BOOL SendKeyEvent(unsigned short keyCode, MozcImkInputController *controller, Mo
                                           isARepeat:NO
                                             keyCode:keyCode];
   return [controller handleEvent:kanaKeyEvent client:client];
+}
+
+// Exercise the actual controller entry point, using no global event source.
+static NSEvent *ModifierReplayEvent(unsigned short code, NSEventModifierFlags flags,
+                                    NSString *characters = nil) {
+  return [NSEvent keyEventWithType:(characters ? NSEventTypeKeyDown : NSEventTypeFlagsChanged)
+                          location:NSZeroPoint
+                     modifierFlags:flags
+                         timestamp:0
+                      windowNumber:0
+                           context:nil
+                        characters:(characters ?: @"")
+       charactersIgnoringModifiers:(characters ?: @"")
+                         isARepeat:NO
+                           keyCode:code];
+}
+
+TEST_F(MozcImkInputControllerTest, SideShiftTapAndChordReachClient) {
+  controller_.mode = commands::HIRAGANA;
+  controller_.secureEventInputStateForTest = 0;
+  commands::Output output;
+  output.set_consumed(true);
+  commands::KeyEvent tap, chord;
+  EXPECT_CALL(*mock_mozc_client_, SendKeyWithContext(_, _, NotNull()))
+      .WillOnce(DoAll(SaveArg<0>(&tap), SetArgPointee<2>(output), Return(true)))
+      .WillOnce(DoAll(SaveArg<0>(&chord), SetArgPointee<2>(output), Return(true)));
+  const auto shift = NSEventModifierFlagShift;
+  EXPECT_FALSE([controller_ handleEvent:ModifierReplayEvent(kVK_Shift, shift) client:mock_client_]);
+  ASSERT_TRUE([controller_ handleEvent:ModifierReplayEvent(kVK_Shift, 0) client:mock_client_]);
+  ASSERT_EQ(tap.modifier_keys_size(), 2);
+  EXPECT_EQ(tap.modifier_keys(0), commands::KeyEvent::SHIFT);
+  EXPECT_EQ(tap.modifier_keys(1), commands::KeyEvent::LEFT_SHIFT);
+  EXPECT_FALSE([controller_ handleEvent:ModifierReplayEvent(kVK_RightShift, shift)
+                                 client:mock_client_]);
+  ASSERT_TRUE([controller_ handleEvent:ModifierReplayEvent(kVK_Tab, shift, @"\t")
+                                client:mock_client_]);
+  EXPECT_EQ(chord.special_key(), commands::KeyEvent::TAB);
+  ASSERT_EQ(chord.modifier_keys_size(), 2);
+  EXPECT_EQ(chord.modifier_keys(1), commands::KeyEvent::RIGHT_SHIFT);
+  EXPECT_FALSE([controller_ handleEvent:ModifierReplayEvent(kVK_RightShift, 0)
+                                 client:mock_client_]);
+}
+
+TEST_F(MozcImkInputControllerTest, CommandRoutesNeverSynthesizeShiftTap) {
+  controller_.mode = commands::HIRAGANA;
+  EXPECT_CALL(*mock_mozc_client_, SendKeyWithContext(_, _, _)).Times(0);
+  for (int secure : {0, 1}) {
+    controller_.secureEventInputStateForTest = secure;
+    for (unsigned short code : {kVK_Command, kVK_RightCommand}) {
+      for (bool delivered : {false, true}) {
+        for (NSEventModifierFlags extra : {NSEventModifierFlags(0),
+                                           NSEventModifierFlags(NSEventModifierFlagShift)}) {
+          const auto flags = extra | NSEventModifierFlagCommand;
+          if (extra) {
+            EXPECT_FALSE([controller_ handleEvent:ModifierReplayEvent(kVK_Shift, extra)
+                                           client:mock_client_]);
+          }
+          EXPECT_FALSE([controller_ handleEvent:ModifierReplayEvent(code, flags)
+                                         client:mock_client_]);
+          if (delivered) {
+            EXPECT_FALSE([controller_ handleEvent:ModifierReplayEvent(kVK_ANSI_K, flags, @"k")
+                                           client:mock_client_]);
+          }
+          EXPECT_FALSE([controller_ handleEvent:ModifierReplayEvent(code, extra)
+                                         client:mock_client_]);
+          if (extra) {
+            EXPECT_FALSE([controller_ handleEvent:ModifierReplayEvent(kVK_Shift, 0)
+                                           client:mock_client_]);
+          }
+        }
+      }
+    }
+  }
+}
+
+TEST_F(MozcImkInputControllerTest, ImkCommandSideSurvivesStrippedKeyDown) {
+  controller_.mode = commands::HIRAGANA;
+  controller_.secureEventInputStateForTest = 0;
+  auto send = [&](NSEventModifierFlags flags) {
+    return [controller_ handleEvent:ModifierReplayEvent(kVK_ANSI_K, flags, @"k")
+                              client:mock_client_];
+  };
+  commands::Output marked;
+  marked.set_consumed(true);
+  auto *preedit = marked.mutable_preedit();
+  preedit->set_cursor(1);
+  auto *segment = preedit->add_segment();
+  segment->set_annotation(commands::Preedit::Segment::UNDERLINE);
+  segment->set_value("か");
+  segment->set_value_length(1);
+  commands::KeyEvent binding;
+  KeyInformation info;
+  ASSERT_TRUE(KeyParser::ParseKey("RightCommand k", &binding));
+  ASSERT_TRUE(KeyEventUtil::GetKeyInformation(binding, &info));
+  marked.add_mac_command_binding(info);
+  [controller_ processOutput:&marked client:mock_client_];
+  const auto cmd = NSEventModifierFlagCommand;
+  auto change = [&](unsigned short code, NSEventModifierFlags flags) {
+    EXPECT_FALSE([controller_ handleEvent:ModifierReplayEvent(code, flags) client:mock_client_]);
+  };
+  EXPECT_CALL(*mock_mozc_client_, TestSendKeyWithContext(_, _, _)).Times(0);
+  EXPECT_CALL(*mock_mozc_client_, SendKeyWithContext(_, _, _)).Times(0);
+  change(kVK_Command, cmd);
+  EXPECT_FALSE(send(cmd));
+  change(kVK_Command, 0);
+  change(kVK_Command, cmd);
+  change(kVK_Command, cmd);
+  EXPECT_FALSE(send(cmd));
+  change(kVK_Command, 0);
+  change(kVK_Command, 0);
+  change(kVK_RightCommand, cmd);
+  change(kVK_RightCommand, 0);
+  EXPECT_FALSE(send(cmd));
+  change(kVK_RightCommand, 0);
+  controller_.secureEventInputStateForTest = 1;
+  change(kVK_RightCommand, cmd);
+  change(kVK_RightCommand, cmd);
+  controller_.secureEventInputStateForTest = 0;
+  EXPECT_FALSE(send(cmd));
+  change(kVK_RightCommand, 0);
+  ASSERT_TRUE(Mock::VerifyAndClearExpectations(mock_mozc_client_));
+  for (int copies : {1, 2}) {
+    [controller_ processOutput:&marked client:mock_client_];
+    commands::KeyEvent sent;
+    commands::Output converted = marked;
+    converted.mutable_preedit()->mutable_segment(0)->set_value("カ");
+    EXPECT_CALL(*mock_mozc_client_, TestSendKeyWithContext(_, _, _)).Times(0);
+    EXPECT_CALL(*mock_mozc_client_, SendKeyWithContext(_, _, NotNull()))
+        .WillOnce(DoAll(SaveArg<0>(&sent), SetArgPointee<2>(converted), Return(true)));
+    for (int i = 0; i < copies; ++i) change(kVK_RightCommand, cmd);
+    ASSERT_TRUE(send(cmd));
+    EXPECT_EQ(KeyEventUtil::GetModifiers(sent), KeyEventUtil::GetModifiers(binding));
+    EXPECT_TRUE([[[controller_ composedString:nil] string] isEqualToString:@"カ"]);
+    for (int i = 0; i < copies; ++i) change(kVK_RightCommand, 0);
+    ASSERT_TRUE(Mock::VerifyAndClearExpectations(mock_mozc_client_));
+  }
+}
+
+TEST_F(MozcImkInputControllerTest, MacCommandShortcutIsOptInAndKeepsRawInput) {
+  controller_.mode = commands::HIRAGANA;
+  controller_.secureEventInputStateForTest = 0;
+  const auto right = NSEventModifierFlagCommand | NX_DEVICERCMDKEYMASK;
+  const auto left = NSEventModifierFlagCommand | NX_DEVICELCMDKEYMASK;
+  auto send = [&](NSEventModifierFlags flags) {
+    return [controller_ handleEvent:ModifierReplayEvent(kVK_ANSI_K, flags, @"k")
+                              client:mock_client_];
+  };
+  commands::Output marked;
+  marked.set_consumed(true);
+  auto *preedit = marked.mutable_preedit();
+  preedit->set_cursor(1);
+  auto *segment = preedit->add_segment();
+  segment->set_annotation(commands::Preedit::Segment::UNDERLINE);
+  segment->set_value("か");
+  segment->set_value_length(1);
+  commands::KeyEvent binding;
+  KeyInformation info;
+  ASSERT_TRUE(KeyParser::ParseKey("RightCommand k", &binding));
+  ASSERT_TRUE(KeyEventUtil::GetKeyInformation(binding, &info));
+  EXPECT_CALL(*mock_mozc_client_, TestSendKeyWithContext(_, _, _)).Times(0);
+  EXPECT_CALL(*mock_mozc_client_, SendKeyWithContext(_, _, _)).Times(0);
+  EXPECT_FALSE(send(right));
+  [controller_ processOutput:&marked client:mock_client_];
+  EXPECT_FALSE(send(right));  // No opt-in, including older servers.
+  marked.add_mac_command_binding(info);
+  [controller_ processOutput:&marked client:mock_client_];
+  EXPECT_FALSE(send(left));
+  EXPECT_FALSE(send(NSEventModifierFlagCommand));
+  EXPECT_FALSE([controller_ handleEvent:ModifierReplayEvent(kVK_ANSI_C, right, @"c")
+                                 client:mock_client_]);
+  controller_.secureEventInputStateForTest = 1;
+  EXPECT_FALSE(send(right));
+  controller_.secureEventInputStateForTest = 0;
+  EXPECT_FALSE(send(right));  // Secure transition invalidated the binding.
+  [controller_ processOutput:&marked client:mock_client_];
+  [controller_ deactivateServer:mock_client_];
+  EXPECT_FALSE(send(right));
+  ASSERT_TRUE(Mock::VerifyAndClearExpectations(mock_mozc_client_));
+  [controller_ updateComposedString:nullptr];
+  commands::KeyEvent sent;
+  commands::Context context;
+  commands::Output pending = marked;
+  pending.mutable_preedit()->mutable_segment(0)->set_value("ｋ");
+  commands::Output converted = marked;
+  converted.mutable_preedit()->mutable_segment(0)->set_value("カ");
+  EXPECT_CALL(*mock_mozc_client_, TestSendKeyWithContext(_, _, _)).Times(0);
+  EXPECT_CALL(*mock_mozc_client_, SendKeyWithContext(_, _, NotNull()))
+      .WillOnce(DoAll(SetArgPointee<2>(pending), Return(true)))
+      .WillOnce(DoAll(SetArgPointee<2>(marked), Return(true)))
+      .WillOnce(DoAll(SaveArg<0>(&sent), SaveArg<1>(&context),
+                      SetArgPointee<2>(converted), Return(true)));
+
+  // A preedit alone does not populate the raw keystroke buffer.
+  ASSERT_TRUE(send(0));
+  ASSERT_TRUE([controller_ handleEvent:ModifierReplayEvent(kVK_ANSI_A, 0, @"a")
+                                client:mock_client_]);
+  ASSERT_TRUE([[[controller_ composedString:nil] string] isEqualToString:@"か"]);
+  NSAttributedString *before = [controller_ originalString:mock_client_];
+  ASSERT_TRUE([before isKindOfClass:[NSAttributedString class]]);
+  ASSERT_TRUE([before.string isEqualToString:@"ka"]);
+  const auto reads = [mock_client_ getCounter:"selectedRange"];
+  ASSERT_TRUE(send(right));
+  NSAttributedString *after = [controller_ originalString:mock_client_];
+  ASSERT_TRUE([after isKindOfClass:[NSAttributedString class]]);
+  EXPECT_TRUE([after.string isEqualToString:@"ka"]);
+  EXPECT_TRUE([after isEqualToAttributedString:before]);
+  EXPECT_EQ([mock_client_ getCounter:"selectedRange"], reads);
+  EXPECT_EQ(sent.key_code(), 'k');
+  EXPECT_FALSE(sent.has_key_string());
+  EXPECT_EQ(KeyEventUtil::GetModifiers(sent), KeyEventUtil::GetModifiers(binding));
+  EXPECT_FALSE(context.has_preceding_text());
+  EXPECT_FALSE(context.has_following_text());
+  EXPECT_TRUE([[[controller_ composedString:nil] string] isEqualToString:@"カ"]);
+  [controller_ updateComposedString:nullptr];
+  EXPECT_TRUE([[[controller_ originalString:mock_client_] string] isEqualToString:@""]);
+  EXPECT_TRUE([before.string isEqualToString:@"ka"]);
+}
+
+TEST_F(MozcImkInputControllerTest, CallbackRechecksClientAndSecureInput) {
+  MockClient *other = [[MockClient alloc] init];
+  const int reads = [mock_client_ getCounter:"selectedRange"];
+  const int other_reads = [other getCounter:"selectedRange"];
+  EXPECT_CALL(*mock_mozc_client_, SendCommandWithContext(_, _, _)).Times(0);
+  commands::SessionCommand callback;
+  for (auto type : {commands::SessionCommand::RESUME_COMMAND_SEQUENCE,
+                    commands::SessionCommand::CONVERT_REVERSE,
+                    commands::SessionCommand::UNDO}) {
+    callback.set_type(type);
+    controller_.secureEventInputStateForTest = 1;
+    [controller_ dispatchSessionCommand:&callback client:mock_client_];
+    controller_.secureEventInputStateForTest = 0;
+    [controller_ dispatchSessionCommand:&callback client:other];
+    [controller_ dispatchSessionCommand:&callback client:nil];
+  }
+  EXPECT_EQ([mock_client_ getCounter:"selectedRange"], reads);
+  EXPECT_EQ([other getCounter:"selectedRange"], other_reads);
+  ASSERT_TRUE(Mock::VerifyAndClearExpectations(mock_mozc_client_));
+  callback.set_type(commands::SessionCommand::RESUME_COMMAND_SEQUENCE);
+  EXPECT_CALL(*mock_mozc_client_,
+              SendCommandWithContext(Type(commands::SessionCommand::RESUME_COMMAND_SEQUENCE),
+                                     _, NotNull()))
+      .WillOnce(Return(false));
+  [controller_ dispatchSessionCommand:&callback client:mock_client_];
 }
 
 TEST_F(MozcImkInputControllerTest, UpdateComposedString) {

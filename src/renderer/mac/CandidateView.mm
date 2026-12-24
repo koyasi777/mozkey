@@ -151,12 +151,16 @@ bool ShouldRenderFooterText(const std::string &text) {
   return text != "Tabキーで選択";
 }
 
-// Preserve the history-deletion wording, but render that long instruction
-// slightly smaller in the native vertical footer so it does not dominate the
-// candidate window's cross-axis width. Scale relative to the configured
-// footer size so renderer style preferences remain effective.
-bool IsHistoryDeletionFooterText(const std::string &text) {
-  return text == "control+fn+deleteで履歴から削除";
+// The shortcut is configurable. Use the focused candidate's metadata, not
+// an exact match against a particular spelling of the footer.
+bool IsHistoryDeletionFooter(const CandidateWindow &window) {
+  if (!window.has_focused_index()) return false;
+  for (const auto &candidate : window.candidate()) {
+    if (candidate.index() == window.focused_index()) {
+      return candidate.has_annotation() && candidate.annotation().deletable();
+    }
+  }
+  return false;
 }
 
 RendererStyle::TextStyle FooterLabelStyle(const RendererStyle::TextStyle &style,
@@ -228,7 +232,7 @@ FooterContent MakeFooterContent(const CandidateWindow &window,
   content.separator = content.refined ? appearance::kFooterSeparatorHeight
                                      : style.footer_border_colors_size();
   const bool history = vertical && footer.has_label() &&
-                       IsHistoryDeletionFooterText(footer.label());
+                       IsHistoryDeletionFooter(window);
   if (footer.has_label()) {
     content.label = MakeFooterText(footer.label(), FooterLabelStyle(
         style.footer_style(), content.refined, history));
