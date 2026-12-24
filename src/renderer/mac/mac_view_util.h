@@ -51,7 +51,7 @@ void DrawRefinedSelection(const Rect &body, bool vertical, int first_text,
                           const RendererStyle &style,
                           const RendererStyle::RGBAColor &background_color,
                           const RendererStyle::RGBAColor &border_color,
-                          int horizontal_inset);
+                          int horizontal_inset, bool extend_left = false);
 
 // this is pure static class
 class MacViewUtil {

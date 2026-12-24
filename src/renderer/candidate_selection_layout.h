@@ -16,6 +16,20 @@ struct CandidateSelectionGeometry {
   int radius = 0;
 };
 
+// Shift the accent after sizing it. Compact rows must retain their original
+// thickness even when the DPI-rounded gutter barely fits the marker.
+inline void ExtendHorizontalSelection(CandidateSelectionGeometry& selection,
+                                      double dpi_scale) {
+  if (selection.background.IsRectEmpty()) return;
+  const int extension =
+      static_cast<int>(std::lround(kSelectionLeftExtension * dpi_scale));
+  selection.background.origin.x -= extension;
+  selection.background.size.width += extension;
+  if (!selection.accent.IsRectEmpty()) {
+    selection.accent.origin.x -= extension;
+  }
+}
+
 // Geometry only. The caller supplies a body rectangle and the first text
 // boundary along the writing direction. Never extend into neighboring cards,
 // text, the scrollbar or the footer. The input is in physical pixels.
