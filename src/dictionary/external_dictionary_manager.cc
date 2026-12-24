@@ -1,6 +1,10 @@
 // Copyright 2026 Mozkey contributors.
 #include "dictionary/external_dictionary_manager.h"
 
+#if defined(__linux__)
+#include <sys/stat.h>
+#endif
+
 #include <algorithm>
 #include <chrono>
 #include <ios>
@@ -33,6 +37,28 @@ constexpr size_t kMaxPrefixValueVisits = 256;
 constexpr auto kFullReadInterval = std::chrono::seconds(30);
 
 #if !defined(_WIN32) && !defined(__APPLE__)
+#if defined(__linux__)
+// An atomic replacement can preserve both mtime and size. Match the
+// POSIX stamp layout used in local_lexicon_file.cc in a single stat call.
+absl::StatusOr<LocalLexiconFile::Stamp> CandidateStamp(const std::string& path) {
+  struct stat info {};
+  if (::stat(path.c_str(), &info) != 0) {
+    return absl::UnavailableError("Cannot stat external TSV");
+  }
+  return LocalLexiconFile::Stamp{
+      static_cast<uint64_t>(info.st_size), static_cast<uint64_t>(info.st_dev),
+      static_cast<uint64_t>(info.st_ino),
+      static_cast<uint64_t>(info.st_mtim.tv_sec),
+      static_cast<uint64_t>(info.st_mtim.tv_nsec),
+      static_cast<uint64_t>(info.st_ctim.tv_sec) * 1000000000ULL +
+          static_cast<uint64_t>(info.st_ctim.tv_nsec)};
+}
+#else
+auto CandidateStamp(const std::string& path) {
+  return FileUtil::GetModificationTime(path);
+}
+#endif
+
 // Bound the allocation on the same stream we read. A concurrent resize
 // must not replace the previous good dictionary with a truncated prefix.
 absl::StatusOr<std::string> ReadCandidateFile(const std::string& path) {
@@ -376,9 +402,9 @@ absl::Status ExternalDictionaryManager::PollOnce(bool force_read) {
     diagnostic.line = 0;
 #if defined(_WIN32) || defined(__APPLE__)
     const auto now = std::chrono::steady_clock::now();
-    const bool reuse = !force_read && source.error.empty() && source.modified_at &&
+    const bool reuse = !force_read && source.error.empty() && source.stamp &&
                        source.has_full_read && now - source.full_read_at < kFullReadInterval;
-    auto file = ReadDictionaryFile(source.path, reuse ? &*source.modified_at : nullptr,
+    auto file = ReadDictionaryFile(source.path, reuse ? &*source.stamp : nullptr,
                                    DictionaryFileUse::kCandidate);
     if (file.state == LocalLexiconFile::kUnchanged) continue;
     if (file.state != LocalLexiconFile::kRead) {
@@ -396,18 +422,18 @@ absl::Status ExternalDictionaryManager::PollOnce(bool force_read) {
       continue;
     }
     auto* contents = &file.bytes;
-    const auto* after_time = &file.stamp;
+    const auto* after_stamp = &file.stamp;
 #else
-    const auto before_time = FileUtil::GetModificationTime(source.path);
-    if (!before_time.ok()) {
+    const auto before_stamp = CandidateStamp(source.path);
+    if (!before_stamp.ok()) {
       diagnostic.problem = Problem::kFile;
-      source.error = std::string(before_time.status().message());
-      if (first_error.ok()) first_error = before_time.status();
+      source.error = std::string(before_stamp.status().message());
+      if (first_error.ok()) first_error = before_stamp.status();
       continue;
     }
     const auto now = std::chrono::steady_clock::now();
-    if (!force_read && source.error.empty() && source.modified_at.has_value() &&
-        *source.modified_at == *before_time && source.has_full_read &&
+    if (!force_read && source.error.empty() && source.stamp.has_value() &&
+        *source.stamp == *before_stamp && source.has_full_read &&
         now - source.full_read_at < kFullReadInterval) {
       continue;
     }
@@ -420,8 +446,8 @@ absl::Status ExternalDictionaryManager::PollOnce(bool force_read) {
       if (first_error.ok()) first_error = contents.status();
       continue;
     }
-    const auto after_time = FileUtil::GetModificationTime(source.path);
-    if (!after_time.ok() || *after_time != *before_time) {
+    const auto after_stamp = CandidateStamp(source.path);
+    if (!after_stamp.ok() || *after_stamp != *before_stamp) {
       diagnostic.problem = Problem::kChanged;
       const absl::Status err =
           absl::AbortedError("External TSV changed during read");
@@ -433,7 +459,7 @@ absl::Status ExternalDictionaryManager::PollOnce(bool force_read) {
     // Periodic full-byte checks are cheap when the file hasn't changed.
     if (source.has_full_read && source.last_contents &&
         *source.last_contents == *contents) {
-      source.modified_at = *after_time;
+      source.stamp = *after_stamp;
       source.full_read_at = now;
       source.error.clear();
       diagnostic.problem = Problem::kNone;
@@ -467,7 +493,7 @@ absl::Status ExternalDictionaryManager::PollOnce(bool force_read) {
     source.good = std::move(*parsed);
     diagnostic = {Problem::kNone, 0, std::move(code), source.good->entry_count, true};
     source.last_contents = std::make_shared<const std::string>(std::move(*contents));
-    source.modified_at = *after_time;
+    source.stamp = *after_stamp;
     source.full_read_at = now;
     source.has_full_read = true;
     source.error.clear();
