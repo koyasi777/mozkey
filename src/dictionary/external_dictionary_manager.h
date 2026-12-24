@@ -99,11 +99,10 @@ class ExternalDictionaryManager final {
   struct Source : SourceSpec {
     SourceReport report;
     std::shared_ptr<const Snapshot> good;
-    // FileUtil::GetModificationTime returns a uint64_t timestamp.
-#if defined(_WIN32) || defined(__APPLE__)
-    std::optional<LocalLexiconFile::Stamp> modified_at;
+#if defined(_WIN32) || defined(__APPLE__) || defined(__linux__)
+    std::optional<LocalLexiconFile::Stamp> stamp;
 #else
-    std::optional<uint64_t> modified_at;
+    std::optional<uint64_t> stamp;
 #endif
     std::chrono::steady_clock::time_point full_read_at{};
     bool has_full_read = false;

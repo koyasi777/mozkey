@@ -5,6 +5,10 @@
 #include <atomic>
 #include <chrono>
 #include <cstdio>
+#if defined(__linux__)
+#include <filesystem>
+#include <system_error>
+#endif
 #include <memory>
 #include <string>
 #include <thread>
@@ -33,6 +37,18 @@ class ExternalDictionaryManagerTest : public ::testing::Test {
 
   void Write(const std::string& path, const std::string& data) {
     ASSERT_TRUE(FileUtil::SetContents(path, data).ok());
+  }
+
+  static bool AwaitValue(const ExternalDictionaryManager& manager,
+                         const std::string& expected) {
+    const auto deadline = std::chrono::steady_clock::now() +
+                          std::chrono::seconds(3);
+    while (std::chrono::steady_clock::now() < deadline) {
+      if (manager.LookupExact("777") ==
+          std::vector<std::string>{expected}) return true;
+      std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    return false;
   }
 
   TempDirectory directory_ = testing::MakeTempDirectoryOrDie();
@@ -399,24 +415,38 @@ TEST_F(ExternalDictionaryManagerTest, WorkerPicksUpChangesWithoutRestart) {
   ExternalDictionaryManager manager(std::chrono::milliseconds(20));
   manager.SetPath(path);
 
-  const auto await_value = [&](const std::string& expected) {
-    const auto deadline = std::chrono::steady_clock::now() +
-                          std::chrono::seconds(3);
-    while (std::chrono::steady_clock::now() < deadline) {
-      if (manager.LookupExact("777") ==
-          std::vector<std::string>{expected}) return true;
-      std::this_thread::sleep_for(std::chrono::milliseconds(10));
-    }
-    return false;
-  };
-
-  ASSERT_TRUE(await_value("Before"));
+  ASSERT_TRUE(AwaitValue(manager, "Before"));
   const std::string next = File("hot.next.tsv");
   Write(next, "777\tAfter\n");
   ASSERT_TRUE(FileUtil::AtomicRename(next, path).ok());
-  EXPECT_TRUE(await_value("After"));
+  EXPECT_TRUE(AwaitValue(manager, "After"));
   manager.Stop();
 }
+
+#if defined(__linux__)
+TEST_F(ExternalDictionaryManagerTest, WorkerReloadsSameMtimeAndSizeReplacement) {
+  namespace fs = std::filesystem;
+  const auto path = File("same.tsv");
+  const auto next = File("same.next.tsv");
+  Write(path, "777\tBefore\n");
+  ExternalDictionaryManager manager(std::chrono::milliseconds(20));
+  manager.SetPath(path);
+  ASSERT_TRUE(AwaitValue(manager, "Before"));
+
+  // Keep both files alive until rename so the replacement has a distinct inode.
+  Write(next, "777\tAfter!\n");
+  std::error_code ec;
+  const auto original = fs::last_write_time(path, ec);
+  ASSERT_FALSE(ec);
+  fs::last_write_time(next, original, ec);
+  ASSERT_FALSE(ec);
+  ASSERT_TRUE(FileUtil::AtomicRename(next, path).ok());
+  const auto replaced = fs::last_write_time(path, ec);
+  ASSERT_FALSE(ec);
+  ASSERT_EQ(original, replaced);
+  EXPECT_TRUE(AwaitValue(manager, "After!"));
+}
+#endif
 
 TEST_F(ExternalDictionaryManagerTest, LookupIsSafeDuringRepeatedSwaps) {
   const std::string path = File("concurrent.tsv");
