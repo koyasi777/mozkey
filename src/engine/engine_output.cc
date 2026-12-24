@@ -51,6 +51,7 @@
 #include "base/util.h"
 #include "base/version.h"
 #include "composer/composer.h"
+#include "composer/key_display.h"
 #include "converter/attribute.h"
 #include "converter/candidate.h"
 #include "converter/segments.h"
@@ -410,8 +411,7 @@ bool FillFooter(const commands::Category category,
     }
     footer->set_logo_visible(false);
 
-    // If the selected candidate is a user prediction history, tell the user
-    // that it can be removed by Ctrl-Delete.
+    // Session replaces this fallback with the active keymap's binding.
     if (candidate_window->has_focused_index()) {
       for (size_t i = 0; i < candidate_window->candidate_size(); ++i) {
         const commands::CandidateWindow::Candidate& cand =
@@ -419,31 +419,10 @@ bool FillFooter(const commands::Category category,
         if (cand.index() != candidate_window->focused_index()) {
           continue;
         }
-        if (cand.has_annotation() && cand.annotation().deletable()) {
-          // TODO(noriyukit): Change the message depending on user's keymap.
-          const absl::string_view kDeleteInstruction = []() {
-            if constexpr (port::IsAppleBase()) {
-              return "control+fn+deleteで履歴削除";
-            } else if constexpr (port::IsChromeos()) {
-              return "ctrl+search+backspaceで履歴削除";
-            } else {
-              return "Ctrl+Delで履歴削除";
-            }
-          }();
-          footer->set_label(kDeleteInstruction);
-          show_build_number = false;
-        } else if (cand.has_annotation() &&
-                   cand.annotation().suppressible()) {
-          const absl::string_view kSuppressInstruction = []() {
-            if constexpr (port::IsAppleBase()) {
-              return "control+fn+deleteで候補非表示";
-            } else if constexpr (port::IsChromeos()) {
-              return "ctrl+search+backspaceで候補非表示";
-            } else {
-              return "Ctrl+Delで候補非表示";
-            }
-          }();
-          footer->set_label(kSuppressInstruction);
+        if (cand.has_annotation() &&
+            (cand.annotation().deletable() || cand.annotation().suppressible())) {
+          footer->set_label(key_display::DefaultCandidateActionLabel(
+              cand.annotation().deletable()));
           show_build_number = false;
         }
         break;

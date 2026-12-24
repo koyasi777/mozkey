@@ -995,6 +995,14 @@ class Session {
 
   bool SendKeyDirectInputState(mozc::commands::Command* command);
   bool SendKeyPrecompositionState(mozc::commands::Command* command);
+  bool LookupComposition(const commands::KeyEvent& key,
+                         keymap::CommandSequence* sequence) const;
+  bool LookupConversion(const commands::KeyEvent& key, bool is_prediction,
+                        bool live_keymap_active, bool zenz_visible,
+                        bool* specialized, keymap::CommandSequence* sequence) const;
+  bool CanHandleMacCommand(const commands::KeyEvent& key,
+                           const commands::Context& context) const;
+  void AttachMacCommandBindings(commands::Command* command) const;
   bool SendKeyCompositionState(mozc::commands::Command* command);
   bool SendKeyConversionState(mozc::commands::Command* command);
 

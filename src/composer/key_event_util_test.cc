@@ -316,6 +316,32 @@ TEST(KeyEventUtilTest,
   }
 }
 
+TEST(KeyEventUtilTest, MacCommandUsesIndependentSideFallbacks) {
+  KeyEvent event;
+  ASSERT_TRUE(KeyParser::ParseKey("RightCommand LeftShift k", &event));
+  EXPECT_TRUE(KeyEventUtil::IsMacCommandChord(event));
+  const auto actual = KeyEventUtil::GetKeyInformationLookupCandidates(event);
+  constexpr absl::string_view expected[] = {
+      "RightCommand LeftShift k", "RightCommand Shift k",
+      "Command LeftShift k", "Command Shift k"};
+  ASSERT_EQ(actual.size(), std::size(expected));
+  for (size_t i = 0; i < actual.size(); ++i) {
+    KeyEvent parsed;
+    KeyInformation info;
+    ASSERT_TRUE(KeyParser::ParseKey(expected[i], &parsed));
+    ASSERT_TRUE(KeyEventUtil::GetKeyInformation(parsed, &info));
+    EXPECT_EQ(actual[i], info);
+  }
+  KeyEvent generic;
+  KeyEventUtil::NormalizeModifiers(event, &generic);
+  EXPECT_EQ(KeyEventUtil::GetModifiers(generic), KeyEvent::MAC_COMMAND | KeyEvent::SHIFT);
+  for (const auto* invalid : {"Command", "Command Space", "Command Ctrl k",
+                              "LeftCommand RightCommand k", "Meta k"}) {
+    ASSERT_TRUE(KeyParser::ParseKey(invalid, &event));
+    EXPECT_FALSE(KeyEventUtil::IsMacCommandChord(event));
+  }
+}
+
 TEST(KeyEventUtilTest, KeyBindingPatternsOverlap) {
   struct TestData {
     absl::string_view lhs;
@@ -323,6 +349,11 @@ TEST(KeyEventUtilTest, KeyBindingPatternsOverlap) {
     bool overlaps;
   };
   constexpr TestData kTestData[] = {
+      {"Command k", "RightCommand k", true},
+      {"LeftCommand k", "RightCommand k", false},
+      {"Command k", "Ctrl k", false},
+      {"Command k", "Meta k", false},
+      {"LeftCommand Shift k", "Command RightShift k", true},
       {"Ctrl", "LeftCtrl", true},
       {"Ctrl", "RightCtrl", true},
       {"LeftCtrl", "RightCtrl", false},

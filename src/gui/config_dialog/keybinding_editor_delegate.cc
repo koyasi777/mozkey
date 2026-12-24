@@ -35,6 +35,7 @@
 
 #include "absl/log/check.h"
 #include "gui/config_dialog/keybinding_editor.h"
+#include "gui/config_dialog/keybinding_label.h"
 
 namespace mozc {
 namespace gui {
@@ -55,7 +56,14 @@ class KeyBindingEditorTriggerButton : public QPushButton {
 };
 
 KeyBindingEditorDelegate::KeyBindingEditorDelegate(QObject *parent)
-    : QItemDelegate(parent) {}
+    : KeyBindingDelegateBase(parent) {}
+
+#ifdef __APPLE__
+QString KeyBindingEditorDelegate::displayText(const QVariant &value,
+                                              const QLocale &) const {
+  return KeyBindingLabel(value.toString().toStdString());
+}
+#endif
 
 QWidget *KeyBindingEditorDelegate::createEditor(
     QWidget *parent, const QStyleOptionViewItem &option,
@@ -78,7 +86,14 @@ void KeyBindingEditorDelegate::setEditorData(QWidget *editor,
   if (button == nullptr) {
     return;
   }
+#ifdef __APPLE__
+  const QString label = KeyBindingLabel(str.toStdString());
+  button->setText(
+      QString(label).replace(QStringLiteral("&"), QStringLiteral("&&")));
+  button->setToolTip(label);
+#else
   button->setText(str);
+#endif
   button->mutable_editor()->SetBinding(str);
 }
 

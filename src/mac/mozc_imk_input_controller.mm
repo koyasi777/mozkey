@@ -519,6 +519,7 @@ std::optional<std::string> ReadLeftOfUnmeasuredCaret(
 }
 
 - (void)deactivateServer:(id)sender {
+  [keyCodeMap_ updateCommandBindings:nullptr];
   [self invalidateMitsumeFocus];
   [keyCodeMap_ resetModifierState];
   [self cancelDelayedSessionCommand];
@@ -565,6 +566,7 @@ std::optional<std::string> ReadLeftOfUnmeasuredCaret(
 #pragma mark internal methods
 
 - (void)handleConfig {
+  [keyCodeMap_ updateCommandBindings:nullptr];
   // Get the config and set client-side behaviors
   Config config;
   if (!mozcClient_->GetConfig(&config)) {
@@ -820,6 +822,7 @@ std::optional<std::string> ReadLeftOfUnmeasuredCaret(
     }
   }
 
+  [keyCodeMap_ updateCommandBindings:output];
   [self updateComposedString:&(output->preedit())
                 liveConversion:output->live_conversion()
          zenzCorrectionApplied:output->zenz_live_correction_applied()];
@@ -901,6 +904,18 @@ std::optional<std::string> ReadLeftOfUnmeasuredCaret(
 }
 
 - (void)dispatchSessionCommand:(const SessionCommand *)command client:(id)sender {
+  // A callback may outlive the input conditions of the original key.
+  // Recheck before resuming a macro or asking the client for its selection.
+  if (command->type() == SessionCommand::RESUME_COMMAND_SEQUENCE ||
+      command->type() == SessionCommand::CONVERT_REVERSE ||
+      command->type() == SessionCommand::UNDO) {
+    if (!sender || sender != [self client] || [self isSecureEventInputEnabledForContext]) {
+      [keyCodeMap_ updateCommandBindings:nullptr];
+      [keyCodeMap_ resetModifierState];
+      [self invalidateMitsumeFocus];
+      return;
+    }
+  }
   if (command->type() == SessionCommand::CONVERT_REVERSE) {
     [self invokeReconvert:command client:sender];
   } else if (command->type() == SessionCommand::UNDO) {
@@ -950,8 +965,9 @@ std::optional<std::string> ReadLeftOfUnmeasuredCaret(
 // The meaning of these methods are described at:
 // https://developer.apple.com/documentation/inputmethodkit/imkserverinput?language=objc
 
-- (id)originalString:(id)sender {
-  return originalString_;
+- (NSAttributedString *)originalString:(id)sender {
+  // IMK expects attributed text. Keep the mutable keystroke buffer private.
+  return [[NSAttributedString alloc] initWithString:originalString_];
 }
 
 - (void)updateComposedString:(const Preedit *)preedit {
@@ -1058,6 +1074,7 @@ std::optional<std::string> ReadLeftOfUnmeasuredCaret(
     }
   }
   if ([composedString_ length] == 0) {
+    [keyCodeMap_ updateCommandBindings:nullptr];
     [originalString_ setString:@""];
     replacementRange_ = NSMakeRange(NSNotFound, 0);
     [self resetWritingDirection];
@@ -1577,6 +1594,35 @@ std::optional<std::string> ReadLeftOfUnmeasuredCaret(
     return NO;
   }
 
+  if (event.type == NSEventTypeFlagsChanged &&
+      (event.modifierFlags & (NSEventModifierFlagCommand | NSEventModifierFlagShift)) &&
+      (mode_ == mozc::commands::DIRECT || !composedString_.length || !sender ||
+       sender != [self client] || [self isSecureEventInputEnabledForContext])) {
+    [keyCodeMap_ updateCommandBindings:nullptr];
+  }
+
+  // Command shortcuts have their own input path: no raw-text append, typing
+  // sound, surrounding text acquisition, or speculative TEST_SEND_KEY.
+  if (event.type == NSEventTypeKeyDown && (event.modifierFlags & NSEventModifierFlagCommand)) {
+    lastKeyDownTime_ = 0;
+    if (mode_ == mozc::commands::DIRECT || composedString_.length == 0 ||
+        !sender || sender != [self client] || [self isSecureEventInputEnabledForContext]) {
+      [keyCodeMap_ updateCommandBindings:nullptr];
+    }
+    KeyEvent chord;
+    if (![keyCodeMap_ getMozcKeyCodeFromKeyEvent:event toMozcKeyEvent:&chord]) return NO;
+    chord.set_mode(mode_);
+    mozc::commands::Context context;
+    if (hasWritingDirection_ && verticalWriting_) context.set_vertical_writing(true);
+    Output output;
+    if (!mozcClient_->SendKeyWithContext(chord, context, &output) || !output.consumed()) {
+      [keyCodeMap_ updateCommandBindings:nullptr];
+      return NO;
+    }
+    [self processOutput:&output client:sender];
+    return YES;
+  }
+
   // Handle KANA key and EISU key.  We explicitly handles this here
   // for mode switch because some text area such like iPhoto person
   // name editor does not call setValue:forTag:client: method.
@@ -1617,6 +1663,7 @@ std::optional<std::string> ReadLeftOfUnmeasuredCaret(
   }
 
   if ([keyCodeMap_ isModeSwitchingKey:event]) {
+    [keyCodeMap_ updateCommandBindings:nullptr];
     // Special hack for Eisu/Kana keys.  Sometimes those key events
     // come to this method but we should ignore them because some
     // applications like PhotoShop is stuck.

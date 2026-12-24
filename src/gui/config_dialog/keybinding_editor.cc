@@ -29,6 +29,10 @@
 
 #include "gui/config_dialog/keybinding_editor.h"
 
+#ifdef __APPLE__
+#include <Carbon/Carbon.h>
+#endif
+
 #include <QComboBox>
 #include <QCoreApplication>
 #include <QHBoxLayout>
@@ -45,6 +49,7 @@
 #include "absl/strings/string_view.h"
 #include "base/container/flat_map.h"
 #include "gui/base/util.h"
+#include "gui/config_dialog/keybinding_label.h"
 
 #if defined(__ANDROID__) || defined(__wasm__)
 #error "This platform is not supported."
@@ -219,7 +224,7 @@ bool IsDownOnlyKey(const QKeyEvent &key_event) {
 
 bool IsAlphabet(const char key) { return (key >= 'a' && key <= 'z'); }
 
-#ifdef _WIN32
+#if defined(_WIN32) || defined(__APPLE__)
 constexpr int kBothSpecificSidesIndex = -2;
 constexpr int kEitherSideIndex = 0;
 constexpr int kLeftOnlyIndex = 1;
@@ -294,7 +299,7 @@ void RewriteModifierSide(QStringList *tokens, const QString &generic_token,
                                    generic_token, left_token, right_token,
                                    index));
 }
-#endif  // _WIN32
+#endif  // _WIN32 || __APPLE__
 }  // namespace
 
 namespace key_binding_editor_internal {
@@ -311,7 +316,31 @@ KeyBindingFilter::KeyBindingFilter(QLineEdit *line_edit, QPushButton *ok_button)
   Reset();
 }
 
+void KeyBindingFilter::SetBinding(const QString &binding) {
+#ifdef __APPLE__
+  binding_ = binding;
+  const QString label = KeyBindingLabel(binding.toStdString());
+  line_edit_->setText(label);
+  line_edit_->setToolTip(label);
+#else
+  line_edit_->setText(binding);
+#endif
+  line_edit_->setCursorPosition(0);
+}
+
+QString KeyBindingFilter::GetBinding() const {
+#ifdef __APPLE__
+  return binding_;
+#else
+  // Windows side selectors also update the line edit directly.
+  return line_edit_->text();
+#endif
+}
+
 void KeyBindingFilter::Reset() {
+#ifdef __APPLE__
+  command_key_name_.clear();
+#endif
   ctrl_pressed_ = false;
   alt_pressed_ = false;
   shift_pressed_ = false;
@@ -326,6 +355,24 @@ void KeyBindingFilter::Reset() {
 
 KeyBindingFilter::KeyState KeyBindingFilter::Encode(QString *result) const {
   CHECK(result);
+
+#ifdef __APPLE__
+  if (!command_key_name_.isEmpty()) {
+    if (ctrl_pressed_ || alt_pressed_ || !unknown_key_.isEmpty() ||
+        !modifier_non_required_key_.isEmpty() || modifier_required_key_.size() != 1 ||
+        !IsAlphabet(modifier_required_key_.at(0).toLatin1())) {
+      result->clear();
+      return DENY_KEY;
+    }
+    QStringList keys{command_key_name_};
+    if (shift_pressed_) {
+      keys << (shift_key_name_.isEmpty() ? QStringLiteral("Shift") : shift_key_name_);
+    }
+    keys << modifier_required_key_;
+    *result = keys.join(QLatin1Char(' '));
+    return ACCEPT_KEY;
+  }
+#endif
 
   // We don't accept any modifier keys for Hiragana, Eisu, Hankaku/Zenkaku keys.
   // On Windows, KEY_UP event is not raised for Hiragana/Eisu keys
@@ -431,7 +478,7 @@ KeyBindingFilter::KeyState KeyBindingFilter::Encode(QString *result) const {
   // to get the original key "3" from "#" only with Qt layer.
   // need to see platform dependent scan code here.
 
-#ifndef _WIN32
+#if !defined(_WIN32) && !defined(__APPLE__)
   const bool shift_only = shift_pressed_ && !ctrl_pressed_ && !alt_pressed_ &&
                           modifier_required_key_.isEmpty() &&
                           modifier_non_required_key_.isEmpty();
@@ -445,7 +492,7 @@ KeyBindingFilter::KeyState KeyBindingFilter::Encode(QString *result) const {
   if (shift_only && !is_explicit_left_or_right_shift) {
     result_state = KeyBindingFilter::DENY_KEY;
   }
-#endif  // !_WIN32
+#endif  // !_WIN32 && !__APPLE__
 
   // Don't support Shift + 'a' only
   if (shift_pressed_ && !ctrl_pressed_ && !alt_pressed_ &&
@@ -487,6 +534,33 @@ KeyBindingFilter::KeyState KeyBindingFilter::AddKey(const QKeyEvent &key_event,
 
   const int qt_key = key_event.key();
 
+#ifdef __APPLE__
+  // Qt's standard macOS mapping uses Control for physical Command,
+  // and Meta for physical Control. A menu can hide modifier press events.
+  if (qt_key == Qt::Key_Control) {
+    command_key_name_ = QStringLiteral("Command");
+    if (key_event.nativeVirtualKey() == kVK_Command) {
+      command_key_name_ = QStringLiteral("LeftCommand");
+    } else if (key_event.nativeVirtualKey() == kVK_RightCommand) {
+      command_key_name_ = QStringLiteral("RightCommand");
+    }
+    return DENY_KEY;
+  }
+  if ((key_event.modifiers() & Qt::ControlModifier) && command_key_name_.isEmpty()) {
+    command_key_name_ = QStringLiteral("Command");
+  }
+  if (!command_key_name_.isEmpty() && qt_key != Qt::Key_Shift) {
+    if (ctrl_pressed_ || alt_pressed_ ||
+        (key_event.modifiers() & (Qt::AltModifier | Qt::MetaModifier |
+                                  Qt::KeypadModifier)) ||
+        qt_key < Qt::Key_A || qt_key > Qt::Key_Z) {
+      unknown_key_ = QStringLiteral("Command");
+      return DENY_KEY;
+    }
+    if (key_event.modifiers() & Qt::ShiftModifier) shift_pressed_ = true;
+  }
+#endif
+
 #ifdef _WIN32
   const DWORD virtual_key = key_event.nativeVirtualKey();
 #endif  // _WIN32
@@ -498,7 +572,6 @@ KeyBindingFilter::KeyState KeyBindingFilter::AddKey(const QKeyEvent &key_event,
       ctrl_pressed_ = true;
       return Encode(result);
     case Qt::Key_Alt:  // Option key
-                       //    case Qt::Key_Control:  Command key
       alt_pressed_ = true;
       return Encode(result);
 #else   // __APPLE__
@@ -519,6 +592,14 @@ KeyBindingFilter::KeyState KeyBindingFilter::AddKey(const QKeyEvent &key_event,
       shift_pressed_ = true;
 #ifdef _WIN32
       shift_key_name_ = GetShiftKeyName(key_event);
+#elif defined(__APPLE__)
+      // Qt may omit the native code. The user can still select either side.
+      shift_key_name_.clear();
+      if (key_event.nativeVirtualKey() == kVK_Shift) {
+        shift_key_name_ = QStringLiteral("LeftShift");
+      } else if (key_event.nativeVirtualKey() == kVK_RightShift) {
+        shift_key_name_ = QStringLiteral("RightShift");
+      }
 #else   // _WIN32
       shift_key_name_.clear();
 #endif  // _WIN32
@@ -596,6 +677,18 @@ KeyBindingFilter::KeyState KeyBindingFilter::AddKey(const QKeyEvent &key_event,
 }
 
 bool KeyBindingFilter::eventFilter(QObject *obj, QEvent *event) {
+#ifdef __APPLE__
+  // Limit shortcut capture to the editor field while the user is recording.
+  if (obj == line_edit_ && event->type() == QEvent::ShortcutOverride) {
+    const auto *key = static_cast<QKeyEvent *>(event);
+    if ((key->modifiers() & Qt::ControlModifier) &&
+        !(key->modifiers() & (Qt::AltModifier | Qt::MetaModifier)) &&
+        key->key() >= Qt::Key_A && key->key() <= Qt::Key_Z) {
+      event->accept();
+      return true;
+    }
+  }
+#endif
   if ((event->type() == QEvent::KeyPress ||
        event->type() == QEvent::KeyRelease) &&
       !IsDownOnlyKey(*static_cast<QKeyEvent *>(event)) &&
@@ -621,8 +714,7 @@ bool KeyBindingFilter::eventFilter(QObject *obj, QEvent *event) {
     QString result;
     const KeyBindingFilter::KeyState state = AddKey(*key_event, &result);
     ok_button_->setEnabled(state != KeyBindingFilter::DENY_KEY);
-    line_edit_->setText(result);
-    line_edit_->setCursorPosition(0);
+    SetBinding(result);
     line_edit_->setAttribute(Qt::WA_InputMethodEnabled, false);
     if (state == KeyBindingFilter::SUBMIT_KEY) {
       committed_ = true;
@@ -664,32 +756,50 @@ KeyBindingEditor::KeyBindingEditor(QWidget *parent, QWidget *trigger_parent)
 
   // no right click
   KeyBindingLineEdit->setContextMenuPolicy(Qt::NoContextMenu);
+#ifdef __APPLE__
+  // Capture via the event filter only. Do not allow paste/drop to change
+  // the displayed text independently from the stored binding.
+  KeyBindingLineEdit->setReadOnly(true);
+  KeyBindingLineEdit->setMinimumWidth(
+      KeyBindingLabelWidth(KeyBindingLineEdit->fontMetrics()));
+#else
   KeyBindingLineEdit->setMaxLength(32);
+#endif
   KeyBindingLineEdit->setAttribute(Qt::WA_InputMethodEnabled, false);
 
 #ifdef _WIN32
   ::ImmAssociateContext(reinterpret_cast<HWND>(KeyBindingLineEdit->winId()), 0);
-
-  // Replace the spacer under the key capture field with per-modifier
-  // left/right matching controls.  Capturing a physical key keeps the current
-  // side-specific behavior by default; users can independently generalize
-  // Ctrl and Shift to either side.
+#endif
+#if defined(_WIN32) || defined(__APPLE__)
+  // Share the side selectors for the modifiers available on each platform.
   gridLayout->removeItem(verticalSpacer);
   delete verticalSpacer;
   verticalSpacer = nullptr;
+#ifdef __APPLE__
+  // Row 0 is also an expanding spacer in the original two-row dialog.
+  gridLayout->removeItem(verticalSpacer_2);
+  delete verticalSpacer_2;
+  verticalSpacer_2 = nullptr;
+#endif
 
   auto *modifier_side_layout = new QHBoxLayout();
   modifier_side_layout->setContentsMargins(0, 0, 0, 0);
 
+#ifdef _WIN32
   auto *ctrl_label = new QLabel(QStringLiteral("Ctrl:"), this);
   ctrl_side_combo_ = new QComboBox(this);
   ctrl_side_combo_->setObjectName(QStringLiteral("CtrlSideComboBox"));
-
+#else
+  auto *command_label = new QLabel(QStringLiteral("command:"), this);
+  command_side_combo_ = new QComboBox(this);
+  command_side_combo_->setObjectName(QStringLiteral("CommandSideComboBox"));
+#endif
   auto *shift_label = new QLabel(QStringLiteral("Shift:"), this);
   shift_side_combo_ = new QComboBox(this);
   shift_side_combo_->setObjectName(QStringLiteral("ShiftSideComboBox"));
 
-  for (QComboBox *combo : {ctrl_side_combo_, shift_side_combo_}) {
+  for (QComboBox *combo : {ctrl_side_combo_, command_side_combo_, shift_side_combo_}) {
+    if (!combo) continue;
     // These controls are created in C++, while the existing keybinding-editor
     // strings in the translation catalog use the .ui context
     // "KeyBindingEditor".  Use that context explicitly so Japanese builds do
@@ -703,14 +813,20 @@ KeyBindingEditor::KeyBindingEditor(QWidget *parent, QWidget *trigger_parent)
     combo->setEnabled(false);
   }
 
+#ifdef _WIN32
   modifier_side_layout->addWidget(ctrl_label);
   modifier_side_layout->addWidget(ctrl_side_combo_);
+#else
+  modifier_side_layout->addWidget(command_label);
+  modifier_side_layout->addWidget(command_side_combo_);
+#endif
   modifier_side_layout->addSpacing(8);
   modifier_side_layout->addWidget(shift_label);
   modifier_side_layout->addWidget(shift_side_combo_);
   modifier_side_layout->addStretch(1);
   gridLayout->addLayout(modifier_side_layout, 2, 0, 1, 3);
 
+#ifdef _WIN32
   setMinimumSize(QSize(430, 140));
   setMaximumSize(QSize(430, 140));
   resize(430, 140);
@@ -718,19 +834,28 @@ KeyBindingEditor::KeyBindingEditor(QWidget *parent, QWidget *trigger_parent)
   QObject::connect(
       ctrl_side_combo_, qOverload<int>(&QComboBox::currentIndexChanged), this,
       [this](int) { ApplyModifierSideControlsToBinding(); });
+#else
+  QObject::connect(
+      command_side_combo_, qOverload<int>(&QComboBox::currentIndexChanged), this,
+      [this](int) { ApplyModifierSideControlsToBinding(); });
+#endif
   QObject::connect(
       shift_side_combo_, qOverload<int>(&QComboBox::currentIndexChanged), this,
       [this](int) { ApplyModifierSideControlsToBinding(); });
   QObject::connect(
       KeyBindingLineEdit, &QLineEdit::textChanged, this,
       [this](const QString &) { SyncModifierSideControlsFromBinding(); });
-#endif  // _WIN32
+#endif  // _WIN32 || __APPLE__
 
   QObject::connect(KeyBindingEditorbuttonBox,
                    SIGNAL(clicked(QAbstractButton *)), this,
                    SLOT(Clicked(QAbstractButton *)));
 
   GuiUtil::ReplaceWidgetLabels(this);
+#ifdef __APPLE__
+  // Size to translated controls and native font metrics, without spare rows.
+  setFixedSize(sizeHint().expandedTo(QSize(440, 0)));
+#endif
 
   setFocusProxy(KeyBindingLineEdit);
 }
@@ -747,18 +872,17 @@ void KeyBindingEditor::Clicked(QAbstractButton *button) {
 }
 
 QString KeyBindingEditor::GetBinding() const {
-  return KeyBindingLineEdit->text();
+  return filter_->GetBinding();
 }
 
 void KeyBindingEditor::SyncModifierSideControlsFromBinding() {
-#ifdef _WIN32
-  if (updating_modifier_side_controls_ || ctrl_side_combo_ == nullptr ||
-      shift_side_combo_ == nullptr) {
+#if defined(_WIN32) || defined(__APPLE__)
+  if (updating_modifier_side_controls_ || !shift_side_combo_) {
     return;
   }
 
   const QStringList tokens =
-      KeyBindingLineEdit->text().split(QLatin1Char(' '), Qt::SkipEmptyParts);
+      filter_->GetBinding().split(QLatin1Char(' '), Qt::SkipEmptyParts);
 
   const auto sync_combo = [&tokens](QComboBox *combo,
                                     const QString &generic_token,
@@ -782,30 +906,41 @@ void KeyBindingEditor::SyncModifierSideControlsFromBinding() {
     combo->setCurrentIndex(index >= 0 ? index : kEitherSideIndex);
   };
 
-  sync_combo(ctrl_side_combo_, QStringLiteral("Ctrl"),
-             QStringLiteral("LeftCtrl"), QStringLiteral("RightCtrl"));
+  if (ctrl_side_combo_) {
+    sync_combo(ctrl_side_combo_, QStringLiteral("Ctrl"),
+               QStringLiteral("LeftCtrl"), QStringLiteral("RightCtrl"));
+  }
+  if (command_side_combo_) {
+    sync_combo(command_side_combo_, QStringLiteral("Command"),
+               QStringLiteral("LeftCommand"), QStringLiteral("RightCommand"));
+  }
   sync_combo(shift_side_combo_, QStringLiteral("Shift"),
              QStringLiteral("LeftShift"), QStringLiteral("RightShift"));
-#endif  // _WIN32
+#endif  // _WIN32 || __APPLE__
 }
 
 void KeyBindingEditor::ApplyModifierSideControlsToBinding() {
-#ifdef _WIN32
-  if (updating_modifier_side_controls_ || ctrl_side_combo_ == nullptr ||
-      shift_side_combo_ == nullptr) {
+#if defined(_WIN32) || defined(__APPLE__)
+  if (updating_modifier_side_controls_ || !shift_side_combo_) {
     return;
   }
 
   updating_modifier_side_controls_ = true;
 
   QStringList tokens =
-      KeyBindingLineEdit->text().split(QLatin1Char(' '), Qt::SkipEmptyParts);
+      filter_->GetBinding().split(QLatin1Char(' '), Qt::SkipEmptyParts);
 
-  if (ctrl_side_combo_->isEnabled()) {
+  if (ctrl_side_combo_ && ctrl_side_combo_->isEnabled()) {
     RewriteModifierSide(&tokens, QStringLiteral("Ctrl"),
                         QStringLiteral("LeftCtrl"),
                         QStringLiteral("RightCtrl"),
                         ctrl_side_combo_->currentIndex());
+  }
+  if (command_side_combo_ && command_side_combo_->isEnabled()) {
+    RewriteModifierSide(&tokens, QStringLiteral("Command"),
+                        QStringLiteral("LeftCommand"),
+                        QStringLiteral("RightCommand"),
+                        command_side_combo_->currentIndex());
   }
   if (shift_side_combo_->isEnabled()) {
     RewriteModifierSide(&tokens, QStringLiteral("Shift"),
@@ -815,20 +950,18 @@ void KeyBindingEditor::ApplyModifierSideControlsToBinding() {
   }
 
   const QString binding = tokens.join(QLatin1Char(' '));
-  KeyBindingLineEdit->setText(binding);
-  KeyBindingLineEdit->setCursorPosition(0);
+  filter_->SetBinding(binding);
 
   // Side generalization does not change whether the captured key shape is
   // otherwise valid.  Preserve the filter's current OK-button state instead
   // of accidentally making rejected combinations valid.
   updating_modifier_side_controls_ = false;
-#endif  // _WIN32
+#endif  // _WIN32 || __APPLE__
 }
 
 void KeyBindingEditor::SetBinding(const QString &binding) {
-  KeyBindingLineEdit->setText(binding);
-  KeyBindingLineEdit->setCursorPosition(0);
-#ifdef _WIN32
+  filter_->SetBinding(binding);
+#if defined(_WIN32) || defined(__APPLE__)
   SyncModifierSideControlsFromBinding();
 
   if (QPushButton *ok_button =
@@ -836,7 +969,7 @@ void KeyBindingEditor::SetBinding(const QString &binding) {
       ok_button != nullptr) {
     ok_button->setEnabled(!binding.trimmed().isEmpty());
   }
-#endif  // _WIN32
+#endif  // _WIN32 || __APPLE__
 }
 }  // namespace gui
 }  // namespace mozc

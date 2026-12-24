@@ -29,9 +29,13 @@
 
 #import <Cocoa/Cocoa.h>
 
+#include <cstdint>
+#include <vector>
+
 namespace mozc {
 namespace commands {
 class KeyEvent;
+class Output;
 }  // namespace commands
 }  // namespace mozc
 
@@ -41,13 +45,23 @@ enum InputMode { ASCII, KANA };
  @private
   // Pending standalone modifier gesture, distinct from Shift used by a key.
   NSUInteger modifierFlags_;
+  NSUInteger heldShiftSides_;
   BOOL shiftUsedByKey_;
+  BOOL suppressGesture_;
+  BOOL lastWasCommandOnly_;
+  // Only for the next Command chord. Never infer a tap from this state.
+  NSUInteger pendingChordSides_;
+  BOOL chordAmbiguous_;
+  std::vector<uint64_t> commandBindings_;
   InputMode inputMode_;
 }
 @property(assign, nonatomic) InputMode inputMode;
 
 // Drop gestures that may have lost their release when the client deactivates.
 - (void)resetModifierState;
+
+// A null or older response disables all Command shortcuts.
+- (void)updateCommandBindings:(const mozc::commands::Output *)output;
 
 // Returns YES if |event| is a special key of mode switching
 // a.k.a. Eisu or Kana key.

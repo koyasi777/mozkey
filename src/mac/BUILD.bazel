@@ -249,6 +249,8 @@ mozc_objc_test(
     srcs = ["mozc_imk_input_controller_test.mm"],
     deps = [
         ":keycode_map",
+        "//composer:key_event_util",
+        "//composer:key_parser",
         ":mozc_imk_input_controller",
         "//base/mac:mac_util",
         "//client:client_mock",
@@ -299,6 +301,7 @@ mozc_objc_library(
         ":init_specialcharmap",
     ],
     deps = [
+        "//composer:key_event_util",
         "//protocol:commands_cc_proto",
         "@com_google_absl//absl/base",
         "@com_google_absl//absl/log",
@@ -312,6 +315,8 @@ mozc_objc_test(
     sdk_frameworks = ["AppKit"],
     deps = [
         ":keycode_map",
+        "//composer:key_event_util",
+        "//composer:key_parser",
         "//base/protobuf:text_format",
         "//protocol:commands_cc_proto",
         "//testing:gunit_main_objc",

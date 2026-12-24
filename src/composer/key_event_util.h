@@ -97,6 +97,9 @@ class KeyEventUtil {
   static bool MaybeGetKeyStub(const commands::KeyEvent& key_event,
                               KeyInformation* key);
 
+  static bool HasMacCommand(uint32_t modifiers);
+  // Command plus a letter, optionally with Shift. Never a bare modifier.
+  static bool IsMacCommandChord(const commands::KeyEvent& key);
   static bool HasAlt(uint32_t modifiers);
   static bool HasCtrl(uint32_t modifiers);
   static bool HasShift(uint32_t modifiers);
