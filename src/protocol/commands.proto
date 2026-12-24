@@ -1559,7 +1559,7 @@ message DeletionRange {
   optional int32 length = 2;
 }
 
-// Next ID: 37
+// Next ID: 38
 message Output {
   optional uint64 id = 1 [jstype = JS_STRING];
 
@@ -1698,7 +1698,7 @@ message Output {
   // Explicit Command chords available for the displayed preedit. Each value
   // is a KeyInformation (modifiers:16, special key:16, Unicode:32). Empty
   // means pass through, including when connected to an older server.
-  repeated fixed64 mac_command_binding = 36 [packed = true];
+  repeated fixed64 mac_command_binding = 37 [packed = true];
 
   reserved 19;  // Deprecated storage_entry
   reserved 20;  // Deprecated cloud_sync_status
