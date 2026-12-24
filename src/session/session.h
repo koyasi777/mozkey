@@ -192,7 +192,7 @@ class Session {
   bool MoveCursorToEnd(mozc::commands::Command* command);
   bool MoveCursorToBeginning(mozc::commands::Command* command);
   bool MoveCursorTo(mozc::commands::Command* command);
-  bool Convert(mozc::commands::Command* command);
+  bool Convert(mozc::commands::Command* command, bool explicit_key = false);
   // Starts conversion not using user history.  This is used for debugging.
   bool ConvertWithoutHistory(mozc::commands::Command* command);
   bool ConvertNext(mozc::commands::Command* command);
@@ -354,6 +354,14 @@ class Session {
   bool preceding_includes_preedit_ = false;
   std::optional<mitsume::Query> MitsumeQuery(
       const commands::Input& input) const;
+  bool MayUseLocalZenz(const commands::Input& input) const;
+  void InvalidateLocalWork();
+  bool CurrentSuggestion(const ImeContext& source,
+                         const commands::Input* event = nullptr) const;
+  // Action guard. A permanently expired view is canceled on rejection.
+  bool CheckPrediction(const commands::Input& input);
+  bool AllowLocalSuggestion(const commands::Input& input) const;
+  bool PredictWithLocalPermission(const commands::Input& input, bool live);
   void PrepareMitsume(const commands::Input& input);
   void DiscardMitsume();
   void UpdateCompositionDirection(const commands::Context& context);
@@ -534,6 +542,8 @@ class Session {
   std::vector<std::string> pending_reranked_preedit_commit_segment_keys_;
 
   struct PendingZenzLiveCorrection {
+    bool local_view = false;
+    bool local_live = false;
     uint32_t generation = 0;
     std::string key;
     std::string left_context;
@@ -820,7 +830,8 @@ class Session {
       const mozc::commands::Input& input,
       mozc::commands::Output* output);
   bool AttachCachedLiveConversionSuggestionCandidateWindow(
-      mozc::commands::Output* output);
+      mozc::commands::Output* output,
+      const mozc::commands::Input* event = nullptr);
   bool CommitLiveConversionResult(mozc::commands::Command* command);
   std::pair<std::string, std::string>
   GetPendingLiveConversionDisplayCommitStrings() const;

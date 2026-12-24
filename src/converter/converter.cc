@@ -176,7 +176,8 @@ Converter::Converter(
       user_dictionary_(modules_->GetUserDictionary()),
       history_reconstructor_(modules_->GetPosMatcher()),
       reverse_converter_(*immutable_converter_),
-      general_noun_id_(pos_matcher_.GetGeneralNounId()) {
+      general_noun_id_(pos_matcher_.GetGeneralNounId()),
+      lexicons_(*modules_) {
   DCHECK(immutable_converter_);
   predictor_ = predictor_factory(*modules_, *this, *immutable_converter_);
   rewriter_ = rewriter_factory(*modules_);
@@ -198,6 +199,81 @@ bool Converter::StartConversion(const ConversionRequest& request,
   return IsValidSegments(request, *segments);
 }
 
+std::shared_ptr<const LocalLexiconScope> Converter::CaptureLocalScope(
+    const ConversionRequest& request) const {
+  const bool predictive = request.request_type() != RequestType::CONVERSION;
+  if (!LexiconConversion::Eligible(request, predictive)) return nullptr;
+  auto version = user_dictionary_.UserIndexVersion();
+  auto personal = user_dictionary_.ContextLexicon();
+  auto external = lexicons_.Acquire(request.config());
+  if (!personal && !external.index) return nullptr;
+  auto scope = std::make_shared<LocalLexiconScope>();
+  scope->personal = personal;
+  scope->external = external.index;
+  scope->user_index = version;
+  scope->generation = external.generation;
+  scope->type = request.request_type();
+  return scope;
+}
+
+bool Converter::LocalScopeCurrent(const LocalLexiconScope& scope,
+                                  const config::Config& cfg) const {
+  if (cfg.incognito_mode() || cfg.presentation_mode() ||
+      (scope.type == RequestType::SUGGESTION && !cfg.use_dictionary_suggest()))
+    return false;
+  const auto version = user_dictionary_.UserIndexVersion();
+  const auto personal = user_dictionary_.ContextLexicon();
+  const auto external = lexicons_.Acquire(cfg);
+  return (personal || external.index) &&
+         scope.generation == external.generation &&
+         !scope.user_index.owner_before(version) &&
+         !version.owner_before(scope.user_index) &&
+         !scope.personal.owner_before(personal) &&
+         !personal.owner_before(scope.personal) &&
+         !scope.external.owner_before(external.index) &&
+         !external.index.owner_before(scope.external);
+}
+
+bool Converter::TryStartLocalConversion(const ConversionRequest& request,
+                                        Segments* segments, bool* matched,
+                                        size_t segment_index,
+                                        int resize_offset) const {
+  if (matched) *matched = false;
+  // Resize must use the same personal, suppression and external versions
+  // as the fixed segments. The publication check below covers a reload
+  // during the solve.
+  if (request.local_scope() &&
+      (request.local_scope()->type != RequestType::CONVERSION ||
+       !LocalScopeCurrent(*request.local_scope(), request.config()))) {
+    return false;
+  }
+  auto view = LexiconConversion::Acquire(request, user_dictionary_, lexicons_);
+  if (!view) return false;
+  Segments draft;
+  if (resize_offset != 0) {
+    draft = *segments;
+    if (!ResizeOne(&draft, request, segment_index, resize_offset, &*view)) {
+      return false;
+    }
+  } else {
+    for (const auto& history : segments->history_segments()) {
+      *draft.add_segment() = history;
+    }
+    draft.set_revert_id(segments->revert_id());
+    draft.InitForConvert(request.key());
+    ApplyWithView(&draft, request, &*view);
+  }
+  // Includes postprocessing, automatic boundary changes and suppression.
+  if (view->failed || draft.conversion_segments_size() == 0 ||
+      !IsValidSegments(request, draft) ||
+      !view->IsCurrent(user_dictionary_, lexicons_) ||
+      (request.local_scope() &&
+       !LocalScopeCurrent(*request.local_scope(), request.config()))) return false;
+  *segments = draft;
+  if (matched) *matched = view->matched;
+  return true;
+}
+
 // This object is created only for the optional full-conversion reranker.
 // The graph is private to a single composition generation.
 class Converter::Alternatives final : public ConversionAlternatives {
@@ -211,12 +287,24 @@ class Converter::Alternatives final : public ConversionAlternatives {
         history_value_(segments.history_value()) {}
 
   bool Start(const ConversionRequest& request, Segments& segments) {
-    if (!converter_.immutable_converter_->Convert(options_, &segments,
-                                                  &lattice_)) {
+    if (request.local_scope()) {
+      if (!request.config().use_mitsume_unified_ranking() ||
+          request.local_scope()->type != RequestType::CONVERSION ||
+          !converter_.LocalScopeCurrent(*request.local_scope(), request.config()))
+        return false;
+      view_ = LexiconConversion::Acquire(request, converter_.user_dictionary_,
+                                         converter_.lexicons_);
+      if (!view_ || !converter_.immutable_converter_->ConvertWithLexicon(
+                         options_, &segments, view_->sources(), &lattice_))
+        return false;
+    } else if (!converter_.immutable_converter_->Convert(options_, &segments,
+                                                         &lattice_)) {
       return false;
     }
     return Complete(request, segments);
   }
+
+  bool MatchedLocalLexicon() const override { return view_ && view_->matched; }
 
   void Enumerate(Segment& paths) const override {
     const Node* start = lattice_.bos_node();
@@ -233,6 +321,13 @@ class Converter::Alternatives final : public ConversionAlternatives {
     gen.Reset(*start, *lattice_.eos_node(),
               {Generator::ONLY_EDGE, Generator::FILL_INNER_SEGMENT_INFO});
     gen.SetCandidates(options_, key_, 16, paths);
+    if (view_ && view_->external.index && view_->external.index->HasSuppressions()) {
+      for (size_t i = paths.candidates_size(); i > 0; --i) {
+        const auto& c = paths.candidate(i - 1);
+        if (view_->external.index->Suppresses(c.key, c.value))
+          paths.erase_candidate(i - 1);
+      }
+    }
   }
 
   bool MayResize(const ConversionRequest& request,
@@ -257,8 +352,12 @@ class Converter::Alternatives final : public ConversionAlternatives {
   }
 
  private:
-  bool Complete(const ConversionRequest& request, Segments& segments) const {
-    converter_.ApplyPredictionAndRewriters(request, &segments);
+  bool Complete(const ConversionRequest& request, Segments& segments) {
+    converter_.ApplyPredictionAndRewriters(request, &segments,
+                                           view_ ? &*view_ : nullptr);
+    if (view_ && (view_->failed || !request.local_scope() ||
+                  !converter_.LocalScopeCurrent(*request.local_scope(),
+                                                request.config()))) return false;
     return !segments.resized() && Matches(request, segments) &&
            IsValidSegments(request, segments);
   }
@@ -275,6 +374,7 @@ class Converter::Alternatives final : public ConversionAlternatives {
   const std::string key_;
   const std::string history_key_;
   const std::string history_value_;
+  std::optional<LexiconConversion> view_;
   Lattice lattice_;
 };
 
@@ -351,6 +451,13 @@ bool ValidateConversionRequestForPrediction(const ConversionRequest& request) {
 
 bool Converter::StartPrediction(const ConversionRequest& request,
                                 Segments* segments) const {
+  if (request.local_scope() &&
+      (request.local_scope()->type != request.request_type() ||
+       !LexiconConversion::Eligible(request, true) ||
+       !LocalScopeCurrent(*request.local_scope(), request.config()))) {
+    segments->clear_conversion_segments();
+    return false;
+  }
   DCHECK(ValidateConversionRequestForPrediction(request));
 
   absl::string_view key = request.key();
@@ -368,6 +475,11 @@ bool Converter::StartPrediction(const ConversionRequest& request,
                  << segments->segment(0).key();
   }
   ApplyPostProcessing(request, segments);
+  if (request.local_scope() &&
+      !LocalScopeCurrent(*request.local_scope(), request.config())) {
+    segments->clear_conversion_segments();
+    return false;
+  }
   return IsValidSegments(request, *segments);
 }
 
@@ -392,8 +504,10 @@ void Converter::PrependCandidates(const ConversionRequest& request,
 }
 
 void Converter::ApplyPostProcessing(const ConversionRequest& request,
-                                    Segments* segments) const {
-  RewriteAndSuppressCandidates(request, segments);
+                                    Segments* segments,
+                                    LexiconConversion* view) const {
+  RewriteAndSuppressCandidates(request, segments, view);
+  if (view && view->failed) return;
   TrimCandidates(request, segments);
   if (request.request_type() == ConversionRequest::PARTIAL_SUGGESTION ||
       request.request_type() == ConversionRequest::PARTIAL_PREDICTION) {
@@ -1676,6 +1790,13 @@ bool Converter::CommitSegments(Segments* segments,
 bool Converter::ResizeSegment(Segments* segments,
                               const ConversionRequest& request,
                               size_t segment_index, int offset_length) const {
+  return ResizeOne(segments, request, segment_index, offset_length, nullptr);
+}
+
+bool Converter::ResizeOne(Segments* segments,
+                              const ConversionRequest& request,
+                              size_t segment_index, int offset_length,
+                              LexiconConversion* view) const {
   if (request.request_type() != ConversionRequest::CONVERSION) {
     return false;
   }
@@ -1700,13 +1821,21 @@ bool Converter::ResizeSegment(Segments* segments,
   }
   const std::array<uint8_t, 1> new_size_array = {
       static_cast<uint8_t>(new_size)};
-  return ResizeSegments(segments, request, segment_index, new_size_array);
+  return ResizeWithView(segments, request, segment_index, new_size_array, view);
 }
 
 bool Converter::ResizeSegments(Segments* segments,
                                const ConversionRequest& request,
                                size_t start_segment_index,
                                absl::Span<const uint8_t> new_size_array) const {
+  return ResizeWithView(segments, request, start_segment_index, new_size_array, nullptr);
+}
+
+bool Converter::ResizeWithView(Segments* segments,
+                               const ConversionRequest& request,
+                               size_t start_segment_index,
+                               absl::Span<const uint8_t> new_size_array,
+                              LexiconConversion* view) const {
   if (request.request_type() != ConversionRequest::CONVERSION) {
     return false;
   }
@@ -1720,8 +1849,8 @@ bool Converter::ResizeSegments(Segments* segments,
     return false;
   }
 
-  ApplyConversion(segments, request);
-  return true;
+  ApplyWithView(segments, request, view);
+  return !view || !view->failed;
 }
 
 void Converter::CommitContext(const ConversionRequest& request) const {
@@ -1730,25 +1859,39 @@ void Converter::CommitContext(const ConversionRequest& request) const {
 
 void Converter::ApplyConversion(Segments* segments,
                                 const ConversionRequest& request) const {
-  if (!immutable_converter_->Convert(request.options(), segments)) {
+  ApplyWithView(segments, request, nullptr);
+}
+
+void Converter::ApplyWithView(Segments* segments,
+                                const ConversionRequest& request,
+                              LexiconConversion* view) const {
+  if (view) {
+    if (view->failed || !immutable_converter_->ConvertWithLexicon(
+                            request.options(), segments, view->sources())) {
+      view->failed = true;
+      return;
+    }
+  } else if (!immutable_converter_->Convert(request.options(), segments)) {
     // Conversion can fail for keys like "12". Even in such cases, rewriters
     // (e.g., number and variant rewriters) can populate some candidates.
     // Therefore, this is not an error.
     MOZC_VLOG(1) << "Convert failed for key: " << segments->segment(0).key();
   }
 
-  ApplyPredictionAndRewriters(request, segments);
+  ApplyPredictionAndRewriters(request, segments, view);
 }
 
 void Converter::ApplyPredictionAndRewriters(const ConversionRequest& request,
-                                            Segments* segments) const {
-  MaybeApplyPredictionToConversion(request, segments);
-  ApplyPostProcessing(request, segments);
+                                            Segments* segments,
+                                            LexiconConversion* view) const {
+  MaybeApplyPredictionToConversion(request, segments, view);
+  if (!view || !view->failed) ApplyPostProcessing(request, segments, view);
 }
 
 bool Converter::ResizeSegmentsByResult(const ConversionRequest& request,
                                        const prediction::Result& result,
-                                       Segments* segments) const {
+                                       Segments* segments,
+                                       LexiconConversion* view) const {
   std::vector<uint8_t> new_sizes;
   for (const auto& inner_seg : result.inner_segments()) {
     const size_t char_len = Util::CharsLen(inner_seg.GetKey());
@@ -1769,7 +1912,7 @@ bool Converter::ResizeSegmentsByResult(const ConversionRequest& request,
   }
 
   if (need_resize) {
-    if (!ResizeSegments(segments, request, 0, new_sizes)) {
+    if (!ResizeWithView(segments, request, 0, new_sizes, view)) {
       LOG(WARNING) << "Failed to resize or convert segments for result match";
       return false;
     }
@@ -1921,7 +2064,8 @@ std::vector<prediction::Result> Converter::PredictForConversion(
 
 void Converter::PopulatePredictionResultsToSegments(
     const ConversionRequest& request, const prediction::Result& default_result,
-    absl::Span<const prediction::Result> results, Segments* segments) const {
+    absl::Span<const prediction::Result> results, Segments* segments,
+    LexiconConversion* view) const {
   if (results.empty()) {
     return;
   }
@@ -1947,7 +2091,7 @@ void Converter::PopulatePredictionResultsToSegments(
 
     // 1. Resize segments if needed to match top_result's inner segment
     // boundaries.
-    if (!ResizeSegmentsByResult(request, top_result, segments)) {
+    if (!ResizeSegmentsByResult(request, top_result, segments, view)) {
       return;
     }
 
@@ -1986,7 +2130,8 @@ void Converter::PopulatePredictionResultsToSegments(
 }
 
 void Converter::MaybeApplyPredictionToConversion(
-    const ConversionRequest& request, Segments* segments) const {
+    const ConversionRequest& request, Segments* segments,
+    LexiconConversion* view) const {
   // NOTE: Skip when `used_in_predictor_realtime_conversion` is true to prevent
   // PostCorrect and UserHistoryPredictor from being called twice per
   // keystroke (once inside RealtimeDecoder's nested StartConversion call and
@@ -2019,7 +2164,7 @@ void Converter::MaybeApplyPredictionToConversion(
   // 3. Populate prediction results into conversion segments (including segment
   // resizing if needed).
   PopulatePredictionResultsToSegments(request, *default_result, results,
-                                      segments);
+                                      segments, view);
 }
 
 void Converter::CompletePosIds(Candidate* candidate) const {
@@ -2086,14 +2231,16 @@ void Converter::CompletePosIds(Candidate* candidate) const {
 }
 
 void Converter::RewriteAndSuppressCandidates(const ConversionRequest& request,
-                                             Segments* segments) const {
+                                             Segments* segments,
+                                             LexiconConversion* view) const {
   // 1. Resize segments if needed.
   // Check if the segments need to be resized.
   if (std::optional<RewriterInterface::ResizeSegmentsRequest> resize_request =
           rewriter_->CheckResizeSegmentsRequest(request, *segments);
       resize_request.has_value()) {
-    if (ResizeSegments(segments, request, resize_request->segment_index,
-                       resize_request->segment_sizes)) {
+    if (ResizeWithView(segments, request, resize_request->segment_index,
+                       resize_request->segment_sizes, view) ||
+        (view && view->failed)) {
       // If the segments are resized, ResizeSegments recursively executed
       // RewriteAndSuppressCandidates with resized segments. No need to execute
       // them again.
@@ -2106,6 +2253,14 @@ void Converter::RewriteAndSuppressCandidates(const ConversionRequest& request,
   // 2. Rewrite candidates in each segment.
   // Suppression below is a final converter invariant and must not depend on
   // whether the rewriter chain reports that it modified the segments.
+  // Use only a checked foreground projection. A native fallback may still
+  // carry a stale request, so never recover its external scope here.
+  const auto file = view ? view->external.index :
+      (request.local_scope() && (request.request_type() == RequestType::PREDICTION ||
+                                 request.request_type() == RequestType::SUGGESTION)
+           ? request.local_scope()->external.lock() : nullptr);
+  const bool rules = file && file->HasSuppressions();
+  if (view && rules && file->HasSuppressionKey(request.key())) view->matched = true;
   rewriter_->Rewrite(request, segments);
 
   // 3. Suppress candidates in each segment.
@@ -2113,11 +2268,18 @@ void Converter::RewriteAndSuppressCandidates(const ConversionRequest& request,
   // layer, there's possibility that bad words are generated from multiple nodes
   // and by rewriters. Hence, apply it again at the last stage of converter when
   // suppression entries exist.
-  if (user_dictionary_.HasSuppressedEntries()) {
+  const bool personal_rules = user_dictionary_.HasSuppressedEntries();
+  if (personal_rules || rules) {
     for (Segment& segment : segments->conversion_segments()) {
       for (size_t j = 0; j < segment.candidates_size();) {
         const Candidate& cand = segment.candidate(j);
-        if (user_dictionary_.IsSuppressedEntry(cand.key, cand.value)) {
+        const bool hidden = rules && file->Suppresses(cand.key, cand.value);
+        if (hidden) {
+          if (view) view->matched = true;
+          else if (request.local_scope()) request.local_scope()->completion_hit.store(true);
+        }
+        if (hidden || (personal_rules &&
+                       user_dictionary_.IsSuppressedEntry(cand.key, cand.value))) {
           segment.erase_candidate(j);
         } else {
           ++j;

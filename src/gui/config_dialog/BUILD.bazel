@@ -303,6 +303,8 @@ mozc_cc_qt_library(
         "//composer:key_parser",
         "//config:config_handler",
         "//config:external_dictionary_config",
+        "//config:local_lexicon_config",
+        "//config:local_lexicon_id",
         "//config:roman_table_presets",
         "//config:simple_logical_layout_presets",
         "//config:stats_config_util",

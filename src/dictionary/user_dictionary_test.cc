@@ -57,7 +57,9 @@
 #include "dictionary/dictionary_mock.h"
 #include "dictionary/dictionary_test_util.h"
 #include "dictionary/dictionary_token.h"
+#include "dictionary/ordinary_lexicon.h"
 #include "dictionary/pos_matcher.h"
+#include "request/options.h"
 #include "dictionary/user_dictionary_storage.h"
 #include "dictionary/user_dictionary_util.h"
 #include "dictionary/user_pos.h"
@@ -310,6 +312,340 @@ class UserDictionaryTest : public testing::TestWithTempUserProfile {
  private:
   const testing::MockDataManager mock_data_manager_;
 };
+
+using PersonalDictionary = user_dictionary::UserDictionary;
+
+void AddPersonalEntry(PersonalDictionary* dictionary, absl::string_view key,
+                      absl::string_view value, PersonalDictionary::PosType pos,
+                      absl::string_view comment = "") {
+  auto* entry = dictionary->add_entries();
+  entry->set_key(key);
+  entry->set_value(value);
+  entry->set_pos(pos);
+  entry->set_comment(comment);
+}
+
+// Personal ranking must survive unrelated entries and inflections.
+void ExpectBridge(const UserDictionary& dic, int cost) {
+  CollectTokenCallback cb;
+  dic.LookupExact("はし", &cb);
+  ASSERT_EQ(cb.tokens().size(), 1);
+  const Token& token = cb.tokens().front();
+  EXPECT_EQ(token.key, "はし");
+  EXPECT_EQ(token.value, "橋");
+  EXPECT_EQ(token.cost, cost);
+  EXPECT_EQ(token.lid, token.rid);
+  EXPECT_EQ(token.attributes, Token::USER_DICTIONARY);
+  EXPECT_TRUE(token.is_explicit_user_registration);
+}
+
+TEST_F(UserDictionaryTest, Phase16DisabledReservedName) {
+  auto dic = CreateDictionary();
+  dic->WaitForReloader();
+  user_dictionary::UserDictionaryStorage storage;
+  auto* words = storage.add_dictionaries();
+  words->set_name("非表示候補");
+  words->set_disabled(true);
+  AddPersonalEntry(words, "はし", "橋", PersonalDictionary::NOUN);
+  AddPersonalEntry(words, "はこ", "箱", PersonalDictionary::NOUN);
+  words->mutable_entries(1)->set_contextual(true);
+  AddPersonalEntry(words, "はし", "箸", PersonalDictionary::SUPPRESSION_WORD);
+  ASSERT_TRUE(dic->Load(storage));
+  EXPECT_TRUE(dic->IsSuppressedEntry("はし", "箸"));
+  EXPECT_FALSE(dic->ContextLexicon());
+  CollectTokenCallback cb;
+  dic->LookupExact("はし", &cb);
+  EXPECT_TRUE(cb.tokens().empty());
+  EXPECT_EQ(words->entries_size(), 3);
+}
+
+TEST_F(UserDictionaryTest, Phase16PredictiveCostAndLocale) {
+  auto dic = CreateDictionary();
+  dic->WaitForReloader();
+  user_dictionary::UserDictionaryStorage storage;
+  auto* words = storage.add_dictionaries();
+  AddPersonalEntry(words, "ぬめ", "短語", PersonalDictionary::NO_POS);
+  AddPersonalEntry(words, "るせれも", "Sample", PersonalDictionary::NOUN);
+  words->mutable_entries(1)->set_locale("en");
+  ASSERT_TRUE(dic->Load(storage));
+  CollectTokenCallback short_word, foreign;
+  dic->LookupPredictive("ぬめ", &short_word);
+  dic->LookupExact("るせれも", &foreign);
+  ASSERT_EQ(short_word.tokens().size(), 1);
+  ASSERT_EQ(foreign.tokens().size(), 1);
+  EXPECT_EQ(short_word.tokens().front().cost, 6500);
+  EXPECT_EQ(foreign.tokens().front().cost, 10000);
+}
+
+TEST_F(UserDictionaryTest, Phase14InternalNoPos) {
+  auto dic = CreateDictionary();
+  dic->WaitForReloader();
+  testing::MockDataManager dm;
+  const PosMatcher matcher(dm.GetPosMatcherData());
+  int penalty = 6000;
+  for (const std::string key : {"ぬ", "ぬめ", "ぬめれ", "ぬめれそ", "ぬめれそぬ"}) {
+    user_dictionary::UserDictionaryStorage storage;
+    auto* words = storage.add_dictionaries();
+    AddPersonalEntry(words, key, "架空語甲", PersonalDictionary::NO_POS);
+    AddPersonalEntry(words, key, "架空語乙", PersonalDictionary::NO_POS);
+    words->mutable_entries(1)->set_contextual(true);
+    ASSERT_TRUE(dic->Load(storage));
+    CollectTokenCallback prefer;
+    dic->LookupExact(key, &prefer);
+    ASSERT_EQ(prefer.tokens().size(), 1);
+    EXPECT_EQ(prefer.tokens().front().cost, 2500 + penalty);
+    const auto ordinary = dic->ContextLexicon();
+    ASSERT_TRUE(ordinary);
+    CollectTokenCallback normal;
+    ordinary->LookupPrefix(key, ConversionOptions{}, matcher, *dic, 32, &normal);
+    ASSERT_EQ(normal.tokens().size(), 1);
+    EXPECT_EQ(normal.tokens().front().cost, 5000 + penalty);
+    if (penalty) penalty -= 2000;
+  }
+}
+
+TEST_F(UserDictionaryTest, Phase12SizeDoesNotChangeOneWord) {
+  auto dic = CreateDictionary();
+  dic->WaitForReloader();
+  user_dictionary::UserDictionaryStorage storage;
+  auto* words = storage.add_dictionaries();
+  AddPersonalEntry(words, "はし", "橋", PersonalDictionary::NOUN);
+  for (int size : {1, 148, 10000}) {
+    while (words->entries_size() < size)
+      AddPersonalEntry(words, absl::StrCat("ほか", words->entries_size()), "別", PersonalDictionary::NOUN);
+    ASSERT_TRUE(dic->Load(storage));
+    ExpectBridge(*dic, 4000);
+  }
+}
+
+TEST_F(UserDictionaryTest, Phase12DisableRestoresStoredRows) {
+  auto dic = CreateDictionary();
+  dic->WaitForReloader();
+  user_dictionary::UserDictionaryStorage storage;
+  auto* words = storage.add_dictionaries();
+  words->set_name("試験辞書");
+  AddPersonalEntry(words, "はし", "橋", PersonalDictionary::NOUN);
+  AddPersonalEntry(words, "はこ", "箱", PersonalDictionary::NOUN);
+  words->mutable_entries(1)->set_contextual(true);
+  AddPersonalEntry(words, "はし", "箸", PersonalDictionary::SUPPRESSION_WORD);
+  words->set_disabled(true);
+  ASSERT_TRUE(dic->Load(storage));
+  CollectTokenCallback cb;
+  dic->LookupExact("はし", &cb);
+  EXPECT_TRUE(cb.tokens().empty());
+  EXPECT_FALSE(dic->ContextLexicon());
+  EXPECT_FALSE(dic->IsSuppressedEntry("はし", "箸"));
+  EXPECT_EQ(words->entries_size(), 3);
+  words->clear_disabled();
+  ASSERT_TRUE(dic->Load(storage));
+  ExpectBridge(*dic, 4000);
+  EXPECT_TRUE(dic->ContextLexicon());
+  EXPECT_TRUE(dic->IsSuppressedEntry("はし", "箸"));
+}
+
+TEST_F(UserDictionaryTest, LexiconLegacyPolicyAndGrammarRestore) {
+  using user_dictionary::EntryPolicy;
+  PersonalDictionary::Entry entry;
+  entry.set_key("わらう");
+  entry.set_value("嗤う");
+  entry.set_pos(PersonalDictionary::WA_GROUP1_VERB);
+  EXPECT_EQ(user_dictionary::PolicyOf(entry), EntryPolicy::kPersonal);
+  const auto grammar = entry.pos();
+  for (const auto policy : {EntryPolicy::kSuggest, EntryPolicy::kExpand,
+                            EntryPolicy::kSuppress, EntryPolicy::kContext,
+                            EntryPolicy::kPersonal}) {
+    user_dictionary::SetPolicy(policy, user_dictionary::GrammarOf(entry), &entry);
+    PersonalDictionary::Entry saved;
+    ASSERT_TRUE(saved.ParseFromString(entry.SerializeAsString()));
+    EXPECT_EQ(user_dictionary::PolicyOf(saved), policy);
+    EXPECT_EQ(user_dictionary::GrammarOf(saved), grammar);
+    EXPECT_TRUE(user_dictionary::ValidateEntry(saved).ok());
+    EXPECT_EQ(saved.contextual(), policy == EntryPolicy::kContext);
+  }
+  EXPECT_FALSE(entry.has_contextual());
+  EXPECT_FALSE(entry.has_grammatical_pos());
+}
+
+TEST_F(UserDictionaryTest, LexiconExportKeepsFourAndFiveColumnMeanings) {
+  PersonalDictionary::Entry entry;
+  entry.set_key("はし");
+  entry.set_value("橋");
+  entry.set_pos(PersonalDictionary::NOUN);
+  entry.set_comment("記載");
+  EXPECT_EQ(UserDictionaryStorage::ExportLine(entry), "はし\t橋\t名詞\t記載\n");
+  entry.set_contextual(true);
+  EXPECT_EQ(UserDictionaryStorage::ExportLine(entry),
+            "はし\t橋\t名詞\t記載\tmozkey:context\n");
+}
+
+TEST_F(UserDictionaryTest, LexiconPinDoesNotMutateContextEntry) {
+  PersonalDictionary::Entry entry;
+  entry.set_key("はし");
+  entry.set_value("橋");
+  entry.set_pos(PersonalDictionary::NOUN);
+  entry.set_contextual(true);
+  const auto original = entry.SerializeAsString();
+  user_dictionary::SetPolicy(user_dictionary::EntryPolicy::kPin,
+                             PersonalDictionary::PLACE_NAME, &entry);
+  EXPECT_EQ(entry.SerializeAsString(), original);
+}
+
+TEST_F(UserDictionaryTest, LexiconInvalidContextGroupDoesNotHidePersonal) {
+  auto dic = CreateDictionary();
+  dic->WaitForReloader();
+  user_dictionary::UserDictionaryStorage storage;
+  auto* words = storage.add_dictionaries();
+  AddPersonalEntry(words, "はし", "橋", PersonalDictionary::NOUN);
+  AddPersonalEntry(words, "はこ", "箱", PersonalDictionary::WA_GROUP1_VERB);
+  words->mutable_entries(1)->set_contextual(true);
+  ASSERT_TRUE(dic->Load(storage));
+  EXPECT_TRUE(dic->ContextEntriesSkipped());
+  EXPECT_FALSE(dic->ContextLexicon());
+  ExpectBridge(*dic, 4000);
+  words->mutable_entries(1)->set_pos(PersonalDictionary::NOUN);
+  ASSERT_TRUE(dic->Load(storage));
+  EXPECT_FALSE(dic->ContextEntriesSkipped());
+  EXPECT_TRUE(dic->ContextLexicon());
+  ExpectBridge(*dic, 4000);
+}
+
+TEST_F(UserDictionaryTest, LexiconLegacySpecialPoliciesRejectContradictions) {
+  using user_dictionary::EntryPolicy;
+  PersonalDictionary::Entry entry;
+  entry.set_key("れい");
+  entry.set_value("例");
+  entry.set_pos(PersonalDictionary::ABBREVIATION);
+  EXPECT_EQ(user_dictionary::PolicyOf(entry), EntryPolicy::kExpand);
+  entry.set_pos(PersonalDictionary::SUPPRESSION_WORD);
+  EXPECT_EQ(user_dictionary::PolicyOf(entry), EntryPolicy::kSuppress);
+  entry.set_pos(PersonalDictionary::SUGGESTION_ONLY);
+  EXPECT_EQ(user_dictionary::PolicyOf(entry), EntryPolicy::kSuggest);
+  EXPECT_EQ(user_dictionary::GrammarOf(entry), PersonalDictionary::NOUN);
+  entry.set_contextual(true);
+  EXPECT_FALSE(user_dictionary::ValidateEntry(entry).ok());
+}
+
+TEST_F(UserDictionaryTest, LexiconContextIsOutsidePersonalCountsAndPrediction) {
+  auto dic = CreateDictionary();
+  dic->WaitForReloader();
+  user_dictionary::UserDictionaryStorage storage;
+  auto* words = storage.add_dictionaries();
+  AddPersonalEntry(words, "はし", "橋", PersonalDictionary::NOUN);
+  AddPersonalEntry(words, "わらう", "嗤う", PersonalDictionary::WA_GROUP1_VERB);
+  words->mutable_entries(1)->set_contextual(true);
+  AddPersonalEntry(words, "はし", "橋", PersonalDictionary::NOUN);
+  words->mutable_entries(2)->set_contextual(true);
+  ASSERT_TRUE(dic->Load(storage));
+  ASSERT_TRUE(dic->ContextLexicon());
+  ExpectBridge(*dic, 4000);
+  EXPECT_TRUE(LookupPredictive("わら", *dic).empty());
+  CollectTokenCallback cb;
+  dic->LookupExact("わらう", &cb);
+  EXPECT_TRUE(cb.tokens().empty());
+  ASSERT_TRUE(dic->Load(user_dictionary::UserDictionaryStorage{}));
+  EXPECT_FALSE(dic->ContextLexicon());
+}
+
+TEST_F(UserDictionaryTest, LexiconPersonalPartitionAndFirstComment) {
+  auto dic = CreateDictionary();
+  dic->WaitForReloader();
+  for (bool split : {false, true}) {
+    SCOPED_TRACE(split);
+    user_dictionary::UserDictionaryStorage storage;
+    auto* first = storage.add_dictionaries();
+    AddPersonalEntry(first, "はし", "橋", PersonalDictionary::NOUN, " first ");
+    auto* second = split ? storage.add_dictionaries() : first;
+    AddPersonalEntry(second, "ハシ", "橋", PersonalDictionary::NOUN, "second");
+    AddPersonalEntry(second, "はし", "箸", PersonalDictionary::SUPPRESSION_WORD);
+    ASSERT_TRUE(dic->Load(storage));
+    ExpectBridge(*dic, 4000);
+    EXPECT_TRUE(dic->IsSuppressedEntry("はし", "箸"));
+    EXPECT_EQ(LookupComment(*dic, "はし", "橋"), "first");
+
+    AddPersonalEntry(second, "はこ", "箱", PersonalDictionary::NOUN);
+    ASSERT_TRUE(dic->Load(storage));
+    ExpectBridge(*dic, 4000);
+    if (split) {
+      storage.mutable_dictionaries()->SwapElements(0, 1);
+      ASSERT_TRUE(dic->Load(storage));
+      ExpectBridge(*dic, 4000);
+      EXPECT_EQ(LookupComment(*dic, "はし", "橋"), "second");
+    }
+  }
+}
+
+TEST_F(UserDictionaryTest, LexiconSameSurfaceKeepsDistinctPartsOfSpeech) {
+  auto dic = CreateDictionary();
+  dic->WaitForReloader();
+  user_dictionary::UserDictionaryStorage storage;
+  auto* first = storage.add_dictionaries();
+  AddPersonalEntry(first, "はし", "橋", PersonalDictionary::NOUN);
+  AddPersonalEntry(first, "ほし", "星", PersonalDictionary::NOUN);
+  AddPersonalEntry(storage.add_dictionaries(), "ほし", "星",
+                   PersonalDictionary::PROPER_NOUN);
+  ASSERT_TRUE(dic->Load(storage));
+  ExpectBridge(*dic, 4000);
+  const auto entries = LookupExact("ほし", *dic);
+  ASSERT_EQ(entries.size(), 2);
+  EXPECT_NE(entries[0].lid, entries[1].lid);
+  for (const auto& entry : entries) {
+    EXPECT_EQ(entry.value, "星");
+    EXPECT_EQ(entry.lid, entry.rid);
+    EXPECT_TRUE(entry.is_explicit_registration);
+  }
+}
+
+TEST_F(UserDictionaryTest, LexiconInflectionCountsBothConnections) {
+  auto dic = CreateDictionary();
+  dic->WaitForReloader();
+  user_dictionary::UserDictionaryStorage storage;
+  AddPersonalEntry(storage.add_dictionaries(), "はし", "橋",
+                   PersonalDictionary::NOUN);
+  AddPersonalEntry(storage.add_dictionaries(), "わらう", "嗤う",
+                   PersonalDictionary::WA_GROUP1_VERB, "verb");
+  ASSERT_TRUE(dic->Load(storage));
+  ExpectBridge(*dic, 4000);  // One noun and seven verb tokens.
+  CollectTokenCallback cb;
+  dic->LookupExact("わらう", &cb);
+  ASSERT_EQ(cb.tokens().size(), 1);
+  EXPECT_EQ(cb.tokens().front().value, "嗤う");
+  EXPECT_TRUE(cb.tokens().front().is_explicit_user_registration);
+  cb.Clear();
+  dic->LookupExact("わらえ", &cb);
+  ASSERT_EQ(cb.tokens().size(), 2);
+  EXPECT_NE(cb.tokens()[0].lid, cb.tokens()[1].lid);
+  for (const auto& token : cb.tokens()) {
+    EXPECT_EQ(token.key, "わらえ");
+    EXPECT_EQ(token.value, "嗤え");
+    EXPECT_EQ(token.lid, token.rid);
+    EXPECT_EQ(token.cost, 4000);
+    EXPECT_EQ(token.attributes, Token::USER_DICTIONARY);
+    EXPECT_FALSE(token.is_explicit_user_registration);
+  }
+  EXPECT_EQ(LookupComment(*dic, "わらえ", "嗤え"), "verb");
+}
+
+TEST_F(UserDictionaryTest, LexiconSpecialEntriesCountAcrossDictionaries) {
+  auto dic = CreateDictionary();
+  dic->WaitForReloader();
+  user_dictionary::UserDictionaryStorage storage;
+  AddPersonalEntry(storage.add_dictionaries(), "はし", "橋",
+                   PersonalDictionary::NOUN);
+  auto* second = storage.add_dictionaries();
+  AddPersonalEntry(second, "たん", "短縮", PersonalDictionary::ABBREVIATION);
+  AddPersonalEntry(second, "きごう", "記号", PersonalDictionary::SUGGESTION_ONLY);
+  ASSERT_TRUE(dic->Load(storage));
+  ExpectBridge(*dic, 4000);
+  CollectTokenCallback cb;
+  dic->LookupExact("たん", &cb);
+  ASSERT_EQ(cb.tokens().size(), 1);
+  EXPECT_EQ(cb.tokens().front().cost, 200);
+  EXPECT_TRUE(LookupExact("きごう", *dic).empty());
+  EXPECT_TRUE(LookupPrefix("きごうを", *dic).empty());
+  const auto predicted = LookupPredictive("きご", *dic);
+  ASSERT_EQ(predicted.size(), 1);
+  EXPECT_EQ(predicted.front().value, "記号");
+}
 
 TEST_F(UserDictionaryTest, ZenzYoiAdjectivePrefixLookupCharacterization) {
   std::unique_ptr<UserDictionary> dic(CreateDictionary());
@@ -1179,7 +1515,7 @@ TEST_F(UserDictionaryTest, TestPopulateTokenFromUserPosToken) {
   EXPECT_EQ(token.value, "value");
   EXPECT_EQ(token.lid, 10);
   EXPECT_EQ(token.rid, 10);
-  EXPECT_EQ(token.cost, expected_cost);
+  EXPECT_EQ(token.cost, 4000);
   EXPECT_EQ(token.attributes, Token::USER_DICTIONARY);
 
   user_token.add_attribute(UserPos::Token::NON_JA_LOCALE);
@@ -1205,8 +1541,8 @@ TEST_F(UserDictionaryTest, TestPopulateTokenFromUserPosToken) {
   user_token.set_pos_type(user_dictionary::UserDictionary::NO_POS);
   dic->PopulateTokenFromUserPosToken(user_token, UserDictionary::PREDICTIVE,
                                      &token);
-  // NO_POS id is set via user_pos.def.
-  EXPECT_EQ(token.cost, expected_cost);
+  // Three-character NO_POS words use the same guard in prediction.
+  EXPECT_EQ(token.cost, expected_cost + 2000);
 
   user_token.attributes = 0;
   user_token.set_pos_type(user_dictionary::UserDictionary::NO_POS);
@@ -1255,17 +1591,11 @@ TEST_F(UserDictionaryTest, TestPopulateTokenFromUserPosTokenWithEntryPenalty) {
   Token token;
   dic->PopulateTokenFromUserPosToken(user_token, UserDictionary::PREFIX,
                                      &token);
-  const int base_cost = UserPos::GetCostFromPosType(user_token.pos_type());
-  const int expected_penalty =
-      static_cast<int>(500.0 * std::log(11.0));  // N = 10
-  EXPECT_EQ(token.cost, base_cost + expected_penalty);
-
-  // POS type with cost 0 in user_pos.def (e.g. WA_GROUP1_VERB) uses default
-  // cost (5000) without penalty.
+  EXPECT_EQ(token.cost, 4000);
   user_token.set_pos_type(user_dictionary::UserDictionary::WA_GROUP1_VERB);
   dic->PopulateTokenFromUserPosToken(user_token, UserDictionary::PREFIX,
                                      &token);
-  EXPECT_EQ(token.cost, 5000);
+  EXPECT_EQ(token.cost, 4000);
 
   // ABBREVIATION keeps a fixed cost independent of dictionary entry count.
   user_token.set_pos_type(user_dictionary::UserDictionary::ABBREVIATION);
@@ -1273,8 +1603,7 @@ TEST_F(UserDictionaryTest, TestPopulateTokenFromUserPosTokenWithEntryPenalty) {
                                                UserDictionary::PREFIX, &token);
   EXPECT_EQ(token.cost, 200);
 
-  // At N = 148, cost_penalty = int(500 * ln(149)) = 2501, and all
-  // non-abbreviation POS base costs converge to 2500.
+  // Regression at the old penalty crossover.
   for (int i = 10; i < 148; ++i) {
     user_dictionary::UserDictionary::Entry* entry = user_dic->add_entries();
     entry->set_key(absl::StrCat("key", i));
@@ -1283,7 +1612,6 @@ TEST_F(UserDictionaryTest, TestPopulateTokenFromUserPosTokenWithEntryPenalty) {
   }
   dic->Load(storage);
 
-  const int penalty_148 = static_cast<int>(500.0 * std::log(149.0));
   for (const auto pos_type : {
            user_dictionary::UserDictionary::NOUN,
            user_dictionary::UserDictionary::PERSONAL_NAME,
@@ -1294,7 +1622,7 @@ TEST_F(UserDictionaryTest, TestPopulateTokenFromUserPosTokenWithEntryPenalty) {
     user_token.set_pos_type(pos_type);
     dic->PopulateTokenFromUserPosToken(
         user_token, UserDictionary::PREFIX, &token);
-    EXPECT_EQ(token.cost, 2500 + penalty_148);
+    EXPECT_EQ(token.cost, 4000);
   }
 
   user_token.set_pos_type(user_dictionary::UserDictionary::ABBREVIATION);

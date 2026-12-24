@@ -33,6 +33,7 @@
 #include <QtGui>
 #include <cstdint>
 #include <cstdlib>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -40,12 +41,15 @@
 #include "absl/log/log.h"
 #include "absl/status/status.h"
 #include "absl/time/time.h"
+#include "base/run_level.h"
 #include "base/const.h"
 #include "client/client.h"
 #include "data_manager/pos_list_provider.h"
 #include "dictionary/user_dictionary_storage.h"
 #include "dictionary/user_dictionary_util.h"
 #include "dictionary/user_pos.h"
+#include "engine/pinned_candidate_store.h"
+#include "gui/base/entry_behavior.h"
 #include "gui/base/util.h"
 #include "protocol/user_dictionary_storage.pb.h"
 
@@ -71,6 +75,12 @@ using mozc::UserDictionaryStorage;
 using mozc::user_dictionary::UserDictionary;
 
 namespace {
+using entry_behavior::CanUsePin;
+using entry_behavior::GrammarChoices;
+using entry_behavior::Label;
+using entry_behavior::PinReading;
+using entry_behavior::Policies;
+using user_dictionary::EntryPolicy;
 constexpr absl::Duration kSessionTimeout = absl::Milliseconds(100000);
 constexpr int kMaxEditLength = 100;
 constexpr int kMaxReverseConversionLength = 30;
@@ -128,10 +138,6 @@ WordRegisterDialog::WordRegisterDialog()
 
   client_->set_timeout(kSessionTimeout);
 
-  if (!storage_->Load().ok()) {
-    LOG(WARNING) << "UserDictionaryStorage::Load() failed";
-  }
-
   if (!storage_->Lock()) {
     QMessageBox::information(
         this, window_title_,
@@ -140,17 +146,43 @@ WordRegisterDialog::WordRegisterDialog()
     return;
   }
 
+  const auto loaded = storage_->Load();
+  if (!loaded.ok() && !absl::IsNotFound(loaded)) {
+    is_available_ = false;
+    QMessageBox::critical(this, window_title_,
+        Label("Cannot safely load the dictionary. Editing disabled.",
+              "辞書を読み込めないため、上書きを防ぐために編集を中止します。"));
+    return;
+  }
+
+  BehaviorLabel->setText(Label("Conversion behavior", "変換時の扱い"));
+  BehaviorComboBox->setToolTip(Label(
+      "Normal uses context. Prefer promotes a word without pinning it.",
+      "「通常」は文脈に応じて変換し、「優先」は登録語を上位に出しやすくします。"));
+  BehaviorComboBox->addItems(Policies());
+  for (int i = 0; i < BehaviorComboBox->count(); ++i)
+    BehaviorComboBox->setItemData(i, entry_behavior::Description(
+        static_cast<EntryPolicy>(i)), Qt::ToolTipRole);
+  BehaviorComboBox->setCurrentIndex(static_cast<int>(EntryPolicy::kPersonal));
+  connect(BehaviorComboBox, qOverload<int>(&QComboBox::currentIndexChanged), this,
+          [this](int i) {
+            const auto policy = static_cast<EntryPolicy>(i);
+            BehaviorComboBox->setToolTip(entry_behavior::Description(policy));
+            PartOfSpeechcomboBox->setEnabled(CanUsePin(policy) ||
+                                              policy == EntryPolicy::kPin);
+          });
+
   // Initialize ComboBox
   const std::vector<std::string> pos_set = pos_list_provider_.GetPosList();
   CHECK(!pos_set.empty());
 
-  for (const std::string& pos : pos_set) {
+  for (const std::string& pos : GrammarChoices(pos_set)) {
     CHECK(!pos.empty());
     PartOfSpeechcomboBox->addItem(QString::fromUtf8(pos.c_str()));
   }
   // Set the default POS to "名詞" indexed with 1.
-  PartOfSpeechcomboBox->setCurrentIndex(
-      pos_list_provider_.GetPosListDefaultIndex());
+  PartOfSpeechcomboBox->setCurrentText(QString::fromStdString(
+      pos_set[pos_list_provider_.GetPosListDefaultIndex()]));
   DCHECK(PartOfSpeechcomboBox->currentText() == "名詞")
       << "The default POS is not 名詞";
 
@@ -240,14 +272,16 @@ void WordRegisterDialog::Clicked(QAbstractButton* button) {
           QMessageBox::warning(this, window_title_,
                                tr("Word part contains invalid characters."));
           return;
+        case CANCELED:
+          return;
         case FATAL_ERROR:
           QMessageBox::warning(this, window_title_,
                                tr("Unexpected error occurs."));
-          break;
+          return;
         case SAVE_FAILURE:
           QMessageBox::warning(this, window_title_,
                                tr("Failed to update user dictionary."));
-          break;
+          return;
         case SAVE_SUCCESS:
           break;
         default:
@@ -298,15 +332,58 @@ WordRegisterDialog::ErrorCode WordRegisterDialog::SaveEntry() {
     return FATAL_ERROR;
   }
 
-  UserDictionary::Entry* entry = dic->add_entries();
-  CHECK(entry);
-  entry->set_key(key);
-  entry->set_value(value);
-  entry->set_pos(pos);
+  if (UserDictionaryStorage::IsDictionaryFull(*dic)) return SAVE_FAILURE;
+  const auto policy = static_cast<EntryPolicy>(BehaviorComboBox->currentIndex());
+  const bool pin = policy == EntryPolicy::kPin;
+  if (dic->disabled() && QMessageBox::question(this, window_title_,
+          pin ? Label("Dictionary disabled. Save and activate a shared pin?",
+                      "この辞書は無効です。登録して共有の先頭固定を有効にしますか？")
+              : Label("Dictionary disabled. Save for later use?",
+                      "この辞書は無効です。有効にするまで変換には使われません。登録しますか？"),
+          QMessageBox::Yes | QMessageBox::No, QMessageBox::No) != QMessageBox::Yes)
+    return CANCELED;
+  UserDictionary::Entry entry;
+  entry.set_key(key);
+  entry.set_value(value);
+  user_dictionary::SetPolicy(pin ? EntryPolicy::kPersonal : policy, pos, &entry);
+  if (!user_dictionary::ValidateEntry(entry).ok()) return INVALID_VALUE;
+  if (policy == EntryPolicy::kContext) entry_behavior::ExplainPause(this, *client_);
 
-  if (absl::Status s = storage_->Save(); !s.ok()) {
-    LOG(ERROR) << "Cannot save dictionary: " << s;
+  std::optional<std::string> expected;
+  const std::string reading = PinReading(ReadinglineEdit->text());
+  if (pin) {
+#ifdef _WIN32
+    if (RunLevel::IsElevatedByUAC()) {
+      QMessageBox::warning(this, window_title_,
+          Label("Reopen without administrator privileges.", "管理者権限を使わずに開き直してください。"));
+      return CANCELED;
+    }
+#endif
+    const auto pins = engine::PinnedCandidateStore::Instance().Snapshot();
+    if (!pins) {
+      QMessageBox::warning(this, window_title_,
+          Label("Cannot read pins. No changes saved.", "固定を読み込めません。登録は行われていません。"));
+      return CANCELED;
+    }
+    if (auto i = pins->find(reading); i != pins->end()) expected = i->second;
+    if (!entry_behavior::ConfirmPin(this, true)) return CANCELED;
+  }
+
+  *dic->add_entries() = entry;
+  const auto status = storage_->Save();
+  if (!status.ok() && !absl::IsResourceExhausted(status)) {
+    dic->mutable_entries()->RemoveLast();
     return SAVE_FAILURE;
+  }
+  if (!status.ok()) {
+    QMessageBox::warning(this, window_title_, Label(
+        "Saved, but the dictionary is too large. Pin unchanged.",
+        "登録は保存されましたが、辞書のサイズが上限を超えています。固定は変更していません。"));
+  } else if (pin && !engine::PinnedCandidateStore::Instance().PinIfUnchanged(
+                           reading, value, expected)) {
+    QMessageBox::warning(this, window_title_, Label(
+        "Word saved as personal. The pin conflicted or could not be saved.",
+        "単語を個人優先で登録しました。競合または保存エラーのため固定は変更していません。"));
   }
 
   if (!client_->PingServer()) {
@@ -324,6 +401,9 @@ WordRegisterDialog::ErrorCode WordRegisterDialog::SaveEntry() {
 
   if (!client_->Reload()) {
     LOG(ERROR) << "Reload command failed";
+    QMessageBox::warning(this, window_title_, Label(
+        "Saved. Server reload could not be confirmed.",
+        "登録を保存しました。サーバーへの反映は確認できません。"));
     return SAVE_SUCCESS;
   }
 

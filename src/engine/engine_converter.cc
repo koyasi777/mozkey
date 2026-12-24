@@ -57,6 +57,7 @@
 #include "converter/candidate.h"
 #include "converter/converter_interface.h"
 #include "converter/segments.h"
+#include "dictionary/ordinary_lexicon.h"
 #include "dictionary/pos_matcher.h"
 #include "engine/candidate_deletion.h"
 #include "engine/candidate_list.h"
@@ -81,6 +82,25 @@ namespace {
 
 using ::mozc::commands::Request;
 using ::mozc::config::Config;
+
+// This is a read-only fallback. Only the persistent personal pin is
+// annotated as editable in the candidate window.
+std::optional<std::string> FilePin(
+    absl::string_view key, const std::shared_ptr<const LocalLexiconScope>& scope) {
+  if (scope) {
+    if (const auto index = scope->external.lock()) {
+      const auto value = index->Pinned(key);
+      if (!value.empty()) return std::string(value);
+    }
+  }
+  return std::nullopt;
+}
+
+std::optional<std::string> EffectivePin(
+    absl::string_view key, const std::shared_ptr<const LocalLexiconScope>& scope) {
+  auto pin = PinnedCandidateStore::Instance().Lookup(key);
+  return pin ? pin : FilePin(key, scope);
+}
 
 bool IsAsciiDigit(char c) { return c >= '0' && c <= '9'; }
 
@@ -315,15 +335,17 @@ std::shared_ptr<MitsumeRanking> EngineConverter::PrepareMitsume(
   ConversionRequest::Options options;
   options.request_type = ConversionRequest::CONVERSION;
   options.enable_user_history_for_conversion = true;
-  const auto request = ConversionRequestBuilder()
+  auto base_request = ConversionRequestBuilder()
                            .SetComposer(composer)
                            .SetRequestView(*request_)
                            .SetContextView(context)
                            .SetConfigView(*config_)
                            .SetOptions(options)
                            .Build();
+  const auto scope = converter_->CaptureLocalScope(base_request);
+  const auto request = std::move(base_request).WithLocalScope(scope);
   if (request.incognito_mode() || !mitsume::ValidReading(request.key()) ||
-      PinnedCandidateStore::Instance().Lookup(request.key()).has_value()) {
+      EffectivePin(request.key(), scope).has_value()) {
     return nullptr;
   }
   // Keep provisional segments separate from suggestion, selection and Undo.
@@ -363,7 +385,7 @@ bool EngineConverter::Convert(const composer::Composer& composer,
     request_config.set_use_zenz_feedback_reuse(false);
     effective_config = &request_config;
   }
-  const ConversionRequest conversion_request =
+  ConversionRequest base_request =
       ConversionRequestBuilder()
           .SetComposer(composer)
           .SetRequestView(*request_)
@@ -371,10 +393,18 @@ bool EngineConverter::Convert(const composer::Composer& composer,
           .SetConfigView(*effective_config)
           .SetOptions(std::move(options))
           .Build();
+  const bool local = preferences.local_lexicon && preferences.use_history &&
+                     !preferences.ignore_zenz_feedback &&
+                     !ExactCandidateOnlyRule(composer, *effective_config, *request_);
+  auto scope = local ? converter_->CaptureLocalScope(base_request) : nullptr;
+  const auto conversion_request = std::move(base_request).WithLocalScope(scope);
 
   // The first presentation is the only point at which a response can win.
   // A stale/missing score, a changed pin or an invalid layout always runs
-  // the ordinary conversion path. There is no retry or wait on Space.
+  // the ordinary conversion path. Never wait for or retry a model result.
+  local_scope_.reset();
+  retained_local_suggestion_ = false;
+  local_view_ = false;
   const bool prepared =
       preferences.mitsume_ranking && preferences.mitsume_evidence &&
       preferences.use_history && !preferences.ignore_zenz_feedback &&
@@ -382,11 +412,37 @@ bool EngineConverter::Convert(const composer::Composer& composer,
       !conversion_request.incognito_mode() && !context.is_private_input() &&
       context.input_field_type() == commands::Context::NORMAL &&
       composer.GetInputFieldType() == commands::Context::NORMAL &&
-      !PinnedCandidateStore::Instance().Lookup(conversion_request.key()) &&
+      !EffectivePin(conversion_request.key(), scope) &&
       preferences.mitsume_ranking->Finish(*converter_, conversion_request,
                                          *preferences.mitsume_evidence, segments_);
-  if (!prepared) {
-    if (!converter_->StartConversion(conversion_request, &segments_)) {
+  if (prepared) {
+    local_view_ = preferences.mitsume_ranking->matched_local();
+    if (local_view_) local_scope_ = scope;
+  } else {
+    bool adopted = false;
+    if (scope) {
+      adopted = converter_->TryStartLocalConversion(
+          conversion_request, &segments_, &local_view_);
+      // Publication can invalidate the private draft while Space is being
+      // solved. Retry once with the new external index only. Never replay
+      // model evidence, resize fixed segments or reuse a revoked scope.
+      if (!adopted && !converter_->LocalScopeCurrent(*scope, *effective_config)) {
+        auto next = converter_->CaptureLocalScope(conversion_request);
+        if (LocalLexiconScope::SameContext(scope, next) &&
+            !next->external.expired() &&
+            (scope->external.owner_before(next->external) ||
+             next->external.owner_before(scope->external))) {
+          const auto retry = ConversionRequest(conversion_request)
+                                 .WithLocalScope(next);
+          adopted = converter_->TryStartLocalConversion(
+              retry, &segments_, &local_view_);
+          if (adopted) scope = std::move(next);
+        }
+      }
+    }
+    if (local_view_) local_scope_ = scope;
+    if (!adopted &&
+        !converter_->StartConversion(conversion_request, &segments_)) {
       LOG(WARNING) << "StartConversion() failed";
       ResetState();
       return false;
@@ -412,7 +468,7 @@ bool EngineConverter::Convert(const composer::Composer& composer,
     if (!effective_config->incognito_mode() &&
         segments_.conversion_segments_size() == 1) {
       Segment* segment = segments_.mutable_conversion_segment(0);
-      const auto pinned = PinnedCandidateStore::Instance().Lookup(segment->key());
+      const auto pinned = EffectivePin(segment->key(), local_scope_);
       if (pinned.has_value()) {
         for (size_t i = 0; i < segment->candidates_size(); ++i) {
           const converter::Candidate& candidate = segment->candidate(i);
@@ -442,6 +498,19 @@ bool EngineConverter::Convert(const composer::Composer& composer,
   UpdateCandidateList();
   InitializeSelectedCandidateIndices();
   return true;
+}
+
+bool EngineConverter::HasLocalPin(absl::string_view key) const {
+  return local_view_ && FilePin(key, local_scope_).has_value();
+}
+
+bool EngineConverter::IsSuppressedPair(absl::string_view key,
+                                       absl::string_view value) const {
+  if (local_view_ && local_scope_) {
+    if (const auto index = local_scope_->external.lock();
+        index && index->Suppresses(key, value)) return true;
+  }
+  return converter_->IsSuppressedPair(key, value);
 }
 
 bool EngineConverter::GetReadingText(absl::string_view source_text,
@@ -814,7 +883,13 @@ bool EngineConverter::Suggest(const composer::Composer& composer,
     // Other suggestions must retain their original predictive trimming.
     suggestion_builder.SetKey(composer.GetQueryForConversion());
   }
-  const ConversionRequest conversion_request = suggestion_builder.Build();
+  auto base_request = suggestion_builder.Build();
+  const bool local = preferences.local_lexicon && preferences.use_history &&
+                     !ExactCandidateOnlyRule(composer, *config_, *request_);
+  const auto scope = local
+                         ? converter_->CaptureLocalScope(base_request)
+                         : nullptr;
+  const auto conversion_request = std::move(base_request).WithLocalScope(scope);
 
   // Start actual suggestion/prediction.
   bool result = converter_->StartPrediction(conversion_request, &segments_);
@@ -857,6 +932,13 @@ bool EngineConverter::Suggest(const composer::Composer& composer,
 
   // Copy current suggestions so that we can merge
   // prediction/suggestions later
+  local_view_ = scope && scope->completion_hit.load();
+  if (local_view_) local_scope_ = scope;
+  if (!LocalLexiconCurrent()) {
+    converter_->CancelConversion(&segments_);
+    ResetState();
+    return false;
+  }
   previous_suggestions_ = segments_.conversion_segment(0);
 
   // Overwrite the request type to SUGGESTION.
@@ -895,7 +977,7 @@ bool EngineConverter::Predict(const composer::Composer& composer,
   DCHECK(config_);
   SetRequestType(ConversionRequest::PREDICTION, options);
   options.use_actual_converter_for_realtime_conversion = true;
-  const ConversionRequest conversion_request =
+  ConversionRequest base_request =
       ConversionRequestBuilder()
           .SetComposer(composer)
           .SetRequestView(*request_)
@@ -903,6 +985,26 @@ bool EngineConverter::Predict(const composer::Composer& composer,
           .SetConfigView(*config_)
           .SetOptions(std::move(options))
           .Build();
+  const bool local = preferences.local_lexicon && preferences.use_history &&
+                     !ExactCandidateOnlyRule(composer, *config_, *request_);
+  const auto scope = local
+                         ? converter_->CaptureLocalScope(base_request)
+                         : nullptr;
+  const auto conversion_request = std::move(base_request).WithLocalScope(scope);
+
+  // Never prepend a previous local suggestion to an unauthorized expansion.
+  // A focused list must retain its IDs until replacement succeeds.
+  const bool stale = local_view_ &&
+      (!LocalLexiconCurrent() ||
+       previous_suggestions_.key() != conversion_request.key());
+  if (stale && CheckState(PREDICTION)) return false;
+  const bool discard_previous = stale || (local_view_ && !scope);
+  if (discard_previous && !CheckState(PREDICTION)) {
+    previous_suggestions_.clear();
+    local_scope_.reset();
+    retained_local_suggestion_ = false;
+    local_view_ = false;
+  }
 
   const bool predict_first =
       !CheckState(PREDICTION) && IsEmptySegment(previous_suggestions_);
@@ -912,17 +1014,30 @@ bool EngineConverter::Predict(const composer::Composer& composer,
        candidate_list_.size() > 0 && candidate_list_.focused() &&
        candidate_list_.focused_index() == candidate_list_.last_index());
 
+  if (discard_previous && CheckState(PREDICTION) && !predict_expand) {
+    return false;
+  }
   if (predict_expand) {
     // Expansion is speculative: preserve the held suggestion and its focused
     // candidate if the predictor fails or produces no usable candidates.
     // In particular, never rebuild CandidateList from an empty Segments.
     Segments expanded = segments_;
     expanded.clear_conversion_segments();
-    if (!converter_->StartPredictionWithPreviousSuggestion(
-            conversion_request, previous_suggestions_, &expanded) ||
-        expanded.conversion_segments_size() != 1 ||
-        expanded.conversion_segment(0).candidates_size() == 0) {
+    const bool started = discard_previous
+        ? converter_->StartPrediction(conversion_request, &expanded)
+        : converter_->StartPredictionWithPreviousSuggestion(
+              conversion_request, previous_suggestions_, &expanded);
+    if (!started || expanded.conversion_segments_size() != 1 ||
+        expanded.conversion_segment(0).candidates_size() == 0 ||
+        (local_view_ && !LocalLexiconCurrent()) ||
+        (scope && !converter_->LocalScopeCurrent(*scope, *config_))) {
       return false;
+    }
+    if (discard_previous) {
+      previous_suggestions_.clear();
+      local_scope_.reset();
+      retained_local_suggestion_ = false;
+      local_view_ = false;
     }
     segments_ = std::move(expanded);
   } else {
@@ -939,6 +1054,12 @@ bool EngineConverter::Predict(const composer::Composer& composer,
     }
   }
 
+  if (scope && scope->completion_hit.load()) {
+    retained_local_suggestion_ |= local_view_ && local_scope_ &&
+        local_scope_->type == RequestType::SUGGESTION;
+    local_view_ = true;
+    local_scope_ = scope;
+  }
   // This marker refers to the old displayed suggestion IDs. It must only be
   // invalidated after successfully replacing that list.
   focused_suggestion_for_learning_ = false;
@@ -951,7 +1072,7 @@ bool EngineConverter::Predict(const composer::Composer& composer,
 }
 
 void EngineConverter::MaybeExpandPrediction(
-    const composer::Composer& composer) {
+    const composer::Composer& composer, const commands::Context* current) {
   DCHECK(CheckState(PREDICTION | CONVERSION));
 
   // Expand the current suggestions and fill with Prediction results.
@@ -988,7 +1109,19 @@ void EngineConverter::MaybeExpandPrediction(
       previous_segment.candidate(previous_id);
   const std::string previous_key = previous_candidate.key;
   const std::string previous_value = previous_candidate.value;
-  if (!Predict(composer, conversion_preferences_)) {
+  commands::Context expansion;
+  auto preferences = conversion_preferences_;
+  // No surrounding text is needed here. Do not infer a new grant from a
+  // held suggestion, even if it came from the same reading.
+  preferences.local_lexicon =
+      current && current->local_lexicon_normal_input() &&
+      !current->is_private_input() &&
+      current->input_field_type() == commands::Context::NORMAL;
+  if (preferences.local_lexicon) {
+    expansion.set_local_lexicon_normal_input(current->local_lexicon_normal_input());
+    if (current->has_revision()) expansion.set_revision(current->revision());
+  }
+  if (!Predict(composer, expansion, preferences)) {
     return;
   }
 
@@ -1419,6 +1552,11 @@ bool EngineConverter::CommitSuggestionInternal(
     size_t* consumed_key_size) {
   DCHECK(consumed_key_size);
   DCHECK(CheckState(SUGGESTION));
+  if (!LocalLexiconCurrent() ||
+      (local_view_ && (context.is_private_input() ||
+                       context.input_field_type() != commands::Context::NORMAL ||
+                       composer.GetInputFieldType() != commands::Context::NORMAL)))
+    return false;
   ResetResult();
   const std::string preedit = composer.GetStringForPreedit();
 
@@ -1815,8 +1953,13 @@ void EngineConverter::SegmentFocusLeft() {
 
 void EngineConverter::SegmentFocusLeftEdge() { SegmentFocusInternal(0); }
 
+void EngineConverter::ResizeAtKey(const composer::Composer& composer, bool expand,
+                                  bool eligible) {
+  ResizeSegmentWidth(composer, expand ? 1 : -1, eligible);
+}
+
 void EngineConverter::ResizeSegmentWidth(const composer::Composer& composer,
-                                         int delta) {
+                                         int delta, bool eligible) {
   DCHECK(CheckState(PREDICTION | CONVERSION));
   candidate_list_visible_ = false;
   if (CheckState(PREDICTION)) {
@@ -1859,7 +2002,28 @@ void EngineConverter::ResizeSegmentWidth(const composer::Composer& composer,
     return;
   }
 
-  if (!converter_->ResizeSegment(&segments_, conversion_request, segment_index_,
+  bool adopted = false;
+  if (eligible && local_view_ && LocalLexiconCurrent() &&
+      conversion_preferences_.use_history &&
+      !ExactCandidateOnlyRule(composer, *config_, *request_)) {
+    // Only carry the decision, never the new key's surrounding text.
+    commands::Context scope;
+    scope.set_local_lexicon_normal_input(true);
+    const auto foreground = ConversionRequestBuilder()
+                                .SetComposer(composer)
+                                .SetRequestView(*request_)
+                                .SetContextView(scope)
+                                .SetConfigView(*config_)
+                                .SetRequestType(ConversionRequest::CONVERSION)
+                                .Build()
+                                .WithLocalScope(local_scope_);
+    adopted = converter_->TryStartLocalConversion(
+        foreground, &segments_, nullptr, segment_index_, offset_length);
+  }
+  // A fixed segment can survive resize. Preserve the protective flag until
+  // a fresh full conversion, including when fallback used no new tokens.
+  if (!adopted &&
+      !converter_->ResizeSegment(&segments_, conversion_request, segment_index_,
                                  offset_length)) {
     return;
   }
@@ -1916,10 +2080,15 @@ bool EngineConverter::FocusSuggestionCandidateWithoutPrediction(const int id) {
 }
 
 void EngineConverter::CandidateNext(const composer::Composer& composer) {
+  CandidateNextAtKey(composer, nullptr);
+}
+
+void EngineConverter::CandidateNextAtKey(
+    const composer::Composer& composer, const commands::Context* current) {
   DCHECK(CheckState(PREDICTION | CONVERSION));
   ResetResult();
 
-  MaybeExpandPrediction(composer);
+  MaybeExpandPrediction(composer, current);
   candidate_list_.MoveNext();
   candidate_list_visible_ = true;
   UpdateSelectedCandidateIndex();
@@ -2446,6 +2615,9 @@ EngineConverter* EngineConverter::Clone() const {
 void EngineConverter::ResetResult() { result_.Clear(); }
 
 void EngineConverter::ResetState() {
+  local_scope_.reset();
+  retained_local_suggestion_ = false;
+  local_view_ = false;
   focused_suggestion_for_learning_ = false;
   state_ = COMPOSITION;
   segment_index_ = 0;

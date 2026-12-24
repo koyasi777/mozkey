@@ -85,6 +85,9 @@ struct ConversionPreferences {
   // the first result. Never put it in persistent preferences or Undo state.
   std::shared_ptr<MitsumeRanking> mitsume_ranking;
   std::shared_ptr<const mitsume::Evidence> mitsume_evidence;
+
+  // One validated foreground operation. Never persist this flag.
+  bool local_lexicon = false;
 };
 
 // Class handling ConverterInterface with a session state.  This class
@@ -108,6 +111,16 @@ class EngineConverterInterface {
   // Indicate if the conversion session is active or not.  In general,
   // Convert functions make it active and Cancel, Reset and Commit
   // functions make it deactive.
+  virtual bool HasLocalPin(absl::string_view) const { return false; }
+  virtual bool IsSuppressedPair(absl::string_view, absl::string_view) const {
+    return false;
+  }
+  virtual bool HasLocalLexiconView() const { return false; }
+  virtual bool LocalLexiconCurrent(
+      const config::Config* event = nullptr) const {
+    return true;
+  }
+
   virtual bool IsActive() const = 0;
 
   // Return the default conversion preferences to be used for custom
@@ -477,11 +490,25 @@ class EngineConverterInterface {
   virtual void SegmentFocusLeftEdge() = 0;
 
   // Resize the focused segment.
+  // Explicit width keys carry a fresh eligibility decision from Session.
+  // Unqualified, internal and legacy calls stay on the ordinary path.
+  virtual void ResizeAtKey(const composer::Composer& composer, bool expand,
+                           bool /*eligible*/) {
+    if (expand) SegmentWidthExpand(composer);
+    else SegmentWidthShrink(composer);
+  }
+
   virtual void SegmentWidthExpand(const composer::Composer& composer) = 0;
   virtual void SegmentWidthShrink(const composer::Composer& composer) = 0;
 
   // Move the focus of candidates.
   virtual void CandidateNext(const composer::Composer& composer) = 0;
+  // The event is borrowed for an optional new prediction only. Callers
+  // without a current grant retain ordinary candidate navigation.
+  virtual void CandidateNextAtKey(const composer::Composer& composer,
+                                  const commands::Context* current) {
+    CandidateNext(composer);
+  }
   virtual void CandidateNextPage() = 0;
   virtual void CandidatePrev() = 0;
   virtual void CandidatePrevPage() = 0;

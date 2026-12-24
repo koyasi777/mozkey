@@ -36,6 +36,9 @@
 namespace mozc {
 
 class Lattice;
+namespace dictionary {
+struct LexiconSources;
+}  // namespace dictionary
 
 // Perform one-shot conversion with constraints.
 // Constraints are encoded in |segments|
@@ -45,6 +48,14 @@ class ImmutableConverterInterface {
 
   [[nodiscard]] virtual bool Convert(const ConversionOptions& options,
                                      Segments* segments) const = 0;
+
+  // Synchronous foreground only. Unsupported converters decline before
+  // touching the draft, leaving the caller's normal path intact.
+  [[nodiscard]] virtual bool ConvertWithLexicon(
+      const ConversionOptions&, Segments*,
+      const dictionary::LexiconSources&, Lattice* retained = nullptr) const {
+    return false;
+  }
 
   // Optional access to a request-owned graph. Never reuse a shared or
   // thread-local lattice after Convert returns.

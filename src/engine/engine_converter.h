@@ -75,6 +75,23 @@ class EngineConverter : public EngineConverterInterface {
   // Convert functions make it active and Cancel, Reset and Commit
   // functions make it deactive.
   bool IsActive() const override;
+  bool HasLocalPin(absl::string_view key) const override;
+  bool IsSuppressedPair(absl::string_view key,
+                        absl::string_view value) const override;
+  bool HasLocalLexiconView() const override { return local_view_; }
+  bool LocalLexiconCurrent(
+      const config::Config* event = nullptr) const override {
+    if (!local_view_) return true;
+    if (!local_scope_ || request_->is_incognito_mode()) return false;
+    // A prediction may still contain IDs from the original suggestion.
+    if ((retained_local_suggestion_ || local_scope_->type == RequestType::SUGGESTION) &&
+        (!config_->use_dictionary_suggest() ||
+         (event && event->has_use_dictionary_suggest() &&
+          !event->use_dictionary_suggest()))) {
+      return false;
+    }
+    return converter_->LocalScopeCurrent(*local_scope_, *config_);
+  }
 
   // Returns the default conversion preferences to be used for custom
   // conversion.
@@ -285,11 +302,15 @@ class EngineConverter : public EngineConverterInterface {
   void SegmentFocusLeftEdge() override;
 
   // Resizes the focused segment.
+  void ResizeAtKey(const composer::Composer& composer, bool expand,
+                   bool eligible) override;
   void SegmentWidthExpand(const composer::Composer& composer) override;
   void SegmentWidthShrink(const composer::Composer& composer) override;
 
   // Moves the focus of candidates.
   void CandidateNext(const composer::Composer& composer) override;
+  void CandidateNextAtKey(const composer::Composer& composer,
+                          const commands::Context* current) override;
   void CandidateNextPage() override;
   void CandidatePrev() override;
   void CandidatePrevPage() override;
@@ -418,7 +439,8 @@ class EngineConverter : public EngineConverterInterface {
 
   // If focus_id is pointing to the last of suggestions,
   // call StartPrediction().
-  void MaybeExpandPrediction(const composer::Composer& composer);
+  void MaybeExpandPrediction(const composer::Composer& composer,
+                             const commands::Context* current);
 
   // Returns the value of candidate to be used by the converter.
   std::string GetSelectedCandidateValue(size_t segment_index) const;
@@ -441,7 +463,8 @@ class EngineConverter : public EngineConverterInterface {
                                 size_t* consumed_key_size);
 
   void SegmentFocusInternal(size_t segment_index);
-  void ResizeSegmentWidth(const composer::Composer& composer, int delta);
+  void ResizeSegmentWidth(const composer::Composer& composer, int delta,
+                          bool eligible = false);
 
   void FillConversion(commands::Preedit* preedit) const;
   void FillResult(commands::Result* result) const;
@@ -518,6 +541,10 @@ class EngineConverter : public EngineConverterInterface {
   // Do not confuse this with a normally generated prediction candidate.
   // Reset on new prediction/conversion, cancel, and commit.
   bool focused_suggestion_for_learning_ = false;
+  std::shared_ptr<const LocalLexiconScope> local_scope_;
+  // True if a merged list still includes dictionary suggestions.
+  bool retained_local_suggestion_ = false;
+  bool local_view_ = false;
 
   // Default conversion preferences.
   ConversionPreferences conversion_preferences_;

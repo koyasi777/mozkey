@@ -181,6 +181,32 @@ TEST_F(UserDictionaryStorageTest, DeleteTest) {
   }
 }
 
+TEST_F(UserDictionaryStorageTest, LexiconContextPersonalExportRoundTrip) {
+  UserDictionaryStorage storage(GetUserDictionaryFile());
+  const uint64_t id = storage.CreateDictionary("test").value();
+  auto* dict = storage.GetUserDictionary(id);
+  ASSERT_NE(dict, nullptr);
+  for (const bool contextual : {false, true}) {
+    auto* word = dict->add_entries();
+    word->set_key("はし");
+    word->set_value("橋");
+    word->set_pos(UserDictionary::NOUN);
+    if (contextual) word->set_contextual(true);
+  }
+  TempDirectory dir = testing::MakeTempDirectoryOrDie();
+  const auto filename = FileUtil::JoinPath(dir.path(), "roundtrip.txt");
+  ASSERT_TRUE(storage.ExportDictionary(id, filename).ok());
+  const auto bytes = FileUtil::GetContents(filename);
+  ASSERT_TRUE(bytes.ok());
+  EXPECT_NE(bytes->find("名詞\t\tmozkey:context"), std::string::npos);
+  user_dictionary::StringTextLineIterator iter(*bytes);
+  UserDictionary restored;
+  ASSERT_TRUE(ImportFromTextLineIterator(user_dictionary::MOZC, &iter, &restored).ok());
+  ASSERT_EQ(restored.entries_size(), 2);
+  EXPECT_FALSE(restored.entries(0).contextual());
+  EXPECT_TRUE(restored.entries(1).contextual());
+}
+
 TEST_F(UserDictionaryStorageTest, ExportTest) {
   UserDictionaryStorage storage(GetUserDictionaryFile());
   const uint64_t id = storage.CreateDictionary("test").value();

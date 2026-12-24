@@ -32,6 +32,7 @@
 
 #include <string>
 
+#include "absl/status/status.h"
 #include "absl/strings/string_view.h"
 #include "protocol/user_dictionary_storage.pb.h"
 
@@ -45,10 +46,12 @@ struct RawEntry {
   std::string pos;  // Mozc extension: pos can encode locale. e.g. 名詞:en
   std::string comment;
 
+  bool contextual = false;
   void Clear() {
     key.clear();
     value.clear();
     pos.clear();
+    contextual = false;
     comment.clear();
   }
 };
@@ -159,6 +162,9 @@ class TextInputIterator : public InputIteratorInterface {
   TextLineIteratorInterface* iter_;
   std::string first_line_;
 };
+
+// Parse one data line. Callers decide how to handle malformed lines.
+bool ParseTextColumns(IMEType type, const std::string& line, RawEntry* entry);
 
 // Convert POS's of other IME's into Mozc's.
 bool ConvertEntry(const RawEntry& from,

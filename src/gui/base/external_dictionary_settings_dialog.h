@@ -13,6 +13,10 @@ class QLineEdit;
 class QPushButton;
 class QTableWidget;
 
+namespace mozc::client {
+class ClientInterface;
+}
+
 namespace mozc::gui {
 
 // Edits values in memory. The calling settings tool owns persistence and
@@ -20,12 +24,15 @@ namespace mozc::gui {
 class ExternalDictionarySettingsDialog final : public QDialog {
  public:
   static bool Edit(QWidget* parent, bool* enabled,
-                   std::vector<config::ExternalDictionarySourceOptions>* sources);
+                   std::vector<config::ExternalDictionarySourceOptions>* sources,
+                   client::ClientInterface* client = nullptr);
 
  private:
   ExternalDictionarySettingsDialog(QWidget* parent, bool enabled,
-                                   const std::vector<config::ExternalDictionarySourceOptions>& sources);
+                                   const std::vector<config::ExternalDictionarySourceOptions>& sources,
+                                   client::ClientInterface* client);
   void RefreshRows();
+  void RefreshStatus();
   void UpdateSelectionActions();
   void AddFiles();
   void AddFilePaths(const QStringList& files);
@@ -35,6 +42,7 @@ class ExternalDictionarySettingsDialog final : public QDialog {
   void CopySelectedPath();
   bool CollectAndValidate(bool* enabled, std::vector<config::ExternalDictionarySourceOptions>* sources);
 
+  client::ClientInterface* const client_;  // Borrowed for this modal dialog.
   QCheckBox* enabled_checkbox_ = nullptr;
   QTableWidget* table_ = nullptr;
   QLineEdit* selected_path_ = nullptr;

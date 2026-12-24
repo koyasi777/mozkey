@@ -58,6 +58,7 @@
 #include "composer/table.h"
 #include "engine/engine_converter_interface.h"
 #include "engine/engine_interface.h"
+#include "engine/engine_output.h"
 #include "engine/mitsume_ranking.h"
 #include "engine/pinned_candidate_store.h"
 #include "protocol/commands.pb.h"
@@ -1989,6 +1990,30 @@ bool MatchesPreeditContext(absl::string_view frozen, absl::string_view current,
          utf16_length(frozen) <= kTsfWindow;
 }
 
+bool IsLocalLexiconKey(const commands::Context& original,
+                       const commands::Input& input) {
+  const auto& now = input.context();
+  return input.type() == commands::Input::SEND_KEY && input.has_key() &&
+         !input.config().incognito_mode() && !input.config().presentation_mode() &&
+         original.local_lexicon_normal_input() && now.local_lexicon_normal_input() &&
+         !original.is_private_input() && !now.is_private_input() &&
+         original.has_revision() == now.has_revision() &&
+         original.revision() == now.revision() &&
+         original.input_field_type() == commands::Context::NORMAL &&
+         now.input_field_type() == commands::Context::NORMAL;
+}
+
+// TSF and IMK only send the focus revision and a privacy veto on timers.
+// A timer can narrow an existing key grant, never create one.
+bool SameLocalFocus(const commands::Context& client, const commands::Input& event) {
+  const auto& now = event.context();
+  return client.has_revision() && now.has_revision() &&
+         client.revision() == now.revision() &&
+         !event.config().incognito_mode() && !event.config().presentation_mode() &&
+         !client.is_private_input() && !now.is_private_input() &&
+         client.input_field_type() == commands::Context::NORMAL &&
+         now.input_field_type() == commands::Context::NORMAL;
+}
 }  // namespace
 
 Session::Session(const EngineInterface& engine,
@@ -2106,14 +2131,22 @@ void Session::PopUndoContext() {
   pending_live_conversion_generation_ = live_conversion_generation_;
   pending_live_conversion_key_ = std::move(state.pending_key);
   pending_live_conversion_input_ = std::move(state.pending_input);
-  pending_live_conversion_suggestion_candidate_window_ =
-      std::move(state.pending_suggestion_candidate_window);
-  pending_live_conversion_suggestion_context_ =
-      std::move(state.pending_suggestion_context);
-  live_conversion_suggestion_candidate_window_ =
-      std::move(state.live_suggestion_candidate_window);
-  live_conversion_suggestion_context_ =
-      std::move(state.live_suggestion_context);
+  // Undo restores the composition even when a previously offered ID has
+  // expired. Withhold its window together with its converter.
+  if (state.pending_suggestion_context &&
+      CurrentSuggestion(*state.pending_suggestion_context)) {
+    pending_live_conversion_suggestion_candidate_window_ =
+        std::move(state.pending_suggestion_candidate_window);
+    pending_live_conversion_suggestion_context_ =
+        std::move(state.pending_suggestion_context);
+  }
+  if (state.live_suggestion_context &&
+      CurrentSuggestion(*state.live_suggestion_context)) {
+    live_conversion_suggestion_candidate_window_ =
+        std::move(state.live_suggestion_candidate_window);
+    live_conversion_suggestion_context_ =
+        std::move(state.live_suggestion_context);
+  }
   live_conversion_key_ = std::move(state.live_key);
   live_conversion_preedit_ = std::move(state.live_preedit);
   live_conversion_value_ = std::move(state.live_value);
@@ -3038,7 +3071,7 @@ bool Session::ExecuteCompositionCommand(
       return CommitFirstSuggestion(command);
 
     case keymap::CompositionState::CONVERT:
-      return Convert(command);
+      return Convert(command, /*explicit_key=*/true);
 
     case keymap::CompositionState::CONVERT_WITHOUT_HISTORY:
       return ConvertWithoutHistory(command);
@@ -3883,6 +3916,7 @@ bool Session::IMEOnWhenAlreadyOn(commands::Command* command) {
 }
 
 bool Session::IMEOff(commands::Command* command) {
+  if (!CheckPrediction(command->input())) return DoNothing(command);
   ConfirmPendingDirectCommitLearning("ime_off_after_direct_commit_learning");
 
   command->mutable_output()->set_consumed(true);
@@ -3934,6 +3968,7 @@ bool Session::MakeSureIMEOff(mozc::commands::Command* command) {
 
   command->mutable_output()->set_consumed(true);
   if (context_->state() != ImeContext::DIRECT) {
+    if (!CheckPrediction(command->input())) return DoNothing(command);
     ClearUndoContext();
     Commit(command);
     // Reset the context.
@@ -4089,6 +4124,39 @@ void Session::SetConfigSnapshot(std::shared_ptr<const config::Config> config) {
   SetConfigInternal(std::move(config), true);
 }
 
+void Session::InvalidateLocalWork() {
+  // A detached ImeContext also owns the config and request from its creation.
+  // Drop the candidate IDs and their owner together, even on a local miss.
+  if (live_conversion_from_composition_ &&
+      (context_->converter().HasLocalLexiconView() ||
+       pending_zenz_live_.local_view)) {
+    CancelLiveConversionForEditing();
+    ClearLiveConversionState();
+  } else if (pending_zenz_live_.local_view) {
+    CancelPendingZenzLiveCorrection();
+  }
+  if (context_->converter().HasLocalLexiconView() &&
+      context_->converter().CheckState(EngineConverterInterface::SUGGESTION |
+                                       EngineConverterInterface::PREDICTION)) {
+    context_->mutable_converter()->Cancel();
+    if (context_->state() == ImeContext::CONVERSION) {
+      SetSessionState(ImeContext::COMPOSITION, context_.get());
+    }
+  }
+  pending_live_conversion_suggestion_candidate_window_.Clear();
+  pending_live_conversion_suggestion_context_.reset();
+  pending_live_conversion_holds_passive_suggestion_ = false;
+  live_conversion_suggestion_candidate_window_.Clear();
+  live_conversion_suggestion_context_.reset();
+  live_conversion_holds_passive_suggestion_ = false;
+  if (deferred_zenz_live_presentation_) {
+    auto& deferred = *deferred_zenz_live_presentation_;
+    deferred.previous_live_suggestion_candidate_window.Clear();
+    deferred.previous_live_suggestion_context.reset();
+  }
+  composition_holds_passive_suggestion_ = false;
+}
+
 void Session::SetConfigInternal(std::shared_ptr<const config::Config> config,
                                 bool immutable_snapshot) {
   DiscardMitsume();
@@ -4112,6 +4180,7 @@ void Session::SetConfigInternal(std::shared_ptr<const config::Config> config,
       ClearLiveConversionState();
     }
   }
+  if (config.get() != &context_->GetConfig()) InvalidateLocalWork();
   if (immutable_snapshot) {
     context_->SetConfigSnapshot(std::move(config));
   } else {
@@ -4123,6 +4192,7 @@ void Session::SetRequest(std::shared_ptr<const commands::Request> request) {
   DiscardMitsume();
   DCHECK(request);
   ClearUndoContext();
+  if (request.get() != &context_->GetRequest()) InvalidateLocalWork();
   context_->SetRequest(std::move(request));
 }
 
@@ -4263,6 +4333,11 @@ bool Session::Undo(commands::Command* command) {
   }
   command->mutable_output()->set_consumed(true);
 
+  // A redundant Undo must not re-emit invalidated IDs via FillOutput.
+  if (!HasUndoContext() && context_->converter().HasLocalLexiconView() &&
+      context_->converter().CheckState(EngineConverterInterface::SUGGESTION |
+                                       EngineConverterInterface::PREDICTION) &&
+      !CurrentSuggestion(*context_, &command->input())) return DoNothing(command);
   // Check the undo context
   if (!HasUndoContext()) {
     // Preserve the preedit/candidate presentation for a redundant Undo, but
@@ -4325,7 +4400,7 @@ bool Session::Undo(commands::Command* command) {
       context_->state() == ImeContext::COMPOSITION) {
     if (OutputPendingLiveConversion(command)) {
       AttachCachedLiveConversionSuggestionCandidateWindow(
-          command->mutable_output());
+          command->mutable_output(), &command->input());
       AttachDelayedLiveConversionCallback(command);
       return true;
     }
@@ -4366,6 +4441,7 @@ bool Session::SelectCandidateInternal(commands::Command* command) {
 
     if (!IsPassiveLiveSuggestionCandidateWindow(window) ||
         suggestion_context == nullptr ||
+        !CurrentSuggestion(*suggestion_context, &command->input()) ||
         suggestion_context->composer().GetQueryForConversion() !=
             context_->composer().GetQueryForConversion()) {
       return false;
@@ -4413,6 +4489,11 @@ bool Session::SelectCandidateInternal(commands::Command* command) {
     return false;
   }
 
+  if (!CheckPrediction(command->input()) ||
+      (context_->converter().CheckState(EngineConverterInterface::SUGGESTION) &&
+       !CurrentSuggestion(*context_, &command->input()))) {
+    return false;
+  }
   // A candidate ID from the visible SUGGESTION list must be resolved
   // against that very list, not against a newly generated PREDICTION list.
   // FocusSuggestionCandidateWithoutPrediction also retains the provenance
@@ -4585,6 +4666,10 @@ bool Session::CommitCandidate(commands::Command* command) {
     ImeContext& passive_suggestion_context =
         **passive_suggestion_context_owner;
 
+    if (!CurrentSuggestion(passive_suggestion_context, &input)) {
+      return DoNothing(command);
+    }
+
     // Verify that the stored semantic context still owns exactly the candidate
     // the renderer displayed. If it does not, failing closed is safer than
     // aliasing the ID into another converter state.
@@ -4622,45 +4707,55 @@ bool Session::CommitCandidate(commands::Command* command) {
     LOG(WARNING) << "converter is not active. (no candidates)";
     return false;
   }
-  command->mutable_output()->set_consumed(true);
-
-  PushUndoContext();
-
-  if (submit_passive_live_suggestion) {
-    // Clicking a passive suggestion is an explicit override of the speculative
-    // live-conversion/Zenz presentation.  Switch to the exact cloned suggestion
-    // context that produced the displayed ID, then reuse the ordinary
-    // CommitSuggestionById path below.
-    if (HasVisibleZenzLiveCorrection()) {
-      SetPendingZenzFeedbackRejected("suggestion_click_after_zenz");
-    }
-
-    std::unique_ptr<ImeContext> suggestion_context =
-        std::move(*passive_suggestion_context_owner);
-    ClearLiveConversionState();
-    context_ = std::move(suggestion_context);
-  }
-
-  if (context_->state() & ImeContext::CONVERSION) {
-    // Commit through the focused segment using the selected candidate.
+  if (!submit_passive_live_suggestion &&
+      (context_->state() & ImeContext::CONVERSION)) {
+    if (!CheckPrediction(input)) return DoNothing(command);
+    command->mutable_output()->set_consumed(true);
+    PushUndoContext();
     context_->mutable_converter()->CandidateMoveToId(input.command().id(),
                                                      context_->composer());
-    CommitHeadToFocusedSegmentsInternal(command->input().context());
+    CommitHeadToFocusedSegmentsInternal(input.context());
   } else {
-    // No candidate is focused.
+    const auto& source = submit_passive_live_suggestion
+                             ? **passive_suggestion_context_owner : *context_;
+    if (!source.converter().CheckState(EngineConverterInterface::SUGGESTION) ||
+        (!submit_passive_live_suggestion && !CurrentSuggestion(source, &input))) {
+      return DoNothing(command);
+    }
+    // Like CommitFirstSuggestion, commit the displayed ID on a detached
+    // converter. A rejected commit must not publish a new owner or Undo.
+    auto committed = std::make_unique<ImeContext>(source);
     size_t consumed_key_size = 0;
-    if (context_->mutable_converter()->CommitSuggestionById(
-            input.command().id(), context_->composer(),
-            command->input().context(), &consumed_key_size)) {
-      if (consumed_key_size < context_->composer().GetLength()) {
-        // partial suggestion was committed.
-        context_->mutable_composer()->DeleteRange(0, consumed_key_size);
-        // Don't clear the undo context, which we've just updated.
-        MoveCursorToEndInternal(command, false);
-        // Copy the previous output for Undo.
-        *context_->mutable_output() = command->output();
-        return true;
+    if (!committed->mutable_converter()->CommitSuggestionById(
+            input.command().id(), committed->composer(), input.context(),
+            &consumed_key_size)) {
+      return DoNothing(command);
+    }
+    if (!submit_passive_live_suggestion &&
+        !context_->mutable_converter()
+             ->TransferExternalConversionLearningOwnershipTo(
+                 committed->mutable_converter())) {
+      committed->mutable_converter()->Revert();
+      return DoNothing(command);
+    }
+    command->mutable_output()->set_consumed(true);
+    if (submit_passive_live_suggestion) {
+      PushUndoContext();
+      if (HasVisibleZenzLiveCorrection()) {
+        SetPendingZenzFeedbackRejected("suggestion_click_after_zenz");
       }
+      ClearLiveConversionState();
+    } else {
+      // Ownership was transferred above. Reuse the unmodified context for
+      // Undo instead of deep-copying the same candidate list a second time.
+      PushUndoSnapshot(std::move(context_));
+    }
+    context_ = std::move(committed);
+    if (consumed_key_size < context_->composer().GetLength()) {
+      context_->mutable_composer()->DeleteRange(0, consumed_key_size);
+      MoveCursorToEndInternal(command, false);
+      *context_->mutable_output() = command->output();
+      return true;
     }
   }
 
@@ -4697,6 +4792,7 @@ bool Session::HighlightCandidate(commands::Command* command) {
 
 bool Session::MaybeSelectCandidate(commands::Command* command,
                                    bool allow_commit) {
+  if (!CheckPrediction(command->input())) return false;
   if (context_->state() != ImeContext::CONVERSION) {
     return false;
   }
@@ -5027,7 +5123,7 @@ bool Session::MaybeStartLiveConversionInternal(
       live_conversion_pending_ &&
       pending_live_conversion_key_ == live_conversion_key &&
       pending_live_conversion_input_.type() != commands::Input::NONE;
-  const commands::Input live_conversion_suggestion_input =
+  commands::Input live_conversion_suggestion_input =
       use_pending_live_conversion_input ? pending_live_conversion_input_
                                         : command->input();
   commands::CandidateWindow pending_live_conversion_suggestion_candidate_window =
@@ -5055,6 +5151,22 @@ bool Session::MaybeStartLiveConversionInternal(
   // Live presentation is not an explicit choice of a candidate-only spelling.
   // Keep Japanese conversion active and select a native Japanese result.
   live_preferences.prevent_candidate_only_english_auto_selection = true;
+  const auto& client = context_->client_context();
+  const bool local_key = IsLocalLexiconKey(client, live_conversion_suggestion_input) &&
+      (IsLocalLexiconKey(client, command->input()) ||
+       (use_pending_live_conversion_input &&
+        command->input().type() == commands::Input::SEND_COMMAND &&
+        command->input().command().type() == commands::SessionCommand::APPLY_LIVE_CONVERSION &&
+        SameLocalFocus(client, command->input())));
+  live_preferences.local_lexicon = local_key;
+  if (!local_key) {
+    live_conversion_suggestion_input.mutable_context()->clear_local_lexicon_normal_input();
+    if (pending_live_conversion_suggestion_context &&
+        pending_live_conversion_suggestion_context->converter().HasLocalLexiconView()) {
+      pending_live_conversion_suggestion_candidate_window.Clear();
+      pending_live_conversion_suggestion_context.reset();
+    }
+  }
   const bool mitsume_preview = TakeMitsume(command->input(), &live_preferences);
   // Use the same client context as ordinary conversion.  The compatibility
   // ConvertWithPreferences wrapper supplies an empty Context, which discards
@@ -5194,7 +5306,10 @@ bool Session::MaybeStartLiveConversionInternal(
   } else if (
       !AttachLiveConversionSuggestionCandidateWindow(
           live_conversion_suggestion_input, command->mutable_output()) &&
-      pending_live_conversion_suggestion_candidate_window.candidate_size() > 0) {
+      pending_live_conversion_suggestion_candidate_window.candidate_size() > 0 &&
+      pending_live_conversion_suggestion_context &&
+      CurrentSuggestion(*pending_live_conversion_suggestion_context,
+                        &live_conversion_suggestion_input)) {
     // A delayed-live-conversion suggestion may only be reused with the exact
     // cloned context that produced its candidate IDs.
     live_conversion_suggestion_candidate_window_ =
@@ -5202,7 +5317,7 @@ bool Session::MaybeStartLiveConversionInternal(
     live_conversion_suggestion_context_ =
         std::move(pending_live_conversion_suggestion_context);
     AttachCachedLiveConversionSuggestionCandidateWindow(
-        command->mutable_output());
+        command->mutable_output(), &command->input());
   }
 
   if (allow_zenz_live_correction &&
@@ -5832,14 +5947,23 @@ void Session::PrepareMitsume(const commands::Input& input) {
   // Prepare native paths while composing, before the live timer or Space.
   // Only sanitized strings leave this thread. The graph, if needed, remains
   // owned by this one pending generation, never by the worker.
+  const auto& client = context_->client_context();
+  const bool allow = IsLocalLexiconKey(client, input);
+  commands::Context restricted;
+  if (!allow && client.local_lexicon_normal_input()) {
+    restricted = client;
+    restricted.clear_local_lexicon_normal_input();
+  }
   auto ranking = context_->converter().PrepareMitsume(
-      context_->composer(), context_->client_context());
+      context_->composer(), !allow && client.local_lexicon_normal_input()
+                                ? restricted : client);
   if (!ranking) return;
   for (const auto& text : ranking->surfaces()) {
     if (!EvaluateZenzLiveValuePrivacy(text).allow) return;
   }
   mitsume::Query batch = *query;
   batch.surfaces = ranking->surfaces();
+  if (!ranking->Current(context_->GetConfig())) return;
   const auto ticket = mitsume_worker_->Submit(std::move(batch));
   if (ticket) {
     pending_mitsume_ =
@@ -5851,7 +5975,8 @@ bool Session::TakeMitsume(const commands::Input& input,
                           engine::ConversionPreferences* preferences) {
   if (!pending_mitsume_) return false;
   auto pending = std::exchange(pending_mitsume_, std::nullopt);
-  if (MitsumeQuery(input) != pending->query) {
+  if (MitsumeQuery(input) != pending->query ||
+      !pending->ranking->Current(context_->GetConfig())) {
     mitsume_worker_->Discard(pending->ticket);
     return false;
   }
@@ -5975,7 +6100,7 @@ bool Session::IgnoreStaleDelayedLiveConversion(commands::Command* command) {
   if (live_conversion_pending_) {
     OutputPendingLiveConversion(command);
     AttachCachedLiveConversionSuggestionCandidateWindow(
-        command->mutable_output());
+        command->mutable_output(), &command->input());
     return true;
   }
 
@@ -5993,7 +6118,7 @@ bool Session::IgnoreStaleDelayedLiveConversion(commands::Command* command) {
     command->mutable_output()->set_live_conversion(true);
     command->mutable_output()->set_live_conversion_pending(false);
     AttachCachedLiveConversionSuggestionCandidateWindow(
-        command->mutable_output());
+        command->mutable_output(), &command->input());
     OverrideOutputWithDeferredZenzLivePresentation(command);
     return true;
   }
@@ -7603,8 +7728,33 @@ void Session::ClearZenzLiveCorrectionState() {
   zenz_live_stable_spans_.clear();
 }
 
+bool Session::MayUseLocalZenz(const commands::Input& input) const {
+  if (!context_->converter().HasLocalLexiconView()) return true;
+  const auto& config = context_->GetConfig();
+  const auto& client = context_->client_context();
+  if ((live_conversion_from_composition_ || pending_zenz_live_.local_live) &&
+      !config.use_live_conversion()) {
+    return false;
+  }
+  if (config.incognito_mode() ||
+      config.presentation_mode() || context_->GetRequest().is_incognito_mode() ||
+      !context_->converter().LocalLexiconCurrent() ||
+      !client.local_lexicon_normal_input() ||
+      !SameLocalFocus(client, input) ||
+      context_->composer().GetInputFieldType() != commands::Context::NORMAL ||
+      !context_->converter().conversion_preferences().use_history ||
+      context_->converter().HasLocalPin(context_->composer().GetQueryForConversion()) ||
+      engine::PinnedCandidateStore::Instance().Lookup(
+          context_->composer().GetQueryForConversion()).has_value()) return false;
+  return IsLocalLexiconKey(client, input) ||
+      (input.type() == commands::Input::SEND_COMMAND &&
+       (input.command().type() == commands::SessionCommand::APPLY_LIVE_CONVERSION ||
+        input.command().type() == commands::SessionCommand::APPLY_ZENZ_LIVE_CORRECTION));
+}
+
 bool Session::MaybeApplyZenzFeedbackLiveCorrection(
     commands::Command* command) {
+  if (!MayUseLocalZenz(command->input())) return false;
   const config::Config& config = context_->GetConfig();
 
   if (!CanReuseZenzFeedbackAutomatically(*context_)) {
@@ -7799,6 +7949,9 @@ bool Session::MaybeApplyZenzFeedbackLiveCorrection(
     }
 
     const std::string adopted_feedback_value = adoption.value;
+    if (!MayUseLocalZenz(command->input()) ||
+        context_->converter().IsSuppressedPair(live_conversion_key_,
+                                               adopted_feedback_value)) continue;
     if (IsCandidateOnlyAutomaticEnglishValue(
             *context_, adopted_feedback_value)) {
       continue;
@@ -7870,20 +8023,38 @@ bool Session::ForceZenzLiveCorrection(
   if (context_->composer().GetInputFieldType() == commands::Context::PASSWORD) {
     return DoNothing(command);
   }
+  const bool local = context_->state() == ImeContext::CONVERSION &&
+                     context_->converter().HasLocalLexiconView();
+  if (local && (context_->GetConfig().incognito_mode() ||
+                context_->GetRequest().is_incognito_mode() ||
+                context_->client_context().is_private_input() ||
+                command->input().context().is_private_input() ||
+                command->input().context().input_field_type() !=
+                    commands::Context::NORMAL)) {
+    return DoNothing(command);
+  }
+  if (local && (context_->converter().HasLocalPin(
+                    context_->composer().GetQueryForConversion()) ||
+                engine::PinnedCandidateStore::Instance().Lookup(
+                    context_->composer().GetQueryForConversion()).has_value() ||
+                !context_->converter().LocalLexiconCurrent())) return DoNothing(command);
+  const bool granted = local && MayUseLocalZenz(command->input());
+  std::unique_ptr<ImeContext> original;
   const bool previously_live = live_conversion_active_;
   const bool originally_live_composition =
       (live_conversion_active_ && live_conversion_from_composition_) ||
       (live_conversion_pending_ && context_->GetConfig().use_live_conversion());
   if (context_->state() == ImeContext::COMPOSITION ||
-      (bypass_automatic_feedback &&
+      ((bypass_automatic_feedback || (local && !granted)) &&
        context_->state() == ImeContext::CONVERSION)) {
     if (context_->composer().GetQueryForConversion().empty()) {
       return DoNothing(command);
     }
-    // A feedback-free invocation must regenerate even an existing
-    // conversion baseline; it may already contain feedback-ranked text.
+    // Rebuild a detached baseline for a feedback-free invocation or for
+    // any active view that may contain optional ordinary lexicon paths.
     engine::ConversionPreferences preferences =
         context_->converter().conversion_preferences();
+    preferences.local_lexicon = false;
     preferences.ignore_zenz_feedback = bypass_automatic_feedback;
     if (context_->state() == ImeContext::CONVERSION) {
       // Re-convert on a detached session context. StartConversion() resets
@@ -7908,6 +8079,7 @@ bool Session::ForceZenzLiveCorrection(
       // The composer was already in CONVERSION: do not call SetSessionState,
       // which resets the active input mode and can split a pending romaji chunk.
       CancelPendingLiveConversion();
+      if (local) original = std::move(context_);
       context_ = std::move(tentative_context);
     } else {
       // Preserve the established composition -> conversion transition.
@@ -7925,19 +8097,37 @@ bool Session::ForceZenzLiveCorrection(
   // A successful explicit conversion supersedes any earlier decision to
   // commit the hiragana restored by ConvertCancel().  In particular, direct
   // punctuation must commit the newly visible Zenz result, not the old preedit.
-  ClearPendingRerankedPreeditCommitAfterConvertCancel();
+  if (!original) ClearPendingRerankedPreeditCommitAfterConvertCancel();
+
+  const auto restore_local = [&] {
+    if (!original) return;
+    // Clone dropped its rollback tokens. Move the same handles back before
+    // discarding the temporary baseline. Neither view commits or learns.
+    ClearLiveConversionState();
+    if (!context_->mutable_converter()
+             ->TransferExternalConversionLearningOwnershipTo(
+                 original->mutable_converter())) return;
+    context_ = std::move(original);
+    command->mutable_output()->Clear();
+    command->mutable_output()->set_consumed(true);
+    Output(command);
+  };
 
   command->mutable_output()->set_consumed(true);
   Output(command);
   const std::string key = context_->composer().GetQueryForConversion();
   if (key.empty() || !command->output().has_preedit()) {
+    restore_local();
     return true;
   }
   std::string unused_key;
   std::string mozc_value;
   ExtractPreeditKeyAndValue(command->output().preedit(), &unused_key,
                             &mozc_value);
-  if (mozc_value.empty()) return true;
+  if (mozc_value.empty()) {
+    restore_local();
+    return true;
+  }
 
   // Clear any earlier auto request before creating the explicit generation.
   ClearZenzLiveCorrectionState();
@@ -7951,6 +8141,13 @@ bool Session::ForceZenzLiveCorrection(
       context_->converter(), command->output(), key, mozc_value);
   const bool scheduled = MaybeScheduleZenzLiveCorrection(
       command, /*forced=*/true, bypass_automatic_feedback);
+  if (original) {
+    if (!scheduled) {
+      restore_local();
+      return true;
+    }
+    ClearPendingRerankedPreeditCommitAfterConvertCancel();
+  }
   if (!scheduled && !previously_live) {
     // Rejected by the regular privacy/eligibility gates. Preserve ordinary
     // conversion semantics rather than leaving a spurious live-conversion mode.
@@ -7966,6 +8163,7 @@ bool Session::ForceZenzLiveCorrection(
 bool Session::MaybeScheduleZenzLiveCorrection(
     commands::Command* command, const bool forced,
     const bool bypass_automatic_feedback) {
+  if (!MayUseLocalZenz(command->input())) return false;
   const config::Config& config = context_->GetConfig();
 
   if (!forced && !config.use_zenz_live_correction()) {
@@ -8063,6 +8261,9 @@ bool Session::MaybeScheduleZenzLiveCorrection(
 
   ++zenz_live_generation_;
 
+  pending_zenz_live_.local_view = context_->converter().HasLocalLexiconView();
+  pending_zenz_live_.local_live =
+      pending_zenz_live_.local_view && live_conversion_from_composition_;
   pending_zenz_live_.generation = zenz_live_generation_;
   pending_zenz_live_.key = live_conversion_key_;
   pending_zenz_live_.left_context = left_context_for_prompt;
@@ -8305,7 +8506,8 @@ bool Session::OutputCurrentLiveConversionWithZenzPending(
     output->set_live_conversion(true);
     output->set_live_conversion_pending(false);
     output->set_zenz_live_correction_pending(true);
-    AttachCachedLiveConversionSuggestionCandidateWindow(output);
+    AttachCachedLiveConversionSuggestionCandidateWindow(
+        command->mutable_output(), &command->input());
     OverrideOutputWithDeferredZenzLivePresentation(command);
     return true;
   }
@@ -8337,7 +8539,8 @@ bool Session::OutputCurrentLiveConversionAfterZenzStop(
     if (!debug.empty()) {
       output->set_zenz_live_correction_debug(std::string(debug));
     }
-    AttachCachedLiveConversionSuggestionCandidateWindow(output);
+    AttachCachedLiveConversionSuggestionCandidateWindow(
+        command->mutable_output(), &command->input());
     return true;
   }
 
@@ -8375,6 +8578,11 @@ bool Session::AdvancePendingZenzLiveCorrection(
     const bool refresh_output_on_submit) {
   command->mutable_output()->set_consumed(true);
 
+  if (pending_zenz_live_.local_view != context_->converter().HasLocalLexiconView() ||
+      !MayUseLocalZenz(command->input())) {
+    CancelPendingZenzLiveCorrection();
+    return OutputCurrentLiveConversionAfterZenzStop(command, "local_scope_changed");
+  }
   const config::Config& config = context_->GetConfig();
   const absl::Time now = Clock::GetAbslTime();
   const uint32_t timeout_msec = GetZenzLiveCorrectionTimeoutMsec(config);
@@ -8426,7 +8634,8 @@ bool Session::AdvancePendingZenzLiveCorrection(
       output->set_live_conversion(true);
       output->set_live_conversion_pending(false);
       output->set_zenz_live_correction_pending(true);
-      AttachCachedLiveConversionSuggestionCandidateWindow(output);
+      AttachCachedLiveConversionSuggestionCandidateWindow(
+          command->mutable_output(), &command->input());
     }
     AttachZenzLiveCorrectionPollCallback(command);
     return result;
@@ -8518,6 +8727,11 @@ bool Session::AdvancePendingZenzLiveCorrection(
 bool Session::ApplyZenzLiveCorrectionResult(
     const ZenzLiveResponse& response,
     commands::Command* command) {
+  if (pending_zenz_live_.local_view != context_->converter().HasLocalLexiconView() ||
+      !MayUseLocalZenz(command->input())) {
+    CancelPendingZenzLiveCorrection();
+    return OutputCurrentLiveConversionAfterZenzStop(command, "local_scope_changed");
+  }
   const config::Config& config = context_->GetConfig();
 
   if (!response.ok || response.timeout) {
@@ -8753,6 +8967,12 @@ bool Session::ApplyZenzLiveCorrectionResult(
                               adopted_value_privacy.reason));
   }
 
+  if (context_->converter().IsSuppressedPair(pending_zenz_live_.key, zenz_value) ||
+      !MayUseLocalZenz(command->input())) {
+    CancelPendingZenzLiveCorrection();
+    return OutputCurrentLiveConversionAfterZenzStop(command, "candidate_veto");
+  }
+
   if (config.use_zenz_strict_reading_preservation()) {
     const ZenzValidationResult reading_validation = ValidateZenzStrictReading(
         context_->mutable_converter(), pending_zenz_live_.key, zenz_value);
@@ -8925,7 +9145,8 @@ bool Session::OutputZenzLiveCorrection(
   // the visible zenz result.
   zenz_live_preedit_output_ = *preedit;
 
-  AttachCachedLiveConversionSuggestionCandidateWindow(output);
+  AttachCachedLiveConversionSuggestionCandidateWindow(
+      command->mutable_output(), &command->input());
   return true;
 }
 
@@ -9722,7 +9943,11 @@ bool Session::InsertCharacter(commands::Command* command) {
 
   if (should_commit) {
     CommitNotTriggeringZeroQuerySuggest(command);
-    committed_conversion_before_insert = true;
+    committed_conversion_before_insert = context_->state() == ImeContext::PRECOMPOSITION;
+    if (!committed_conversion_before_insert &&
+        context_->state() == ImeContext::CONVERSION) return true;
+  }
+  if (committed_conversion_before_insert) {
 
     // HandlePendingZenzFeedbackForKeyEvent() intentionally does not confirm
     // feedback while the session is still in CONVERSION, because conversion
@@ -10143,6 +10368,7 @@ bool Session::EditCancelAndIMEOff(commands::Command* command) {
 
 bool Session::CommitInternal(commands::Command* command,
                              bool trigger_zero_query_suggest) {
+  if (!CheckPrediction(command->input())) return DoNothing(command);
   if (!(context_->state() &
         (ImeContext::COMPOSITION | ImeContext::CONVERSION))) {
     return DoNothing(command);
@@ -10268,6 +10494,7 @@ bool Session::CommitFirstSuggestion(commands::Command* command) {
                              : live_conversion_suggestion_context_.get();
     if (!IsPassiveLiveSuggestionCandidateWindow(window) ||
         suggestion_context == nullptr ||
+        !CurrentSuggestion(*suggestion_context, &command->input()) ||
         suggestion_context->composer().GetQueryForConversion() !=
             context_->composer().GetQueryForConversion()) {
       return preserve_output_on_failure();
@@ -10286,6 +10513,8 @@ bool Session::CommitFirstSuggestion(commands::Command* command) {
   // can fail after changing its internal result/state; on failure we must keep
   // the original reading, candidate list, live state, Zenz feedback and Undo.
   if (suggestion_context == nullptr ||
+      (!has_live_snapshot && !CurrentSuggestion(*suggestion_context,
+                                                &command->input())) ||
       !suggestion_context->converter().CheckState(
           EngineConverterInterface::SUGGESTION)) {
     return preserve_output_on_failure();
@@ -10339,6 +10568,7 @@ bool Session::CommitFirstSuggestion(commands::Command* command) {
 }
 
 bool Session::CommitSegment(commands::Command* command) {
+  if (!CheckPrediction(command->input())) return DoNothing(command);
   if (!(context_->state() & (ImeContext::CONVERSION))) {
     return DoNothing(command);
   }
@@ -10495,6 +10725,73 @@ bool ShouldSuppressShiftedAsciiAutoSuggestion(
 }
 }  // namespace
 
+bool Session::CurrentSuggestion(const ImeContext& source,
+                                const commands::Input* event) const {
+  const auto& cfg = context_->GetConfig();
+  const auto& active = context_->client_context();
+  const auto& saved = source.client_context();
+  // A clone must not roll back even unrelated changes on a native-only hit.
+  if (&source.GetConfig() != &cfg ||
+      &source.GetRequest() != &context_->GetRequest() ||
+      saved.has_revision() != active.has_revision() ||
+      saved.revision() != active.revision() ||
+      saved.is_private_input() != active.is_private_input() ||
+      saved.input_field_type() != active.input_field_type()) {
+    return false;
+  }
+  if (!source.converter().HasLocalLexiconView()) return true;
+  if (cfg.incognito_mode() || cfg.presentation_mode() ||
+      context_->GetRequest().is_incognito_mode() ||
+      !saved.local_lexicon_normal_input() ||
+      !active.local_lexicon_normal_input() || active.is_private_input() ||
+      active.input_field_type() != commands::Context::NORMAL ||
+      context_->composer().GetInputFieldType() != commands::Context::NORMAL ||
+      !source.converter().LocalLexiconCurrent(event ? &event->config() : nullptr)) {
+    return false;
+  }
+  if (!event) return true;
+  // Renderer commands may lack a key and revision. They can only operate on
+  // an already displayed ID. Never pass this check as a new lookup grant.
+  const auto& now = event->context();
+  const auto& veto = event->config();
+  if (veto.incognito_mode() || veto.presentation_mode() ||
+      now.is_private_input() || now.input_field_type() != commands::Context::NORMAL ||
+      (now.has_revision() && (!active.has_revision() ||
+                              now.revision() != active.revision()))) {
+    return false;
+  }
+  if (event->type() == commands::Input::SEND_COMMAND &&
+      (event->command().type() == commands::SessionCommand::APPLY_LIVE_CONVERSION ||
+       event->command().type() == commands::SessionCommand::APPLY_ZENZ_LIVE_CORRECTION)) {
+    return SameLocalFocus(active, *event);
+  }
+  return event->type() == commands::Input::SEND_COMMAND ||
+         IsLocalLexiconKey(active, *event);
+}
+
+bool Session::CheckPrediction(const commands::Input& input) {
+  const auto& converter = context_->converter();
+  if (!converter.HasLocalLexiconView() ||
+      !converter.CheckState(EngineConverterInterface::PREDICTION) ||
+      CurrentSuggestion(*context_, &input)) return true;
+  // An event veto alone must never cancel another focus's valid prediction.
+  // On a file-only swap no SetConfig follows: explicitly retire the old IDs.
+  if (!converter.LocalLexiconCurrent() &&
+      (IsLocalLexiconKey(context_->client_context(), input) ||
+       (input.type() == commands::Input::SEND_COMMAND &&
+        SameLocalFocus(context_->client_context(), input)))) {
+    InvalidateLocalWork();
+  }
+  return false;
+}
+
+bool Session::AllowLocalSuggestion(const commands::Input& input) const {
+  return context_->GetConfig().use_dictionary_suggest() &&
+         (!input.config().has_use_dictionary_suggest() ||
+          input.config().use_dictionary_suggest()) &&
+         IsLocalLexiconKey(context_->client_context(), input);
+}
+
 bool Session::Suggest(const commands::Input& input) {
   composition_holds_passive_suggestion_ = false;
 
@@ -10522,11 +10819,14 @@ bool Session::Suggest(const commands::Input& input) {
   // cases).
   //
   // TODO(komatsu): Move the logic into EngineConverter.
-  if (input.has_request_suggestion() &&
+  const bool local = AllowLocalSuggestion(input);
+  if ((local || input.has_request_suggestion()) &&
       input.type() == commands::Input::SEND_KEY) {
     ConversionPreferences conversion_preferences =
         context_->converter().conversion_preferences();
-    conversion_preferences.request_suggestion = input.request_suggestion();
+    conversion_preferences.local_lexicon = local;
+    if (input.has_request_suggestion())
+      conversion_preferences.request_suggestion = input.request_suggestion();
     return context_->mutable_converter()->Suggest(
         context_->composer(), input.context(), conversion_preferences);
   }
@@ -10546,7 +10846,7 @@ bool Session::CaptureVisiblePassiveSuggestionSnapshot(
       [&](const commands::CandidateWindow& candidate_window,
           const ImeContext* suggestion_context) {
         if (!IsPassiveLiveSuggestionCandidateWindow(candidate_window) ||
-            suggestion_context == nullptr ||
+            suggestion_context == nullptr || !CurrentSuggestion(*suggestion_context) ||
             suggestion_context->composer().GetQueryForConversion() !=
                 context_->composer().GetQueryForConversion()) {
           return false;
@@ -10611,7 +10911,8 @@ bool Session::AttachPassiveSuggestionSnapshot(
   output->clear_candidate_window();
 
   if (!IsPassiveLiveSuggestionCandidateWindow(snapshot->candidate_window) ||
-      snapshot->context == nullptr) {
+      snapshot->context == nullptr ||
+      !CurrentSuggestion(*snapshot->context, &input)) {
     return false;
   }
 
@@ -10653,6 +10954,7 @@ bool Session::FocusDisplayedPassiveSuggestion(commands::Command* command) {
   // Promote that exact list directly instead of calling Predict() with the
   // newer pending-Roman composer.
   if (composition_holds_passive_suggestion_ &&
+      CurrentSuggestion(*context_, &command->input()) &&
       context_->state() == ImeContext::COMPOSITION &&
       context_->converter().CheckState(EngineConverterInterface::SUGGESTION)) {
     commands::Output current_output;
@@ -10700,6 +11002,7 @@ bool Session::FocusDisplayedPassiveSuggestion(commands::Command* command) {
   }
 
   if (candidate_window == nullptr || suggestion_context == nullptr ||
+      !CurrentSuggestion(*suggestion_context, &command->input()) ||
       candidate_window->candidate_size() == 0 ||
       !candidate_window->candidate(0).has_id() ||
       !suggestion_context->converter().CheckState(
@@ -10782,11 +11085,14 @@ bool Session::AttachLiveConversionSuggestionCandidateWindow(
   suggestion_context->set_state(ImeContext::COMPOSITION);
 
   bool has_suggestion = false;
-  if (input.has_request_suggestion() &&
+  const bool local = AllowLocalSuggestion(input);
+  if ((local || input.has_request_suggestion()) &&
       input.type() == commands::Input::SEND_KEY) {
     ConversionPreferences conversion_preferences =
         suggestion_context->converter().conversion_preferences();
-    conversion_preferences.request_suggestion = input.request_suggestion();
+    conversion_preferences.local_lexicon = local;
+    if (input.has_request_suggestion())
+      conversion_preferences.request_suggestion = input.request_suggestion();
     has_suggestion =
         suggestion_context->mutable_converter()->SuggestWithPreferences(
             suggestion_context->composer(), input.context(),
@@ -10818,7 +11124,7 @@ bool Session::AttachLiveConversionSuggestionCandidateWindow(
 }
 
 bool Session::AttachCachedLiveConversionSuggestionCandidateWindow(
-    commands::Output* output) {
+    commands::Output* output, const commands::Input* event) {
   DCHECK(output);
 
   output->clear_candidate_window();
@@ -10855,6 +11161,7 @@ bool Session::AttachCachedLiveConversionSuggestionCandidateWindow(
   }
 
   if (suggestion_context == nullptr ||
+      !CurrentSuggestion(*suggestion_context, event) ||
       suggestion_context->composer().GetQueryForConversion() !=
           context_->composer().GetQueryForConversion()) {
     if (live_conversion_active_) {
@@ -11321,7 +11628,7 @@ bool Session::DeleteSelectedCandidate(commands::Command* command) {
   return ConvertCancel(command);
 }
 
-bool Session::Convert(commands::Command* command) {
+bool Session::Convert(commands::Command* command, bool explicit_key) {
   CancelPendingLiveConversion();
   command->mutable_output()->set_consumed(true);
   const std::string composition = context_->composer().GetQueryForConversion();
@@ -11373,6 +11680,12 @@ bool Session::Convert(commands::Command* command) {
   ConversionPreferences explicit_preferences =
       context_->converter().conversion_preferences();
   const bool mitsume_preview = TakeMitsume(command->input(), &explicit_preferences);
+  // The stored context is normally from composition start. Check the key
+  // that actually triggers conversion as well, without copying its text.
+  explicit_preferences.local_lexicon =
+      explicit_key &&
+      context_->state() == ImeContext::COMPOSITION &&
+      IsLocalLexiconKey(context_->client_context(), command->input());
   explicit_preferences.prefer_zipcode_literal_top =
       context_->GetConfig().use_live_conversion();
   if (!context_->mutable_converter()->Convert(
@@ -11673,6 +11986,12 @@ Session::PrepareLiveBackspace(const commands::Context& input_context,
     p.preedit_output.mutable_segment()->RemoveLast();
     p.preedit_output.set_cursor(Util::CharsLen(p.value));
   }
+  // CancelLiveConversionForEditing drops the view and its revision. Do
+  // not carry converted text from that view into the detached prefix.
+  if (!continuing && context_->converter().HasLocalLexiconView() &&
+      !p.key.empty()) {
+    p = PendingLiveConversionPresentation{};
+  }
   if (!shorter_key.starts_with(p.key) || !shorter_raw.starts_with(p.raw_preedit) ||
       shorter_key.substr(p.key.size()) != shorter_raw.substr(p.raw_preedit.size())) {
     return std::nullopt;
@@ -11793,7 +12112,9 @@ bool Session::SegmentWidthExpand(commands::Command* command) {
     return DoNothing(command);
   }
   command->mutable_output()->set_consumed(true);
-  context_->mutable_converter()->SegmentWidthExpand(context_->composer());
+  context_->mutable_converter()->ResizeAtKey(
+      context_->composer(), /*expand=*/true,
+      IsLocalLexiconKey(context_->client_context(), command->input()));
   Output(command);
   return true;
 }
@@ -11803,7 +12124,9 @@ bool Session::SegmentWidthShrink(commands::Command* command) {
     return DoNothing(command);
   }
   command->mutable_output()->set_consumed(true);
-  context_->mutable_converter()->SegmentWidthShrink(context_->composer());
+  context_->mutable_converter()->ResizeAtKey(
+      context_->composer(), /*expand=*/false,
+      IsLocalLexiconKey(context_->client_context(), command->input()));
   Output(command);
   return true;
 }
@@ -11813,13 +12136,18 @@ bool Session::ReportBug(commands::Command* command) {
 }
 
 bool Session::ConvertNext(commands::Command* command) {
+  if (!CheckPrediction(command->input())) return DoNothing(command);
   command->mutable_output()->set_consumed(true);
-  context_->mutable_converter()->CandidateNext(context_->composer());
+  const auto& input = command->input();
+  context_->mutable_converter()->CandidateNextAtKey(
+      context_->composer(), IsLocalLexiconKey(context_->client_context(), input)
+                                ? &input.context() : nullptr);
   Output(command);
   return true;
 }
 
 bool Session::ConvertNextPage(commands::Command* command) {
+  if (!CheckPrediction(command->input())) return DoNothing(command);
   if (!(context_->state() & (ImeContext::CONVERSION))) {
     return DoNothing(command);
   }
@@ -11830,6 +12158,7 @@ bool Session::ConvertNextPage(commands::Command* command) {
 }
 
 bool Session::ConvertPrev(commands::Command* command) {
+  if (!CheckPrediction(command->input())) return DoNothing(command);
   command->mutable_output()->set_consumed(true);
   context_->mutable_converter()->CandidatePrev();
   Output(command);
@@ -11837,6 +12166,7 @@ bool Session::ConvertPrev(commands::Command* command) {
 }
 
 bool Session::ConvertPrevPage(commands::Command* command) {
+  if (!CheckPrediction(command->input())) return DoNothing(command);
   if (!(context_->state() & (ImeContext::CONVERSION))) {
     return DoNothing(command);
   }
@@ -11896,7 +12226,7 @@ bool Session::PredictAndConvertFromLiveConversion(commands::Command* command) {
   SetSessionState(ImeContext::COMPOSITION, context_.get());
   context_->mutable_converter()->Cancel();
 
-  if (context_->mutable_converter()->Predict(context_->composer())) {
+  if (PredictWithLocalPermission(command->input(), true)) {
     SetSessionState(ImeContext::CONVERSION, context_.get());
     Output(command);
   } else {
@@ -11906,6 +12236,18 @@ bool Session::PredictAndConvertFromLiveConversion(commands::Command* command) {
     OutputComposition(command);
   }
   return true;
+}
+
+bool Session::PredictWithLocalPermission(const commands::Input& input, bool live) {
+  if (IsLocalLexiconKey(context_->client_context(), input)) {
+    auto preferences = context_->converter().conversion_preferences();
+    preferences.local_lexicon = true;
+    return context_->mutable_converter()->Predict(
+        context_->composer(), context_->client_context(), preferences);
+  }
+  if (live) return context_->mutable_converter()->Predict(context_->composer());
+  return context_->mutable_converter()->Predict(context_->composer(),
+                                                context_->client_context());
 }
 
 bool Session::PredictAndConvert(commands::Command* command) {
@@ -11929,8 +12271,7 @@ bool Session::PredictAndConvert(commands::Command* command) {
   }
 
   command->mutable_output()->set_consumed(true);
-  if (context_->mutable_converter()->Predict(context_->composer(),
-                                             context_->client_context())) {
+  if (PredictWithLocalPermission(command->input(), false)) {
     SetSessionState(ImeContext::CONVERSION, context_.get());
     Output(command);
   } else {
@@ -11949,6 +12290,18 @@ void Session::OutputFromState(commands::Command* command) {
 
 void Session::Output(commands::Command* command) {
   OutputMode(command);
+  // A rejected command can still flow through DoNothing and Output. Render
+  // the composition without committing, clearing Undo or disclosing old IDs.
+  if (context_->converter().HasLocalLexiconView() &&
+      context_->converter().CheckState(EngineConverterInterface::SUGGESTION |
+                                       EngineConverterInterface::PREDICTION) &&
+      !CurrentSuggestion(*context_, &command->input())) {
+    if (!context_->composer().Empty()) {
+      engine::output::FillPreedit(context_->composer(),
+                                  command->mutable_output()->mutable_preedit());
+    }
+    return;
+  }
   context_->mutable_converter()->PopOutput(context_->composer(),
                                            command->mutable_output());
   MaybeUpdateCandidateActionFooter(command->mutable_output());

@@ -487,6 +487,7 @@ std::shared_ptr<MitsumeRanking> MitsumeRanking::Prepare(
     return nullptr;
   auto offers = BuildMenu(request, *alternatives, *native);
   if (offers.size() < 2) return nullptr;
+  const bool matched = alternatives->MatchedLocalLexicon();
   if (std::none_of(offers.begin(), offers.end(), Pending)) alternatives.reset();
   auto state = std::make_unique<State>(State{std::move(converter),
                                              std::move(alternatives),
@@ -502,13 +503,26 @@ std::shared_ptr<MitsumeRanking> MitsumeRanking::Prepare(
     state->original_history.push_back(segment);
   }
   std::shared_ptr<MitsumeRanking> ranking(new MitsumeRanking(std::move(state)));
+  ranking->scope_ = request.local_scope();
+  ranking->matched_local_ = matched;
+  if (!ranking->Current(request.config())) return nullptr;
   return mitsume::ValidSurfaces(ranking->surfaces_) ? ranking : nullptr;
+}
+
+bool MitsumeRanking::Current(const config::Config& config) const {
+  return state_ && (!scope_ || (config.use_mitsume_unified_ranking() &&
+      state_->converter->LocalScopeCurrent(*scope_, config)));
 }
 
 bool MitsumeRanking::Finish(const ConverterInterface& converter,
                             const ConversionRequest& request,
                             const mitsume::Evidence& scores,
                             Segments& current) {
+  if (!Current(request.config()) ||
+      !LocalLexiconScope::Same(scope_, request.local_scope())) {
+    state_.reset();
+    return false;
+  }
   auto work = std::move(state_);
   if (!work || work->converter.get() != &converter ||
       request.key() != work->reading || request.options() != work->options ||
@@ -519,6 +533,9 @@ bool MitsumeRanking::Finish(const ConverterInterface& converter,
                   current.history_segments().end(), SameSegment) ||
       !scores.Matches(work->reading, surfaces_))
     return false;
+  const auto scope_is_current = [&] {
+    return !scope_ || converter.LocalScopeCurrent(*scope_, request.config());
+  };
   auto& native = *work->native;
   const auto& offers = work->offers;
   std::vector<size_t> order(offers.size());
@@ -533,13 +550,14 @@ bool MitsumeRanking::Finish(const ConverterInterface& converter,
       break;
     const auto& offer = offers[index];
     if (!Pending(offer)) {
-      return Install(offer.rebuilt ? *offer.rebuilt : native, offer, current);
+      return scope_is_current() &&
+             Install(offer.rebuilt ? *offer.rebuilt : native, offer, current);
     }
-    auto [it, fresh] = cache.try_emplace(Keys(offer.shape));
+    auto [it, inserted] = cache.try_emplace(Keys(offer.shape));
     auto& layout = it->second;
     // After scoring, a failed solve invalidates the selection. A valid
     // layout without an eligible candidate may still yield to the next one.
-    if (fresh && (!work->graph ||
+    if (inserted && (!work->graph ||
                   !Restore(request, *work->graph, native, offer.shape, layout)))
       return false;
     if (!layout.segments) continue;
@@ -547,8 +565,9 @@ bool MitsumeRanking::Finish(const ConverterInterface& converter,
     if (!mapped) continue;
     if (mapped->text != offer.text || mapped->shape != offer.shape)
       return false;
-    return Install(*layout.segments, *mapped, current);
+    return scope_is_current() && Install(*layout.segments, *mapped, current);
   }
+  if (!scope_is_current()) return false;
   current = native;
   return true;
 }

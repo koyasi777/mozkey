@@ -556,6 +556,13 @@ message Context {
   // context must not be persisted as new personalization.
   optional bool is_private_input = 1004 [default = false];
 
+  // Per-key platform eligibility for the local lexicon only. Never relaxes
+  // private, password, incognito or learning policy. Missing = ineligible.
+  // Pre-integration builds assigned two unrelated permissions to 1007.
+  // Neither old meaning may enable a feature on the other side of IPC.
+  reserved 1007;
+  optional bool local_lexicon_normal_input = 1008 [default = false];
+
   // One-shot Windows typing feedback request. Never persisted, replayed, or
   // passed through to the conversion engine. Absent means no request.
   optional bool request_typing_sound = 1005 [default = false];
@@ -570,7 +577,7 @@ message Context {
   // range with no selection. Only Mitsume may use this distinction, and only
   // with a present, empty generic prefix. Never set for an access veto,
   // fallback or failed read. This does not change Zenz fallback semantics.
-  optional bool verified_empty_surroundings = 1007 [default = false];
+  optional bool verified_empty_surroundings = 1009 [default = false];
 
   // If this is true, suggestion feature is disabled regardless the
   // configuration.  If this is false, suggestion feature is followed
@@ -1344,7 +1351,58 @@ message Input {
   // Required for COMPARE_AND_SET_CONFIG. Full server snapshot, not UI state.
   optional mozc.config.Config expected_config = 20;
 
+  // Only on an explicit settings GET_CONFIG request.
+  optional bool request_local_lexicon_report = 21 [default = false];
+
   reserved 16;  // deprecated check_spelling_request
+}
+
+// Ephemeral status in the order of the accompanying Config.local_lexicon_ids.
+// No path, dictionary text, input or operating-system error is returned.
+message LocalLexiconReport {
+  enum State {
+    UNKNOWN_STATE = 0;
+    PENDING_READ = 1;
+    LOADED = 2;
+    EMPTY_SOURCE = 3;
+    UNAVAILABLE_SOURCE = 4;
+    RETRY_READ = 5;
+    OVER_LIMIT = 6;
+    INVALID_DATA = 7;
+    PAUSED_BY_CONFIG = 8;
+    TOTAL_LIMIT = 9;  // No external index was published for this set.
+  }
+  message Entry {
+    optional State state = 1;
+    optional bool using_previous = 2;
+    // Accepted source rows, before inflection and deduplication.
+    optional uint32 loaded_rows = 3;
+    // Last successful full read (including revalidation), never a GUI poll.
+    optional int64 last_sync_unix_ms = 4;
+  }
+  repeated Entry entries = 1;
+  // Only a generic diagnostic. No personal key, text, path or count.
+  optional bool context_entries_skipped = 2;
+
+  // Same order as the effective enabled sources in the returned config.
+  // Never include a path, OS error text, reading or candidate here.
+  message CandidateSource {
+    enum Problem {
+      OK = 0;
+      FILE_ERROR = 1;
+      READING_CHANGED_FILE = 2;
+      INVALID_ENCODING = 3;
+      INVALID_TSV = 4;
+      LIMIT_EXCEEDED = 5;
+    }
+    optional Problem problem = 1;
+    optional uint32 line = 2;
+    optional string resolved_charset = 3;
+    optional uint32 entry_count = 4;
+    // loaded with a problem means the last good snapshot is still served.
+    optional bool loaded = 5;
+  }
+  repeated CandidateSource candidate_sources = 3;
 }
 
 // Detailed information of Result.
@@ -1635,6 +1693,7 @@ message Output {
     CONFIG_UPDATE_UNKNOWN = 3;
   }
   optional ConfigUpdateResult config_update_result = 35;
+  optional LocalLexiconReport local_lexicon_report = 36;
 
   // Explicit Command chords available for the displayed preedit. Each value
   // is a KeyInformation (modifiers:16, special key:16, Unicode:32). Empty

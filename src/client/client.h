@@ -128,6 +128,8 @@ class Client : public ClientInterface {
 
   bool IsDirectModeCommand(const commands::KeyEvent& key) const override;
 
+  bool GetLocalLexiconReport(config::Config* config,
+                             commands::LocalLexiconReport* report) override;
   bool GetConfig(config::Config* config) override;
   bool SetConfig(const config::Config& config) override;
   commands::Output::ConfigUpdateResult CompareAndSetConfig(

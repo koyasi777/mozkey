@@ -139,6 +139,9 @@ absl::Status ValidateEntry(
     return ToStatus(ExtendedErrorCode::COMMENT_CONTAINS_INVALID_CHARACTER);
   }
 
+  if (entry.contextual() && SpecialPos(entry.pos())) {
+    return ToStatus(ExtendedErrorCode::INVALID_POS_TYPE);
+  }
   // Validate pos.
   if (!entry.has_pos() ||
       !user_dictionary::UserDictionary::PosType_IsValid(entry.pos())) {

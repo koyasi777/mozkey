@@ -124,6 +124,7 @@
 #include "client/client.h"
 #include "gui/config_dialog/english_dictionary_config.h"
 #include "config/config_handler.h"
+#include "config/local_lexicon_config.h"
 #include "config/external_dictionary_config.h"
 #include "config/roman_table_presets.h"
 #include "gui/base/util.h"
@@ -666,13 +667,22 @@ ConfigDialog::ConfigDialog()
                    SLOT(EditZenzFeedback()));
   QObject::connect(editUserDictionaryButton, SIGNAL(clicked()), this,
                    SLOT(EditUserDictionary()));
+  const auto user_hint = QStringLiteral(
+      "単語や表現を登録したり、外部ファイルを参照したりできます。"
+      "登録語は本体の入力設定に従って使われます。");
+  label_6->setToolTip(user_hint);
+  editUserDictionaryButton->setToolTip(user_hint);
   // Keep the external overlay distinct from user_dictionary.db.
   auto* external_header = new QFrame(dictionaryTab);
   auto* header_layout = new QHBoxLayout(external_header);
   header_layout->setContentsMargins(9, 9, 9, 9);
   header_layout->setSpacing(6);
-  header_layout->addWidget(
-      new QLabel(QStringLiteral("外部辞書"), external_header));
+  const auto candidate_hint = QStringLiteral(
+      "TSVファイルから、入力した読みに対応する文字列を変換候補に追加します。"
+      "通常の第1候補は変更しません。");
+  auto* candidate_title = new QLabel(QStringLiteral("変換候補辞書"), external_header);
+  candidate_title->setToolTip(candidate_hint);
+  header_layout->addWidget(candidate_title);
   auto* separator = new QFrame(external_header);
   separator->setFrameShape(QFrame::HLine);
   separator->setFrameShadow(QFrame::Sunken);
@@ -685,11 +695,12 @@ ConfigDialog::ConfigDialog()
   // the enable switch; the registered-file summary follows directly below.
   auto* external_action_row = new QHBoxLayout();
   external_dictionary_enabled_ =
-      new QCheckBox(QStringLiteral("外部 TSV 辞書を使用する"), external_controls);
+      new QCheckBox(QStringLiteral("変換候補辞書を使用する"), external_controls);
   external_action_row->addWidget(external_dictionary_enabled_);
   external_action_row->addStretch(1);
   auto* manage_external =
-      new QPushButton(QStringLiteral("外部辞書の設定…"), external_controls);
+      new QPushButton(QStringLiteral("変換候補辞書の設定…"), external_controls);
+  manage_external->setToolTip(candidate_hint);
   external_action_row->addWidget(manage_external);
   controls_layout->addLayout(external_action_row);
   external_dictionary_summary_ =
@@ -703,7 +714,7 @@ ConfigDialog::ConfigDialog()
   QObject::connect(manage_external, &QPushButton::clicked, this, [this]() {
     bool enabled = external_dictionary_enabled_->isChecked();
     auto sources = external_dictionary_sources_;
-    if (ExternalDictionarySettingsDialog::Edit(this, &enabled, &sources)) {
+    if (ExternalDictionarySettingsDialog::Edit(this, &enabled, &sources, client_.get())) {
       external_dictionary_sources_ = std::move(sources);
       external_dictionary_enabled_->setChecked(enabled);
       external_dictionary_summary_->setText(
@@ -1060,7 +1071,7 @@ bool ConfigDialog::Update() {
   if (config.enable_external_dictionary() &&
       config.external_dictionary_paths_size() == 0) {
     QMessageBox::warning(this, windowTitle(),
-                         QStringLiteral("外部辞書ファイルを追加してください。"));
+                         QStringLiteral("変換候補辞書にファイルを追加してください。"));
     return false;
   }
 
@@ -9182,6 +9193,9 @@ void ConfigDialog::ResetToDefaults() {
   message += QLocale().language() == QLocale::Japanese
       ? QStringLiteral("\n英字表記辞書の登録内容は保持されます。")
       : QStringLiteral("\nEnglish spelling dictionary entries will be kept.");
+  message += QLocale::system().language() == QLocale::Japanese
+      ? QStringLiteral("\n外部ファイルは登録を残して無効にします。")
+      : QStringLiteral("\nLinked files stay registered but disabled.");
   if (QMessageBox::Ok ==
       QMessageBox::question(this, windowTitle(), message,
                             QMessageBox::Ok | QMessageBox::Cancel,
@@ -9194,6 +9208,7 @@ void ConfigDialog::ResetToDefaults() {
     for (const auto &item : base_config_.user_roman_table_presets()) {
       *defaults.add_user_roman_table_presets() = item;
     }
+    config::ResetLocalLexicons(base_config_, &defaults);
     english_dictionary::CopyDictionary(base_config_, &defaults);
     ConvertFromProto(defaults);
     UpdateDependentControls();

@@ -480,6 +480,11 @@ void TipSurroundingTextInfo::SetInputScopes(
   const bool sensitive = HasSensitiveOrUnsupportedScope(input_scopes);
   typing_sound_scope_blocked = sensitive;
   allows_empty_context = !input_scopes.empty() && !sensitive;
+  // Missing or ambiguous scopes cannot authorize local dictionary access.
+  local_lexicon_normal_input =
+      !sensitive && input_scopes.size() == 1 &&
+      (input_scopes.front() == IS_DEFAULT || input_scopes.front() == IS_TEXT ||
+       input_scopes.front() == IS_CHAT);
   is_private_input_scope =
       TipSurroundingTextUtil::ContainsPrivateInputScope(input_scopes);
   is_password_input_scope =

@@ -48,6 +48,29 @@ TEST(TipSurroundingTextInfoTest, DefaultsToNoLegacyImm32Fallback) {
   EXPECT_FALSE(info.used_legacy_imm32_fallback);
 }
 
+TEST(TipSurroundingTextInfoTest, Phase17IndependentLocalScope) {
+  TipSurroundingTextInfo info;
+  EXPECT_FALSE(info.local_lexicon_normal_input);
+  for (const auto scope : {IS_TEXT, IS_DEFAULT, IS_CHAT}) {
+    info.SetInputScopes({scope});
+    EXPECT_TRUE(info.local_lexicon_normal_input);
+    info.SetInputScopes({});
+    EXPECT_FALSE(info.local_lexicon_normal_input);
+    EXPECT_FALSE(info.typing_sound_scope_blocked);
+  }
+  info.SetInputScopes({IS_TEXT, IS_CHAT});
+  EXPECT_TRUE(info.allows_empty_context);
+  EXPECT_FALSE(info.local_lexicon_normal_input);
+  for (const auto scope : {IS_PASSWORD, IS_PRIVATE, IS_NUMERIC_PIN,
+                           IS_NUMERIC_PASSWORD, IS_PHRASELIST}) {
+    info.SetInputScopes({IS_TEXT});
+    info.SetInputScopes({scope});
+    EXPECT_FALSE(info.local_lexicon_normal_input);
+    EXPECT_TRUE(info.typing_sound_scope_blocked);
+    EXPECT_FALSE(info.allows_empty_context);
+  }
+}
+
 TEST(TipSurroundingTextUtilTest, EmptySurroundingsRequireTrustedTsfReads) {
   TipSurroundingTextInfo generic;
   generic.has_preceding_text = generic.has_following_text = true;

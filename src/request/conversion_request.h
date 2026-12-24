@@ -31,6 +31,7 @@
 #define MOZC_REQUEST_CONVERSION_REQUEST_H_
 
 #include <algorithm>
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
@@ -55,6 +56,50 @@
 #include "request/options.h"
 
 namespace mozc {
+
+namespace dictionary {
+class OrdinaryLexicon;
+}  // namespace dictionary
+
+// Only issued for a checked foreground request. Weak owners let a removed
+// dictionary go away even while a list or a model response is outstanding.
+// Never serialized into client preferences, ConversionOptions or history.
+struct LocalLexiconScope {
+  std::weak_ptr<const dictionary::OrdinaryLexicon> personal;
+  std::weak_ptr<const dictionary::OrdinaryLexicon> external;
+  std::weak_ptr<const void> user_index;
+  uint64_t generation = 0;
+  RequestType type = RequestType::CONVERSION;
+
+  // Set by the desktop decoder only if it appended at least one result.
+  // No candidate flag or lexical data survives into the user's history.
+  mutable std::atomic<bool> completion_hit{false};
+
+  // Explicit prediction is independent of automatic dictionary suggestions.
+  static bool AllowsPrediction(RequestType type, const config::Config& cfg) {
+    return type == RequestType::PREDICTION ||
+           (type == RequestType::SUGGESTION && cfg.use_dictionary_suggest());
+  }
+
+  static bool SameContext(const std::shared_ptr<const LocalLexiconScope>& a,
+                          const std::shared_ptr<const LocalLexiconScope>& b) {
+    if (!a || !b) return false;
+    return a->type == b->type &&
+           !a->user_index.owner_before(b->user_index) &&
+           !b->user_index.owner_before(a->user_index) &&
+           a->generation == b->generation &&
+           !a->personal.owner_before(b->personal) &&
+           !b->personal.owner_before(a->personal);
+  }
+
+  static bool Same(const std::shared_ptr<const LocalLexiconScope>& a,
+                   const std::shared_ptr<const LocalLexiconScope>& b) {
+    if (!a || !b) return a == b;
+    return SameContext(a, b) &&
+           !a->external.owner_before(b->external) &&
+           !b->external.owner_before(a->external);
+  }
+};
 
 namespace internal {
 
@@ -175,6 +220,15 @@ class ConversionRequest {
   }
   // Returns options by value. Cheap to copy and avoids reference lifetime
   // issues.
+  // Attach the checked grant only to a freshly built request.
+  ConversionRequest WithLocalScope(
+      std::shared_ptr<const LocalLexiconScope> scope) && {
+    local_scope_ = std::move(scope);
+    return std::move(*this);
+  }
+  const std::shared_ptr<const LocalLexiconScope>& local_scope() const {
+    return local_scope_;
+  }
   Options options() const { return options_; }
   const prediction::Result& history_result() const
       ABSL_ATTRIBUTE_LIFETIME_BOUND {
@@ -263,6 +317,7 @@ class ConversionRequest {
   internal::copy_or_view_ptr<const prediction::Result> history_result_;
 
   // Options for conversion request.
+  std::shared_ptr<const LocalLexiconScope> local_scope_;
   Options options_;
 
   // Key used for conversion.
@@ -276,6 +331,13 @@ class ConversionRequestBuilder {
     // If the key is specified, use it. Otherwise, generate it.
     // NOTE: Specifying Composer is preferred over specifying key directly.
     DCHECK_LE(stage_, 3);
+    if (request_.local_scope_ &&
+        (request_.local_scope_->type != request_.request_type() ||
+         request_.incognito_mode() || request_.context().is_private_input() ||
+         request_.options_.used_in_predictor_realtime_conversion ||
+         request_.options_.use_already_typing_corrected_key)) {
+      request_.local_scope_.reset();
+    }
     stage_ = 100;
     if (request_.key_.empty()) {
       request_.key_ =
@@ -343,6 +405,7 @@ class ConversionRequestBuilder {
     request_.config_ = base_convreq.config_;
     request_.history_result_ = base_convreq.history_result_;
     request_.options_ = base_convreq.options_;
+    request_.local_scope_ = base_convreq.local_scope_;
     request_.key_ = base_convreq.key_;
     return *this;
   }
@@ -356,6 +419,7 @@ class ConversionRequestBuilder {
     request_.context_.set_view(*base_convreq.context_);
     request_.config_.set_view(*base_convreq.config_);
     request_.options_ = base_convreq.options_;
+    request_.local_scope_ = base_convreq.local_scope_;
     request_.key_ = base_convreq.key_;
     request_.history_result_.set_view(*base_convreq.history_result_);
     return *this;

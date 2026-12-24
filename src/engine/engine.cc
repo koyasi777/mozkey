@@ -30,6 +30,7 @@
 #include "engine/engine.h"
 
 #include <algorithm>
+#include <cstdint>
 #include <cstddef>
 #include <memory>
 #include <optional>
@@ -48,6 +49,7 @@
 #include "converter/immutable_converter.h"
 #include "converter/immutable_converter_interface.h"
 #include "config/config_handler.h"
+#include "config/local_lexicon_config.h"
 #include "config/external_dictionary_config.h"
 #include "data_manager/data_manager.h"
 #include "dictionary/dictionary_impl.h"
@@ -57,6 +59,7 @@
 #include "engine/dictionary_cost_response.h"
 #include "engine/minimal_converter.h"
 #include "engine/modules.h"
+#include "engine/pinned_candidate_store.h"
 #include "engine/supplemental_model_interface.h"
 #include "prediction/predictor.h"
 #include "protocol/dictionary_cost_limits.h"
@@ -69,7 +72,7 @@ namespace {
 
 using ExternalSource = dictionary::ExternalDictionaryManager::SourceSpec;
 
-// Only active paths, their order and matching modes affect the manager.
+// Reconcile path order, matching mode and decoder together.
 std::vector<ExternalSource> GetActiveExternalSources(
     const config::Config& config) {
   std::vector<ExternalSource> sources;
@@ -77,7 +80,8 @@ std::vector<ExternalSource> GetActiveExternalSources(
     using SourceOptions = config::ExternalDictionarySourceOptions;
     for (const auto& source : config::GetExternalDictionarySources(config)) {
       sources.push_back({source.path(),
-                         source.match_mode() == SourceOptions::EXACT_AND_PREFIX});
+                         source.match_mode() == SourceOptions::EXACT_AND_PREFIX,
+                         source.charset()});
     }
   }
   return sources;
@@ -163,6 +167,8 @@ absl::Status Engine::Init(std::unique_ptr<engine::Modules> modules) {
   }
 
   converter_ = std::move(converter);
+  converter_->ConfigureLocalLexicons(
+      *config::ConfigHandler::GetSharedConfig());
   if (pending_supplemental_model_request_.has_value()) {
     converter_->modules().GetSupplementalModel().LoadAsync(
         *pending_supplemental_model_request_);
@@ -172,18 +178,57 @@ absl::Status Engine::Init(std::unique_ptr<engine::Modules> modules) {
   return absl::OkStatus();
 }
 
+commands::LocalLexiconReport Engine::GetLocalLexiconReport(
+    const config::Config& cfg) const {
+  commands::LocalLexiconReport report;
+  if (!converter_ || !config::ValidLocalLexicons(cfg)) return report;
+  if (config::LocalLexiconsPaused(cfg)) {
+    for (int i = 0; i < cfg.local_lexicon_ids_size(); ++i) {
+      report.add_entries()->set_state(commands::LocalLexiconReport::PAUSED_BY_CONFIG);
+    }
+  } else {
+    report = converter_->LocalLexiconReport(cfg);
+  }
+  if (cfg.enable_external_dictionary() && !config::LocalLexiconsPaused(cfg)) {
+    using Issue = dictionary::ExternalDictionaryManager::Problem;
+    using Row = commands::LocalLexiconReport::CandidateSource;
+    if (auto manager = converter_->modules().GetExternalDictionaryManager()) {
+      for (const auto& info : manager->GetSourceReports(GetActiveExternalSources(cfg))) {
+        auto* row = report.add_candidate_sources();
+        switch (info.problem) {
+          case Issue::kNone: break;
+          case Issue::kFile: row->set_problem(Row::FILE_ERROR); break;
+          case Issue::kChanged: row->set_problem(Row::READING_CHANGED_FILE); break;
+          case Issue::kEncoding: row->set_problem(Row::INVALID_ENCODING); break;
+          case Issue::kFormat: row->set_problem(Row::INVALID_TSV); break;
+          case Issue::kLimit: row->set_problem(Row::LIMIT_EXCEEDED); break;
+        }
+        row->set_line(static_cast<uint32_t>(info.line));
+        row->set_loaded(info.loaded);
+        if (info.loaded) {
+          row->set_entry_count(static_cast<uint32_t>(info.count));
+          row->set_resolved_charset(info.charset);
+        }
+      }
+    }
+  }
+  if (converter_->modules().GetUserDictionary().ContextEntriesSkipped()) {
+    report.set_context_entries_skipped(true);
+  }
+  return report;
+}
+
 void Engine::ApplyConfig(const config::Config& previous,
                          const config::Config& current) {
   if (!converter_) return;
+  if (previous.local_lexicon_ids_size() || current.local_lexicon_ids_size()) {
+    converter_->ConfigureLocalLexicons(current);
+  }
   const auto manager = converter_->modules().GetExternalDictionaryManager();
   if (!manager) return;
   const auto old_sources = GetActiveExternalSources(previous);
   auto sources = GetActiveExternalSources(current);
-  if (std::equal(old_sources.begin(), old_sources.end(), sources.begin(),
-                 sources.end(),
-                 [](const ExternalSource& a, const ExternalSource& b) {
-                   return a.path == b.path && a.allow_prefix == b.allow_prefix;
-                 })) {
+  if (old_sources == sources) {
     return;
   }
   // Avoid entering the manager's lock at all for unrelated config changes.
@@ -191,7 +236,10 @@ void Engine::ApplyConfig(const config::Config& previous,
 }
 
 bool Engine::Reload() {
+  engine::PinnedCandidateStore::Instance().Invalidate();
   if (!converter_) return false;
+  converter_->ConfigureLocalLexicons(
+      *config::ConfigHandler::GetSharedConfig(), /*refresh=*/true);
   ConfigureExternalDictionary(converter_->modules());
   return converter_->Reload();
 }

@@ -136,7 +136,9 @@ TempFile MakeTempFileOrDie() {
 
 TestWithTempUserProfile::TestWithTempUserProfile()
     : temp_dir_(MakeTempDirectoryOrDie()) {
-  SystemUtil::SetUserProfileDirectory(temp_dir_.path());
+  // Bazel can supply a Windows TEST_TMPDIR with mixed separators.
+  SystemUtil::SetUserProfileDirectory(
+      FileUtil::NormalizeDirectorySeparator(temp_dir_.path()));
 }
 
 TestWithTempUserProfile::~TestWithTempUserProfile() {

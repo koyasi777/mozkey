@@ -50,6 +50,7 @@
 #include "base/file_util.h"
 #include "base/system_util.h"
 #include "base/thread.h"
+#include "config/local_lexicon_config.h"
 #include "config/external_dictionary_config.h"
 #include "protocol/config.pb.h"
 #include "testing/gmock.h"
@@ -72,6 +73,378 @@ class ConfigHandlerTest : public testing::TestWithTempUserProfile {
  private:
   std::string default_config_filename_;
 };
+
+TEST_F(ConfigHandlerTest, Phase17LegacyIdsKeepOrderAndMainPreferences) {
+  TempDirectory dir = testing::MakeTempDirectoryOrDie();
+  const auto path = FileUtil::JoinPath(dir.path(), "old.db");
+  Config stored;
+  stored.set_use_live_backspace_reading(true);
+  stored.set_resume_live_conversion_after_backspace(false);
+  stored.set_live_backspace_delay_msec(450);
+  auto* rule = stored.add_local_lexicon_defaults();
+  rule->set_id("beta");
+  rule->set_mode("prefer");
+  rule->set_file_path("synthetic.tsv");
+  rule->set_text_format("mozc");
+  rule->set_missing_pos("名詞");
+  rule->set_display_name("テスト");
+  rule->set_charset("sjis");
+  std::string wire = stored.SerializeAsString();
+  wire.append("\xd2\x5a\x05" "gamma" "\xda\x5a\x04" "beta" "\xd2\x5a\x05" "alpha");
+  ASSERT_OK(FileUtil::SetContents(path, wire));
+  ConfigHandler::SetConfigFileNameForTesting(path);
+  ConfigHandler::Reload();
+  auto cfg = ConfigHandler::GetCopiedConfig();
+  ASSERT_EQ(cfg.local_lexicon_ids_size(), 2);
+  EXPECT_EQ(cfg.local_lexicon_ids(0), "gamma");
+  EXPECT_EQ(cfg.local_lexicon_ids(1), "alpha");
+  ASSERT_EQ(cfg.disabled_local_lexicon_ids_size(), 1);
+  EXPECT_EQ(cfg.disabled_local_lexicon_ids(0), "beta");
+  ASSERT_EQ(cfg.local_lexicon_defaults_size(), 1);
+  EXPECT_EQ(cfg.local_lexicon_defaults(0).SerializeAsString(),
+            rule->SerializeAsString());
+  EXPECT_TRUE(cfg.use_live_backspace_reading());
+  EXPECT_TRUE(cfg.has_resume_live_conversion_after_backspace());
+  EXPECT_FALSE(cfg.resume_live_conversion_after_backspace());
+  EXPECT_EQ(cfg.live_backspace_delay_msec(), 450);
+  cfg.clear_local_lexicon_ids();
+  cfg.clear_disabled_local_lexicon_ids();
+  cfg.clear_local_lexicon_defaults();
+  ConfigHandler::SetConfig(cfg);
+  ConfigHandler::Reload();
+  const auto empty = ConfigHandler::GetCopiedConfig();
+  EXPECT_EQ(empty.local_lexicon_ids_size(), 0);
+  EXPECT_EQ(empty.disabled_local_lexicon_ids_size(), 0);
+  EXPECT_EQ(empty.live_backspace_delay_msec(), 450);
+}
+
+TEST_F(ConfigHandlerTest, Phase17DisabledOnlyRemainsDisabled) {
+  TempDirectory dir = testing::MakeTempDirectoryOrDie();
+  const auto path = FileUtil::JoinPath(dir.path(), "disabled.db");
+  // Old profile: only one disabled registration and a retired scope bit.
+  ASSERT_OK(FileUtil::SetContents(path, "\xda\x5a\x04" "beta" "\xe0\x5a\x01"));
+  ConfigHandler::SetConfigFileNameForTesting(path);
+  for (int i = 0; i < 2; ++i) {
+    ConfigHandler::Reload();
+    auto cfg = ConfigHandler::GetCopiedConfig();
+    EXPECT_EQ(cfg.local_lexicon_ids_size(), 0);
+    ASSERT_EQ(cfg.disabled_local_lexicon_ids_size(), 1);
+    EXPECT_EQ(cfg.disabled_local_lexicon_ids(0), "beta");
+    EXPECT_TRUE(cfg.use_live_backspace_reading());
+    EXPECT_TRUE(cfg.resume_live_conversion_after_backspace());
+    EXPECT_EQ(cfg.live_backspace_delay_msec(), 700);
+    cfg.set_use_live_conversion(!cfg.use_live_conversion());
+    ConfigHandler::SetConfig(cfg);
+  }
+}
+
+TEST_F(ConfigHandlerTest, Phase17NoPartialMigrationOrReactivation) {
+  TempDirectory dir = testing::MakeTempDirectoryOrDie();
+  const auto path = FileUtil::JoinPath(dir.path(), "mixed.db");
+  ConfigHandler::SetConfigFileNameForTesting(path);
+  for (bool current : {false, true}) {
+    Config stored;
+    if (current) stored.add_disabled_local_lexicon_ids("alpha");
+    std::string wire = stored.SerializeAsString();
+    wire.append("\xd2\x5a\x05" "alpha" "\xe0\x5a\x01");
+    if (!current) wire.append("\xda\x5a\x05" "alpha");
+    ASSERT_OK(FileUtil::SetContents(path, wire));
+    ConfigHandler::Reload();
+    const auto cfg = ConfigHandler::GetCopiedConfig();
+    EXPECT_EQ(cfg.local_lexicon_ids_size(), 0);
+    EXPECT_EQ(cfg.disabled_local_lexicon_ids_size(), current ? 1 : 0);
+    EXPECT_EQ(cfg.live_backspace_delay_msec(), 700);
+  }
+}
+
+TEST_F(ConfigHandlerTest, Phase13FreshProfileHasEmptyCatalog) {
+  TempDirectory dir = testing::MakeTempDirectoryOrDie();
+  ConfigHandler::SetConfigFileNameForTesting(FileUtil::JoinPath(dir.path(), "new.db"));
+  ConfigHandler::Reload();
+  for (const auto& cfg : {ConfigHandler::GetCopiedConfig(),
+                          ConfigHandler::GetProductDefaultConfig()}) {
+    EXPECT_EQ(cfg.local_lexicon_ids_size(), 0);
+    EXPECT_EQ(cfg.disabled_local_lexicon_ids_size(), 0);
+    EXPECT_EQ(cfg.local_lexicon_defaults_size(), 0);
+  }
+}
+
+TEST_F(ConfigHandlerTest, Phase13OldFlagsCannotOverrideMainSettings) {
+  TempDirectory dir = testing::MakeTempDirectoryOrDie();
+  const auto path = FileUtil::JoinPath(dir.path(), "old.db");
+  Config stored;
+  stored.add_disabled_local_lexicon_ids("existing");
+  stored.set_use_live_conversion(true);
+  stored.set_use_dictionary_suggest(true);
+  stored.set_use_mitsume_unified_ranking(false);
+  stored.set_use_zenz_live_correction(false);
+  // Append the five pre-15 bool tags (1452..1456), opposing main settings.
+  std::string wire = stored.SerializeAsString();
+  wire.append("\xe0\x5a\x00\xe8\x5a\x00\xf0\x5a\x00\xf8\x5a\x01\x80\x5b\x01", 15);
+  ASSERT_OK(FileUtil::SetContents(path, wire));
+  ConfigHandler::SetConfigFileNameForTesting(path);
+  ConfigHandler::Reload();
+  const auto cfg = ConfigHandler::GetCopiedConfig();
+  EXPECT_TRUE(cfg.use_live_backspace_reading());
+  EXPECT_TRUE(cfg.resume_live_conversion_after_backspace());
+  EXPECT_FALSE(cfg.has_live_backspace_delay_msec());
+  EXPECT_EQ(cfg.live_backspace_delay_msec(), 700);
+  EXPECT_TRUE(cfg.use_live_conversion());
+  EXPECT_TRUE(cfg.use_dictionary_suggest());
+  EXPECT_FALSE(cfg.use_mitsume_unified_ranking());
+  EXPECT_FALSE(cfg.use_zenz_live_correction());
+  EXPECT_EQ(cfg.local_lexicon_ids_size(), 0);
+  EXPECT_EQ(cfg.disabled_local_lexicon_ids_size(), 1);
+}
+
+TEST_F(ConfigHandlerTest, Phase13BrokenProfileHasNoLinks) {
+  TempDirectory dir = testing::MakeTempDirectoryOrDie();
+  const auto path = FileUtil::JoinPath(dir.path(), "invalid.db");
+  ASSERT_OK(FileUtil::SetContents(path, std::string(1, '\x80')));
+  ConfigHandler::SetConfigFileNameForTesting(path);
+  ConfigHandler::Reload();
+  const Config cfg = ConfigHandler::GetCopiedConfig();
+  EXPECT_EQ(cfg.local_lexicon_ids_size(), 0);
+  EXPECT_EQ(cfg.disabled_local_lexicon_ids_size(), 0);
+  EXPECT_EQ(cfg.local_lexicon_defaults_size(), 0);
+}
+
+Config::LocalLexiconDefault ExampleLink() {
+  Config::LocalLexiconDefault rule;
+  rule.set_id("alpha");
+  rule.set_file_path("C:\\folder\\sample.txt");
+  rule.set_mode("normal");
+  rule.set_text_format("msime");
+  rule.set_charset("sjis");
+  rule.set_display_name("例");
+  return rule;
+}
+
+TEST_F(ConfigHandlerTest, Phase13RegisterActiveAndRejectDuplicates) {
+  Config cfg;
+  ASSERT_TRUE(RegisterLinkedLexicon(&cfg, ExampleLink()));
+  ASSERT_EQ(cfg.local_lexicon_ids_size(), 1);
+  EXPECT_EQ(cfg.local_lexicon_ids(0), "alpha");
+  EXPECT_EQ(cfg.disabled_local_lexicon_ids_size(), 0);
+  const auto saved = cfg.SerializeAsString();
+  EXPECT_FALSE(RegisterLinkedLexicon(&cfg, ExampleLink()));
+  EXPECT_EQ(cfg.SerializeAsString(), saved);
+  EXPECT_FALSE(ChangeLexicon(&cfg, "alpha", LexiconChange::kEnable));
+  EXPECT_FALSE(ChangeLexicon(&cfg, "missing", LexiconChange::kUnlink));
+  EXPECT_EQ(cfg.SerializeAsString(), saved);
+}
+
+TEST_F(ConfigHandlerTest, Phase13RegistrationLimitIsAtomic) {
+  Config cfg;
+  for (int i = 0; i < kMaxLocalLexicons; ++i)
+    cfg.add_disabled_local_lexicon_ids(std::to_string(i));
+  const auto saved = cfg.SerializeAsString();
+  EXPECT_FALSE(RegisterLinkedLexicon(&cfg, ExampleLink()));
+  EXPECT_EQ(cfg.SerializeAsString(), saved);
+}
+
+TEST_F(ConfigHandlerTest, Phase13ToggleRetainsMetadataAndModels) {
+  Config cfg;
+  cfg.set_use_mitsume_unified_ranking(true);
+  cfg.set_use_zenz_live_correction(false);
+  cfg.add_local_lexicon_ids("beta");
+  const auto rule = ExampleLink();
+  ASSERT_TRUE(RegisterLinkedLexicon(&cfg, rule));
+  ASSERT_TRUE(ChangeLexicon(&cfg, "alpha", LexiconChange::kDisable));
+  ASSERT_EQ(cfg.disabled_local_lexicon_ids_size(), 1);
+  EXPECT_EQ(cfg.disabled_local_lexicon_ids(0), "alpha");
+  ASSERT_EQ(cfg.local_lexicon_ids_size(), 1);
+  EXPECT_EQ(cfg.local_lexicon_ids(0), "beta");
+  ASSERT_TRUE(ChangeLexicon(&cfg, "alpha", LexiconChange::kEnable));
+  ASSERT_NE(LexiconRule(cfg, "alpha"), nullptr);
+  EXPECT_EQ(LexiconRule(cfg, "alpha")->SerializeAsString(), rule.SerializeAsString());
+  EXPECT_TRUE(cfg.use_mitsume_unified_ranking());
+  EXPECT_FALSE(cfg.use_zenz_live_correction());
+}
+
+TEST_F(ConfigHandlerTest, Phase13ChangeAllDefaultsWithoutRewritingSource) {
+  Config cfg;
+  ASSERT_TRUE(RegisterLinkedLexicon(&cfg, ExampleLink()));
+  ASSERT_TRUE(ChangeLexicon(&cfg, "alpha", LexiconChange::kDisable));
+  for (const auto mode : kLexiconModes) {
+    ASSERT_TRUE(ChangeLexicon(&cfg, "alpha", LexiconChange::kDefault, mode));
+    EXPECT_EQ(LexiconMode(cfg, "alpha"), mode);
+    ASSERT_TRUE(ValidLocalLexicons(cfg));
+    ASSERT_NE(LexiconRule(cfg, "alpha"), nullptr);
+    EXPECT_EQ(LexiconRule(cfg, "alpha")->file_path(), ExampleLink().file_path());
+    EXPECT_EQ(LexiconRule(cfg, "alpha")->charset(), "sjis");
+    EXPECT_EQ(cfg.local_lexicon_ids_size(), 0);
+  }
+  const auto saved = cfg.SerializeAsString();
+  EXPECT_FALSE(ChangeLexicon(&cfg, "alpha", LexiconChange::kDefault, "unknown"));
+  EXPECT_EQ(cfg.SerializeAsString(), saved);
+}
+
+TEST_F(ConfigHandlerTest, Phase13UnlinkOnlySelectedRuleAndId) {
+  Config cfg;
+  cfg.add_local_lexicon_ids("legacy");
+  ASSERT_TRUE(RegisterLinkedLexicon(&cfg, ExampleLink()));
+  ASSERT_TRUE(ChangeLexicon(&cfg, "legacy", LexiconChange::kDefault, "suppress"));
+  ASSERT_TRUE(ChangeLexicon(&cfg, "alpha", LexiconChange::kDisable));
+  ASSERT_TRUE(ChangeLexicon(&cfg, "alpha", LexiconChange::kUnlink));
+  EXPECT_EQ(LexiconRule(cfg, "alpha"), nullptr);
+  EXPECT_EQ(LexiconMode(cfg, "legacy"), "suppress");
+  EXPECT_EQ(cfg.disabled_local_lexicon_ids_size(), 0);
+  ASSERT_TRUE(ChangeLexicon(&cfg, "legacy", LexiconChange::kUnlink));
+  EXPECT_EQ(cfg.local_lexicon_ids_size(), 0);
+  EXPECT_EQ(cfg.local_lexicon_defaults_size(), 0);
+  EXPECT_TRUE(ValidLocalLexicons(cfg));
+}
+
+TEST_F(ConfigHandlerTest, Phase14LinkMetadata) {
+  Config cfg;
+  auto rule = ExampleLink();
+  rule.set_text_format("mozc");
+  rule.set_missing_pos("固有名詞");
+  ASSERT_TRUE(RegisterLinkedLexicon(&cfg, rule));
+  ASSERT_TRUE(ChangeLexicon(&cfg, rule.id(), LexiconChange::kDisable));
+  ASSERT_TRUE(ChangeLexicon(&cfg, rule.id(), LexiconChange::kEnable));
+  Config copy;
+  ASSERT_TRUE(copy.ParseFromString(cfg.SerializeAsString()));
+  ASSERT_NE(LexiconRule(copy, rule.id()), nullptr);
+  EXPECT_EQ(LexiconRule(copy, rule.id())->missing_pos(), "固有名詞");
+  copy.mutable_local_lexicon_defaults(0)->set_text_format("atok");
+  EXPECT_FALSE(ValidLocalLexicons(copy));
+}
+
+TEST_F(ConfigHandlerTest, Phase14ExistingCharset) {
+  Config cfg;
+  auto* option = cfg.add_external_dictionary_source_options();
+  EXPECT_FALSE(option->has_charset());
+  EXPECT_EQ(option->charset(), "utf8");
+  option->set_charset("auto");
+  Config copy;
+  ASSERT_TRUE(copy.ParseFromString(cfg.SerializeAsString()));
+  EXPECT_EQ(copy.external_dictionary_source_options(0).charset(), "auto");
+}
+
+TEST_F(ConfigHandlerTest, Phase12FileRegistrationRoundTrip) {
+  Config cfg, copy, reset;
+  cfg.add_local_lexicon_ids("example");
+  auto* rule = cfg.add_local_lexicon_defaults();
+  rule->set_id("example");
+  rule->set_mode("normal");
+  rule->set_file_path("C:\\folder\\辞書.txt");
+  rule->set_text_format("mozc");
+  EXPECT_FALSE(ValidLocalLexicons(cfg));
+  rule->set_charset("utf8");
+  ASSERT_TRUE(ValidLocalLexicons(cfg));
+  CopyLocalLexicons(cfg, &copy);
+  ResetLocalLexicons(copy, &reset);
+  ASSERT_TRUE(ValidLocalLexicons(reset));
+  EXPECT_EQ(reset.local_lexicon_ids_size(), 0);
+  ASSERT_EQ(reset.disabled_local_lexicon_ids_size(), 1);
+  ASSERT_NE(LexiconRule(reset, "example"), nullptr);
+  EXPECT_EQ(LexiconRule(reset, "example")->file_path(), rule->file_path());
+  rule->set_charset("unknown");
+  EXPECT_FALSE(ValidLocalLexicons(cfg));
+  rule->clear_file_path();
+  EXPECT_FALSE(ValidLocalLexicons(cfg));
+}
+
+TEST_F(ConfigHandlerTest, Phase11DefaultValidationAndReset) {
+  Config cfg, copy, reset;
+  cfg.add_local_lexicon_ids("one");
+  cfg.add_disabled_local_lexicon_ids("two");
+  EXPECT_EQ(LexiconMode(cfg, "one"), "normal");
+  auto* first = cfg.add_local_lexicon_defaults();
+  first->set_id("one");
+  first->set_mode("pin");
+  auto* second = cfg.add_local_lexicon_defaults();
+  second->set_id("two");
+  second->set_mode("suppress");
+  ASSERT_TRUE(ValidLocalLexicons(cfg));
+  CopyLocalLexicons(cfg, &copy);
+  ResetLocalLexicons(copy, &reset);
+  ASSERT_TRUE(ValidLocalLexicons(reset));
+  EXPECT_EQ(reset.local_lexicon_ids_size(), 0);
+  EXPECT_EQ(LexiconMode(reset, "one"), "pin");
+  EXPECT_EQ(LexiconMode(reset, "two"), "suppress");
+  second->set_id("one");
+  EXPECT_FALSE(ValidLocalLexicons(cfg));
+  second->set_id("orphan");
+  EXPECT_FALSE(ValidLocalLexicons(cfg));
+  second->set_id("two");
+  second->set_mode("other");
+  EXPECT_FALSE(ValidLocalLexicons(cfg));
+}
+
+TEST_F(ConfigHandlerTest, Phase11CatalogCopyAndResetDoNotEnableModels) {
+  Config cfg, copy;
+  cfg.add_local_lexicon_ids("sample");
+  cfg.set_use_live_conversion(true);
+  cfg.set_use_mitsume_unified_ranking(true);
+  cfg.set_use_zenz_live_correction(true);
+  copy.set_use_live_conversion(false);
+  copy.set_use_mitsume_unified_ranking(false);
+  copy.set_use_zenz_live_correction(false);
+  CopyLocalLexicons(cfg, &copy);
+  EXPECT_EQ(copy.local_lexicon_ids_size(), 1);
+  EXPECT_FALSE(copy.use_live_conversion());
+  EXPECT_FALSE(copy.use_mitsume_unified_ranking());
+  EXPECT_FALSE(copy.use_zenz_live_correction());
+  ResetLocalLexicons(cfg, &copy);
+  EXPECT_EQ(copy.disabled_local_lexicon_ids_size(), 1);
+  EXPECT_FALSE(copy.use_live_conversion());
+  EXPECT_FALSE(copy.use_mitsume_unified_ranking());
+  EXPECT_FALSE(copy.use_zenz_live_correction());
+}
+
+TEST_F(ConfigHandlerTest, LexiconSplitCatalogAndLimits) {
+  Config cfg;
+  for (int i = 0; i < 16; ++i) {
+    if (i < 8) cfg.add_local_lexicon_ids(std::to_string(i));
+    else cfg.add_disabled_local_lexicon_ids(std::to_string(i));
+  }
+  EXPECT_TRUE(ValidLocalLexicons(cfg));
+  cfg.add_disabled_local_lexicon_ids("extra");
+  EXPECT_FALSE(ValidLocalLexicons(cfg));
+  cfg.clear_disabled_local_lexicon_ids();
+  cfg.add_disabled_local_lexicon_ids("0");
+  EXPECT_FALSE(ValidLocalLexicons(cfg));
+  cfg.set_disabled_local_lexicon_ids(0, "../other");
+  EXPECT_FALSE(ValidLocalLexicons(cfg));
+}
+
+TEST_F(ConfigHandlerTest, LexiconCatalogIsIndependentOfPrivacyAndSuggest) {
+  Config cfg, draft;
+  cfg.set_use_dictionary_suggest(false);
+  draft.set_use_dictionary_suggest(true);
+  CopyLocalLexicons(cfg, &draft);
+  EXPECT_TRUE(draft.use_dictionary_suggest());
+  ResetLocalLexicons(draft, &cfg);
+  EXPECT_FALSE(cfg.use_dictionary_suggest());
+  cfg.set_presentation_mode(true);
+  EXPECT_TRUE(LocalLexiconsPaused(cfg));
+  cfg.set_presentation_mode(false);
+  cfg.set_use_live_conversion(true);
+  cfg.set_use_mitsume_unified_ranking(true);
+  cfg.set_use_zenz_live_correction(true);
+  EXPECT_FALSE(LocalLexiconsPaused(cfg));
+  cfg.set_incognito_mode(true);
+  EXPECT_TRUE(LocalLexiconsPaused(cfg));
+}
+
+TEST_F(ConfigHandlerTest, LexiconResetKeepsRegistrationsInactive) {
+  Config cfg, restored;
+  cfg.add_local_lexicon_ids("medical");
+  cfg.add_disabled_local_lexicon_ids("it");
+  restored.set_external_dictionary_path("independent.tsv");
+  ResetLocalLexicons(cfg, &restored);
+  EXPECT_EQ(restored.local_lexicon_ids_size(), 0);
+  ASSERT_EQ(restored.disabled_local_lexicon_ids_size(), 2);
+  EXPECT_EQ(restored.disabled_local_lexicon_ids(1), "medical");
+  EXPECT_EQ(restored.external_dictionary_path(), "independent.tsv");
+  Config loaded;
+  ASSERT_TRUE(loaded.ParseFromString(restored.SerializeAsString()));
+  EXPECT_TRUE(ValidLocalLexicons(loaded));
+  EXPECT_EQ(loaded.disabled_local_lexicon_ids(0), "it");
+}
 
 constexpr uint32_t kExpectedMozkeyDirectCommitKey =
     Config::DIRECT_COMMIT_KUTEN |

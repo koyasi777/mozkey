@@ -72,7 +72,7 @@ using ::mozc::user_dictionary::UserDictionary;
 
 size_t HashOf(const UserDictionary::Entry& entry) {
   DCHECK(UserDictionary::PosType_IsValid(entry.pos()));
-  return absl::HashOf(entry.key(), entry.value(), entry.pos());
+  return absl::HashOf(entry.key(), entry.value(), entry.pos(), entry.locale(), entry.contextual());
 }
 
 // Normalizes POS (removes full width ascii and half width katakana).
@@ -124,7 +124,7 @@ bool ConvertEntry(const RawEntry& from, UserDictionary::Entry* to) {
   // Search for mapping for the given POS.
   const auto it = pos_map.find(pos);
   if (it == pos_map.end()) {
-    LOG(WARNING) << "Invalid POS is passed: " << from.pos;
+    // A watched input can contain many unmapped rows. Report via counts.
     return false;
   }
 
@@ -136,6 +136,11 @@ bool ConvertEntry(const RawEntry& from, UserDictionary::Entry* to) {
   to->set_key(user_dictionary::NormalizeReading(from.key));
   to->set_value(from.value);
   to->set_pos(pos_type);
+
+  if (from.contextual) {
+    if (SpecialPos(pos_type)) return false;
+    to->set_contextual(true);
+  }
 
   // Copy comment.
   if (!from.comment.empty()) {
@@ -296,50 +301,65 @@ bool TextInputIterator::Next(RawEntry* entry) {
       continue;
     }
 
-    MOZC_VLOG(2) << line;
+    // Do not log user dictionary lines.
 
-    std::vector<std::string> values;
-    switch (ime_type_) {
-      case MSIME:
-      case ATOK:
-      case MOZC:
-      case GBOARD_V1:
-        values = absl::StrSplit(line, '\t', absl::AllowEmpty());
-        if (values.size() < 3) {
-          continue;  // Ignore this line.
-        }
-        entry->key = std::move(values[0]);
-        entry->value = std::move(values[1]);
-        if (ime_type_ == GBOARD_V1) {
-          // values[2] specifies locale, not POS.
-          // Use NO_POS as a default value.
-          // pos = "品詞なし" + ":" + locale
-          entry->pos = absl::StrCat("品詞なし:", std::move(values[2]));
-        } else {
-          entry->pos = std::move(values[2]);
-        }
-        if (values.size() >= 4) {
-          entry->comment = std::move(values[3]);
-        }
-        return true;
-        break;
-      case KOTOERI:
-        Util::SplitCSV(line, &values);
-        if (values.size() < 3) {
-          continue;  // Ignore this line.
-        }
-        entry->key = std::move(values[0]);
-        entry->value = std::move(values[1]);
-        entry->pos = std::move(values[2]);
-        return true;
-        break;
-      default:
-        LOG(ERROR) << "Unknown format: " << static_cast<int>(ime_type_);
-        return false;
-    }
+    if (ParseTextColumns(ime_type_, line, entry)) return true;
   }
-
   return false;
+}
+
+bool ParseTextColumns(IMEType type, const std::string& line, RawEntry* entry) {
+  entry->Clear();
+  std::vector<std::string> values;
+  switch (type) {
+    case MSIME:
+    case ATOK:
+    case MOZC:
+    case GBOARD_V1:
+      values = absl::StrSplit(line, '\t', absl::AllowEmpty());
+      if (values.size() < 3) {
+        return false;
+      }
+      entry->key = std::move(values[0]);
+      entry->value = std::move(values[1]);
+      if (type == GBOARD_V1) {
+        // values[2] specifies locale, not POS.
+        // Use NO_POS as a default value.
+        // pos = "品詞なし" + ":" + locale
+        entry->pos = absl::StrCat("品詞なし:", std::move(values[2]));
+      } else {
+        entry->pos = std::move(values[2]);
+      }
+      if (type == MOZC) {
+        for (size_t i = 4; i < values.size(); ++i) {
+          if (!absl::string_view(values[i]).starts_with("mozkey:")) continue;
+          if (values.size() != 5 || values[i] != "mozkey:context") {
+            // Route malformed reserved metadata through the existing
+            // invalid-entry diagnostic. Never promote it to personal.
+            entry->pos.clear();
+            return true;
+          }
+          entry->contextual = true;
+        }
+      }
+      if (values.size() >= 4) {
+        entry->comment = std::move(values[3]);
+      }
+      return true;
+    case KOTOERI:
+      Util::SplitCSV(line, &values);
+      if (values.size() < 3) {
+        return false;
+      }
+      entry->key = std::move(values[0]);
+      entry->value = std::move(values[1]);
+      entry->pos = std::move(values[2]);
+      if (values.size() == 4) entry->comment = std::move(values[3]);
+      return true;
+    default:
+      LOG(ERROR) << "Unknown format: " << static_cast<int>(type);
+      return false;
+  }
 }
 
 IMEType GuessIMEType(absl::string_view line) {

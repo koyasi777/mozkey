@@ -89,6 +89,8 @@ class Engine : public EngineInterface {
     return std::make_unique<engine::EngineConverter>(GetConverter());
   }
 
+  commands::LocalLexiconReport GetLocalLexiconReport(
+      const config::Config& cfg) const override;
   void ApplyConfig(const config::Config& previous,
                    const config::Config& current) override;
 

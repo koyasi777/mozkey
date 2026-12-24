@@ -44,11 +44,65 @@ load(
 package(default_visibility = ["//visibility:private"])
 
 mozc_cc_library(
+    name = "dictionary_encoding",
+    srcs = ["dictionary_encoding.cc"],
+    hdrs = ["dictionary_encoding.h"],
+    deps = [
+        "//base:util",
+        "//base/strings:unicode",
+        "//gui/base:encoding_util",
+    ],
+)
+
+mozc_cc_library(
+    name = "lexicon_tsv",
+    srcs = [
+        "lexicon_tsv.cc",
+        "local_lexicon_file.cc",
+    ],
+    hdrs = [
+        "lexicon_tsv.h",
+        "local_lexicon_file.h",
+    ],
+    visibility = [
+        "//converter:__pkg__",
+        "//gui/base:__pkg__",
+        "//gui/dictionary_tool:__pkg__",
+    ],
+    deps = [
+        "//base/strings:unicode",
+        "//config:local_lexicon_id",
+    ],
+)
+
+mozc_cc_library(
+    name = "dictionary_text",
+    srcs = ["dictionary_text.cc"],
+    hdrs = ["dictionary_text.h"],
+    visibility = [
+        "//converter:__pkg__",
+        "//gui/dictionary_tool:__pkg__",
+    ],
+    deps = [
+        ":dictionary_encoding",
+        ":lexicon_tsv",
+        ":user_dictionary_importer",
+        ":user_dictionary_util",
+        ":user_pos",
+        "//config:local_lexicon_id",
+        "//protocol:user_dictionary_storage_cc_proto",
+    ],
+)
+
+mozc_cc_library(
     name = "external_dictionary_manager",
     srcs = ["external_dictionary_manager.cc"],
     hdrs = ["external_dictionary_manager.h"],
     visibility = ["//:__subpackages__"],
     deps = [
+        ":dictionary_encoding",
+        ":lexicon_tsv",
+        "//base:file_stream",
         "//base:file_util",
         "//base/strings:unicode",
         "@com_google_absl//absl/status",
@@ -63,6 +117,7 @@ mozc_cc_test(
     srcs = ["external_dictionary_manager_test.cc"],
     deps = [
         ":external_dictionary_manager",
+        ":lexicon_tsv",
         "//base:file_util",
         "//base/file:temp_dir",
         "//testing:gunit_main",
@@ -125,17 +180,28 @@ mozc_cc_library(
     name = "dictionary_impl",
     srcs = [
         "dictionary_impl.cc",
+        "ordinary_lexicon.cc",
     ],
     hdrs = [
         "dictionary_impl.h",
+        "ordinary_lexicon.h",
     ],
-    visibility = ["//engine:__pkg__"],
+    visibility = [
+        "//converter:__pkg__",
+        "//engine:__pkg__",
+        "//prediction:__pkg__",
+    ],
     deps = [
         ":dictionary_interface",
         ":dictionary_token",
         ":pos_matcher",
+        ":user_dictionary_util",
+        ":user_pos",
         "//base:util",
+        "//base/strings:unicode",
+        "//config:local_lexicon_id",
         "//protocol:config_cc_proto",
+        "//protocol:user_dictionary_storage_cc_proto",
         "//request:options",
         "@com_google_absl//absl/algorithm:container",
         "@com_google_absl//absl/log:check",
@@ -175,6 +241,7 @@ mozc_cc_library(
         "//converter:__pkg__",
     ],
     deps = [
+        ":dictionary_impl",
         ":dictionary_interface",
         ":dictionary_token",
         ":pos_matcher",
@@ -213,6 +280,7 @@ mozc_cc_test(
         "user_dictionary_test.cc",
     ],
     deps = [
+        ":dictionary_impl",
         ":dictionary_interface",
         ":dictionary_mock",
         ":dictionary_test_util",
@@ -230,6 +298,7 @@ mozc_cc_test(
         "//base/file:temp_dir",
         "//data_manager/testing:mock_data_manager",
         "//protocol:user_dictionary_storage_cc_proto",
+        "//request:options",
         "//testing:gunit_main",
         "//testing:mozctest",
         "@com_google_absl//absl/log:check",
