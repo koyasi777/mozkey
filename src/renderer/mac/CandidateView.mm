@@ -207,7 +207,6 @@ struct FooterContent {
   int vertical = 0;
   int separator = 0;
   bool refined = false;
-  bool align_history_right = false;
 
   int TextWidth() const { return label.Width() + sub_label.Width(); }
   mozc::Size Measure() const {
@@ -245,13 +244,13 @@ FooterContent MakeFooterContent(const CandidateWindow &window,
     const std::string guide = footer.has_page_guide()
         ? footer.page_guide()
         : absl::StrFormat("%d/%d", window.focused_index() + 1, window.size());
-    content.index = MakeFooterText(guide, style.footer_style());
+    content.index = MakeFooterText(
+        guide, FooterLabelStyle(style.footer_style(), content.refined, false));
   }
   if (content.TextWidth() > 0 && content.index.Width() > 0) {
     content.gap = content.refined ? appearance::kFooterHorizontalPadding : 0;
     if (history) content.gap = std::max(content.gap, content.index.right * 2);
   }
-  content.align_history_right = history && content.index.text && !content.sub_label.text;
   if (footer.logo_visible() && logo) {
     content.logo = CeilSize([logo size]);
     if (vertical && content.TextWidth() > 0 && available_width > 0 &&
@@ -277,7 +276,8 @@ void DrawFooterText(const FooterText &text, const mozc::Rect &slot) {
   [NSGraphicsContext restoreGraphicsState];
 }
 
-void PaintFooter(const mozc::Rect &body, const FooterContent &footer,
+void PaintFooter(const mozc::Rect &body, int window_height,
+                 const FooterContent &footer,
                  const RendererStyle &style, const NSImage *logo) {
   if (body.IsRectEmpty()) return;
   const int separator = std::min(body.Height(), footer.separator);
@@ -303,8 +303,10 @@ void PaintFooter(const mozc::Rect &body, const FooterContent &footer,
                   endingColor:MacViewUtil::ToNSColor(style.footer_bottom_color())];
     [gradient drawInRect:MacViewUtil::ToNSRect(background) angle:90.0];
   }
-  const auto content = appearance::InsetCandidateFooter(background,
-      footer.horizontal, footer.vertical);
+  // The outer frame is drawn with a one-point stroke.
+  const int bottom_space = window_height - body.Bottom() - 1;
+  const auto content = appearance::CandidateFooterContentRect(
+      background, footer.horizontal, footer.vertical, bottom_space);
   const auto geometry = appearance::MakeCandidateFooterGeometry(
       content, footer.logo, footer.index.Width());
   if (logo && !geometry.logo.IsRectEmpty()) {
@@ -316,7 +318,6 @@ void PaintFooter(const mozc::Rect &body, const FooterContent &footer,
   if (geometry.label.IsRectEmpty()) return;
   const int right = std::max(geometry.label.Left(), geometry.label.Right() - footer.gap);
   int left = geometry.label.Left();
-  if (footer.align_history_right) left = std::max(left, right - footer.label.Width());
   const int label_width = std::min(footer.label.Width(), right - left);
   DrawFooterText(footer.label, mozc::Rect(left, geometry.label.Top(), label_width, geometry.label.Height()));
   left += label_width;
@@ -1254,7 +1255,8 @@ void DrawVerticalAttributedString(const NSAttributedString *text,
 - (void)drawVerticalFooter {
   auto footer = MakeFooterContent(candidate_window_, style_, logoImage_, true, 0);
   footer.logo = verticalFooterLogoSize_;
-  PaintFooter(verticalLayout_.GetFooterRect(), footer, style_, logoImage_);
+  PaintFooter(verticalLayout_.GetFooterRect(), verticalLayout_.GetTotalSize().height,
+              footer, style_, logoImage_);
 }
 
 #pragma mark drawing aux methods
@@ -1338,8 +1340,9 @@ void DrawVerticalAttributedString(const NSAttributedString *text,
 }
 
 - (void)drawFooter {
-  PaintFooter(tableLayout_.GetFooterRect(), MakeFooterContent(
-      candidate_window_, style_, logoImage_, false, 0), style_, logoImage_);
+  const auto footer = MakeFooterContent(candidate_window_, style_, logoImage_, false, 0);
+  PaintFooter(tableLayout_.GetFooterRect(), tableLayout_.GetTotalSize().height,
+              footer, style_, logoImage_);
 }
 
 - (void)drawVScrollBar {
