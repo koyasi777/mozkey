@@ -4,6 +4,7 @@
 
 #include <atomic>
 #include <chrono>
+#include <cstdio>
 #include <memory>
 #include <string>
 #include <thread>
@@ -13,6 +14,13 @@
 #include "base/file/temp_dir.h"
 #include "testing/gunit.h"
 #include "testing/mozctest.h"
+
+#ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#endif
 
 namespace mozc::dictionary {
 namespace {
@@ -29,6 +37,52 @@ class ExternalDictionaryManagerTest : public ::testing::Test {
 
   TempDirectory directory_ = testing::MakeTempDirectoryOrDie();
 };
+
+#ifdef _WIN32
+TEST_F(ExternalDictionaryManagerTest, WindowsReaderPrivilegeBoundary) {
+  TOKEN_ELEVATION elevation{};
+  DWORD size = 0;
+  HANDLE token = nullptr;
+  ASSERT_TRUE(::OpenProcessToken(::GetCurrentProcess(), TOKEN_QUERY, &token));
+  const BOOL ok = ::GetTokenInformation(token, TokenElevation, &elevation,
+                                        sizeof(elevation), &size);
+  ::CloseHandle(token);
+  ASSERT_TRUE(ok);
+  ASSERT_EQ(size, sizeof(elevation));
+  const bool elevated = elevation.TokenIsElevated != 0;
+  const auto path = File("lexicon-guard.tsv");
+  Write(path, "test\tvalue\n");
+  const auto probe = ReadDictionaryFile(
+      path, nullptr, DictionaryFileUse::kCandidateProbe);
+  const auto candidate =
+      ReadDictionaryFile(path, nullptr, DictionaryFileUse::kCandidate);
+  const auto local = ReadLocalLexicon(
+      FileUtil::NormalizeDirectorySeparator(directory_.path()), "guard", nullptr);
+  std::fprintf(stderr, "DICTIONARY_GUARD elevated=%d probe=%d candidate=%d local=%d\n",
+               elevated, static_cast<int>(probe.state),
+               static_cast<int>(candidate.state), static_cast<int>(local.state));
+  // This flag checks the CI execution context only. The reader never sees it.
+  char expected[8] = {};
+  const DWORD length = ::GetEnvironmentVariableA(
+      "MOZC_EXPECT_ELEVATED", expected, sizeof(expected));
+  if (length != 0) {
+    ASSERT_EQ(length, 1u);
+    EXPECT_STREQ(expected, elevated ? "1" : "0");
+  }
+  using F = LocalLexiconFile;
+  EXPECT_EQ(probe.state, elevated ? F::kRevoked : F::kUnchanged);
+  EXPECT_EQ(candidate.state, elevated ? F::kRevoked : F::kRead);
+  EXPECT_EQ(local.state, elevated ? F::kRevoked : F::kRead);
+  EXPECT_TRUE(probe.bytes.empty());
+  if (elevated) {
+    EXPECT_TRUE(candidate.bytes.empty());
+    EXPECT_TRUE(local.bytes.empty());
+  } else {
+    EXPECT_EQ(candidate.bytes, "test\tvalue\n");
+    EXPECT_EQ(local.bytes, candidate.bytes);
+  }
+}
+#endif
 
 #if defined(_WIN32) || defined(__APPLE__)
 TEST_F(ExternalDictionaryManagerTest, Phase17CandidateLocalOnly) {
