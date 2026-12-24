@@ -1700,6 +1700,51 @@ void RestorePreeditSegmentKeysForSymbolStyle(
   }
 }
 
+// Windows can report a translated symbol (or kana) with Caps and the
+// physical Shift keys still attached. Keep that information for shortcuts.
+// Only an unbound text key may use this fallback, never a modifier chord.
+bool IsWindowsCapsShiftText(const commands::KeyEvent& key) {
+#ifdef _WIN32
+  using Key = commands::KeyEvent;
+  const uint32_t code = key.key_code();
+  if (!key.activated() || !key.has_mode() || key.mode() == commands::DIRECT ||
+      key.has_special_key() || key.has_modifiers() ||
+      key.input_style() != Key::FOLLOW_MODE ||
+      !key.probable_key_event().empty() || code < '!' || code > '~' ||
+      ('A' <= code && code <= 'Z') || ('a' <= code && code <= 'z')) {
+    return false;
+  }
+  constexpr uint32_t kSides = Key::LEFT_SHIFT | Key::RIGHT_SHIFT;
+  return (KeyEventUtil::GetModifiers(key) & ~kSides) ==
+         (Key::CAPS | Key::SHIFT);
+#else
+  return false;
+#endif
+}
+
+bool TryUnboundCapsShiftText(const ImeContext& context,
+                             commands::Command* command,
+                             keymap::CommandSequence* sequence) {
+  if (!IsWindowsCapsShiftText(command->input().key())) {
+    return false;
+  }
+  auto* key = command->mutable_input()->mutable_key();
+  // The normal kana punctuation/symbol transform skips modified keys.
+  // Retry it only after all explicit bindings have had their chance.
+  key->clear_modifier_keys();
+  if (key->has_key_string()) {
+    commands::KeyEvent kana;
+    kana.set_key_string(key->key_string());
+    if (context.key_event_transformer().TransformKeyEvent(&kana)) {
+      key->set_key_code(kana.key_code());
+      key->set_key_string(kana.key_string());
+    }
+  }
+  key->add_modifier_keys(commands::KeyEvent::CAPS);
+  *sequence = {"InsertCharacter"};
+  return true;
+}
+
 bool IsPlainBackspaceKey(const commands::KeyEvent& key) {
   return key.has_special_key() &&
          key.special_key() == commands::KeyEvent::BACKSPACE &&
@@ -2497,10 +2542,15 @@ bool Session::TestSendKey(commands::Command* command) {
         is_suggestion ? keymap->GetCommandZeroQuerySuggestion(key, &key_command)
                       : keymap->GetCommandPrecomposition(key, &key_command);
     if (!result) {
-      // Whether the unbound key represents a cross-state Cancel fallback is
-      // irrelevant to this probe: every such action passes through.  The
-      // matching SendKey() alone decides whether to cancel pending learning.
-      return pass_through();
+      // Match the cross-state Cancel fallback in SendKeyPrecompositionState
+      // without modifying the pending learning or undo history.
+      if (!IsWindowsCapsShiftText(key) ||
+          ((HasUndoContext() || pending_direct_commit_learning_.pending ||
+            pending_zenz_feedback_.pending) &&
+           IsCancelKeyForCompositionOrConversion(key))) {
+        return pass_through();
+      }
+      return consume();
     }
     if (key_command == keymap::PrecompositionState::NONE) {
       return pass_through();
@@ -3394,7 +3444,9 @@ bool Session::SendKeyPrecompositionState(commands::Command* command) {
           "precomposition_cancel_key_after_pending_zenz_feedback");
       return EchoBackAndClearUndoContext(command);
     }
-    return EchoBackAndClearUndoContext(command);
+    if (!TryUnboundCapsShiftText(*context_, command, &command_sequence)) {
+      return EchoBackAndClearUndoContext(command);
+    }
   }
 
   // Update the client context (if any) for later use. Note that the client
@@ -3451,7 +3503,8 @@ bool Session::LookupComposition(const commands::KeyEvent& key,
 
 bool Session::SendKeyCompositionState(commands::Command* command) {
   keymap::CommandSequence command_sequence;
-  if (!LookupComposition(command->input().key(), &command_sequence)) {
+  if (!LookupComposition(command->input().key(), &command_sequence) &&
+      !TryUnboundCapsShiftText(*context_, command, &command_sequence)) {
     return DoNothing(command);
   }
 
@@ -3580,9 +3633,12 @@ bool Session::SendKeyConversionState(commands::Command* command) {
   const bool live_keymap_active = IsLiveCompositionConversion();
   const bool zenz_visible = HasVisibleZenzLiveCorrection();
   bool specialized_override = false;
-  const bool result = LookupConversion(
+  bool result = LookupConversion(
       command->input().key(), is_prediction, live_keymap_active, zenz_visible,
       &specialized_override, &command_sequence);
+  if (!result) {
+    result = TryUnboundCapsShiftText(*context_, command, &command_sequence);
+  }
   if (!result || command_sequence.empty()) {
     return DoNothing(command);
   }

@@ -18035,6 +18035,338 @@ TEST_F(SessionTest, RomajiInput) {
   EXPECT_SINGLE_SEGMENT("pan", command);
 }
 
+#ifdef _WIN32
+namespace {
+
+// Mirror Windows HandleKey: the translated code and kana are independent.
+// E and Z use the letter path, which already consumes Shift.
+commands::KeyEvent WindowsSymbol(char code,
+                                 commands::KeyEvent::ModifierKey side,
+                                 const char* kana = nullptr) {
+  commands::KeyEvent key;
+  key.set_mode(commands::HIRAGANA);
+  key.set_activated(true);
+  key.set_key_code(code);
+  if (kana != nullptr) {
+    key.set_key_string(kana);
+  }
+  key.add_modifier_keys(commands::KeyEvent::SHIFT);
+  key.add_modifier_keys(side);
+  key.add_modifier_keys(commands::KeyEvent::CAPS);
+  return key;
+}
+
+void ProbeAndSend(const commands::KeyEvent& key, Session* session,
+                  commands::Command* command) {
+  const std::string before = session->context().composer().GetRawString();
+  commands::Command probe;
+  probe.mutable_input()->set_type(commands::Input::TEST_SEND_KEY);
+  *probe.mutable_input()->mutable_key() = key;
+  ASSERT_TRUE(session->TestSendKey(&probe));
+  EXPECT_TRUE(probe.output().consumed()) << "CapsShift probe";
+  EXPECT_EQ(session->context().composer().GetRawString(), before);
+  command->Clear();
+  command->mutable_input()->set_type(commands::Input::SEND_KEY);
+  *command->mutable_input()->mutable_key() = key;
+  ASSERT_TRUE(session->SendKey(command));
+  EXPECT_TRUE(command->output().consumed());
+}
+
+config::Config WindowsSymbolConfig() {
+  config::Config cfg;
+  config::ConfigHandler::GetDefaultConfig(&cfg);
+  cfg.set_use_auto_conversion(false);
+  cfg.set_use_live_conversion(false);
+  cfg.set_use_direct_commit(false);
+  cfg.set_use_zenz_live_correction(false);
+  cfg.set_use_mitsume_unified_ranking(false);
+  cfg.set_enable_simple_logical_layout(false);
+  cfg.set_session_keymap(config::Config::MSIME);
+  cfg.set_punctuation_method(config::Config::TOUTEN_KUTEN);
+  cfg.set_symbol_method(config::Config::CORNER_BRACKET_MIDDLE_DOT);
+  return cfg;
+}
+
+}  // namespace
+
+TEST_F(SessionTest, WindowsCapsShiftKana) {
+  MockEngine engine;
+  auto converter = CreateEngineConverterMock(&engine);
+  auto cfg = WindowsSymbolConfig();
+  cfg.set_preedit_method(config::Config::KANA);
+  const auto manager = std::make_shared<keymap::KeyMapManager>(cfg);
+  for (const auto side :
+       {commands::KeyEvent::LEFT_SHIFT, commands::KeyEvent::RIGHT_SHIFT}) {
+    Session session(engine);
+    session.SetConfig(cfg);
+    session.SetKeyMapManager(manager);
+    InitSessionToPrecomposition(&session);
+    auto table = std::make_shared<composer::Table>();
+    table->InitializeWithRequestAndConfig(commands::Request::default_instance(),
+                                          cfg);
+    session.SetTable(table);
+    commands::Command command;
+    const struct {
+      char code;
+      const char* kana;
+    } cases[] = {{'0', "を"}, {'#', "ぁ"},  {'$', "ぅ"}, {'%', "ぇ"},
+                 {'&', "ぉ"}, {'\'', "ゃ"}, {'(', "ゅ"}, {')', "ょ"},
+                 {'<', "、"}, {'>', "。"},  {'?', "・"}, {'{', "「"},
+                 {'}', "」"}, {'e', "ぃ"},  {'z', "っ"}};
+    std::string expected;
+    for (const auto& item : cases) {
+      SCOPED_TRACE(item.kana);
+      auto key = WindowsSymbol(item.code, side, item.kana);
+      if (item.code == 'e' || item.code == 'z') {
+        key.clear_modifier_keys();
+        key.add_modifier_keys(commands::KeyEvent::CAPS);
+      }
+      ProbeAndSend(key, &session, &command);
+      expected += item.kana;
+      EXPECT_PREEDIT(expected, command) << "CapsShift kana";
+    }
+  }
+}
+
+TEST_F(SessionTest, WindowsCapsShiftIssue590) {
+  MockEngine engine;
+  auto converter = CreateEngineConverterMock(&engine);
+  for (const bool direct : {false, true}) {
+    for (const auto side :
+         {commands::KeyEvent::LEFT_SHIFT, commands::KeyEvent::RIGHT_SHIFT}) {
+      Session session(engine);
+      auto cfg = WindowsSymbolConfig();
+      cfg.set_use_direct_commit(direct);
+      cfg.set_direct_commit_key(config::Config::DIRECT_COMMIT_QUESTION_MARK);
+      session.SetConfig(cfg);
+      session.SetKeyMapManager(std::make_shared<keymap::KeyMapManager>(cfg));
+      InitSessionToPrecomposition(&session);
+      commands::Command command;
+      InsertCharacterChars("ogenkidesuka", &session, &command);
+      ASSERT_TRUE(EnsurePreedit("おげんきですか", command));
+      ProbeAndSend(WindowsSymbol('?', side), &session, &command);
+      if (!direct) {
+        EXPECT_PREEDIT("おげんきですか？", command) << "CapsShift issue590";
+        ASSERT_TRUE(SendKey("Enter", &session, &command));
+      }
+      EXPECT_RESULT("おげんきですか？", command) << "CapsShift commit";
+      EXPECT_FALSE(command.output().has_preedit());
+    }
+  }
+}
+
+TEST_F(SessionTest, WindowsCapsShiftSymbols) {
+  MockEngine engine;
+  auto converter = CreateEngineConverterMock(&engine);
+  const auto cfg = WindowsSymbolConfig();
+  const auto manager = std::make_shared<keymap::KeyMapManager>(cfg);
+  // A shifted symbol must behave like its Caps-off text event even at
+  // the start of composition. Check raw input independently of typography.
+  for (const char code : std::string("!\"#$%&'()=~|+*<>?{}_\x60")) {
+    SCOPED_TRACE(code);
+    Session session(engine);
+    session.SetConfig(cfg);
+    session.SetKeyMapManager(manager);
+    InitSessionToPrecomposition(&session);
+    commands::Command command;
+    ProbeAndSend(WindowsSymbol(code, commands::KeyEvent::RIGHT_SHIFT), &session,
+                 &command);
+    EXPECT_EQ(session.context().composer().GetRawString(), std::string(1, code))
+        << "CapsShift symbol";
+  }
+}
+
+TEST_F(SessionTest, WindowsCapsShiftKanaPreferences) {
+  MockEngine engine;
+  auto converter = CreateEngineConverterMock(&engine);
+  Session session(engine);
+  auto cfg = WindowsSymbolConfig();
+  cfg.set_preedit_method(config::Config::KANA);
+  cfg.set_punctuation_method(config::Config::COMMA_PERIOD);
+  cfg.set_symbol_method(config::Config::SQUARE_BRACKET_SLASH);
+  session.SetConfig(cfg);
+  InitSessionToPrecomposition(&session);
+  commands::Command command;
+  for (const auto& key :
+       {WindowsSymbol('<', commands::KeyEvent::LEFT_SHIFT, "、"),
+        WindowsSymbol('>', commands::KeyEvent::LEFT_SHIFT, "。"),
+        WindowsSymbol('?', commands::KeyEvent::LEFT_SHIFT, "・")}) {
+    ProbeAndSend(key, &session, &command);
+  }
+  EXPECT_PREEDIT("，．／", command) << "CapsShift preferences";
+}
+
+TEST_F(SessionTest, WindowsCapsShiftConversion) {
+  MockEngine engine;
+  auto converter = CreateEngineConverterMock(&engine);
+  Session session(engine);
+  session.SetConfig(WindowsSymbolConfig());
+  InitSessionToConversionWithAiueo(&session, converter.get());
+  commands::Command command;
+  ProbeAndSend(WindowsSymbol('?', commands::KeyEvent::LEFT_SHIFT), &session,
+               &command);
+  EXPECT_RESULT("あいうえお", command);
+  EXPECT_PREEDIT("？", command) << "CapsShift conversion";
+}
+
+TEST_F(SessionTest, WindowsCapsShiftLive) {
+  MockEngine engine;
+  auto converter = CreateEngineConverterMock(&engine);
+  Session session(engine);
+  InitSessionToPrecomposition(&session);
+  auto cfg = WindowsSymbolConfig();
+  cfg.set_use_live_conversion(true);
+  cfg.set_live_conversion_delay_msec(0);
+  cfg.set_live_conversion_min_key_length(1);
+  cfg.set_use_direct_commit(true);
+  cfg.set_direct_commit_key(config::Config::DIRECT_COMMIT_QUESTION_MARK);
+  session.SetConfig(cfg);
+  Segments segments;
+  auto* segment = segments.add_segment();
+  segment->set_key("あ");
+  auto* candidate = segment->add_candidate();
+  candidate->key = "あ";
+  candidate->content_key = "あ";
+  candidate->value = "亜";
+  EXPECT_CALL(*converter, StartConversion(_, _))
+      .WillOnce(DoAll(SetArgPointee<1>(segments), Return(true)));
+  commands::Command command;
+  InsertCharacterString("あ", "a", &session, &command);
+  ASSERT_TRUE(command.output().live_conversion());
+  ASSERT_TRUE(EnsurePreedit("亜", command));
+  ProbeAndSend(WindowsSymbol('?', commands::KeyEvent::RIGHT_SHIFT), &session,
+               &command);
+  EXPECT_RESULT("亜？", command) << "CapsShift live";
+  EXPECT_FALSE(command.output().has_preedit());
+}
+
+TEST_F(SessionTest, WindowsCapsShiftBindings) {
+  MockEngine engine;
+  auto converter = CreateEngineConverterMock(&engine);
+  Session session(engine);
+  SetCustomKeymapForSession(
+      "status\tkey\tcommand\n"
+      "Composition\tCaps LeftShift ?\tBackspace\n"
+      "Composition\tCaps Shift ?\tCommit|IMEOff\n",
+      &session);
+  InitSessionToPrecomposition(&session);
+  commands::Command command;
+  InsertCharacterChars("ai", &session, &command);
+  ProbeAndSend(WindowsSymbol('?', commands::KeyEvent::LEFT_SHIFT), &session,
+               &command);
+  EXPECT_PREEDIT("あ", command);
+  ProbeAndSend(WindowsSymbol('?', commands::KeyEvent::RIGHT_SHIFT), &session,
+               &command);
+  EXPECT_RESULT("あ", command);
+  EXPECT_EQ(session.context().state(), ImeContext::DIRECT);
+}
+
+TEST_F(SessionTest, WindowsCapsShiftCancel) {
+  MockEngine engine;
+  auto converter = CreateEngineConverterMock(&engine);
+  Session session(engine);
+  SetCustomKeymapForSession(
+      "status\tkey\tcommand\nComposition\tCaps Shift ?\tCancel\n", &session);
+  InitSessionToPrecomposition(&session);
+  SetUndoContext(&session, converter.get());
+  ASSERT_EQ(session.context().state(), ImeContext::PRECOMPOSITION);
+
+  const auto key = WindowsSymbol('?', commands::KeyEvent::LEFT_SHIFT);
+  commands::Command probe;
+  probe.mutable_input()->set_type(commands::Input::TEST_SEND_KEY);
+  *probe.mutable_input()->mutable_key() = key;
+  EXPECT_CALL(*converter, RevertConversion(_)).Times(0);
+  EXPECT_CALL(*converter, ResetConversion(_)).Times(0);
+  ASSERT_TRUE(session.TestSendKey(&probe));
+  EXPECT_FALSE(probe.output().consumed()) << "Preserve Cancel after commit";
+  Mock::VerifyAndClearExpectations(converter.get());
+
+  commands::Command command;
+  command.mutable_input()->set_type(commands::Input::SEND_KEY);
+  *command.mutable_input()->mutable_key() = key;
+  EXPECT_CALL(*converter, RevertConversion(_)).Times(1);
+  EXPECT_CALL(*converter, ResetConversion(_)).Times(1);
+  ASSERT_TRUE(session.SendKey(&command));
+  EXPECT_FALSE(command.output().consumed());
+  EXPECT_EQ(session.context().composer().GetLength(), 0);
+}
+
+TEST_F(SessionTest, WindowsCapsShiftPendingCancel) {
+  MockEngine engine;
+  auto converter = CreateEngineConverterMock(&engine);
+  Session session(engine);
+  SetCustomKeymapForSession(
+      "status\tkey\tcommand\nConversion\tCaps Shift ?\tCancel\n", &session);
+  InitSessionToPrecomposition(&session);
+  SessionTestPeer peer(session);
+  commands::Command committed;
+  committed.mutable_output()->mutable_result()->set_key("あめ");
+  committed.mutable_output()->mutable_result()->set_value("雨");
+  ASSERT_TRUE(peer.SetPendingDirectCommitLearningFromCommittedResult(
+      committed, "test_direct_commit"));
+
+  const auto key = WindowsSymbol('?', commands::KeyEvent::RIGHT_SHIFT);
+  commands::Command probe;
+  probe.mutable_input()->set_type(commands::Input::TEST_SEND_KEY);
+  *probe.mutable_input()->mutable_key() = key;
+  ASSERT_TRUE(session.TestSendKey(&probe));
+  EXPECT_FALSE(probe.output().consumed()) << "Preserve pending Cancel";
+  EXPECT_TRUE(peer.pending_direct_commit_learning_().pending);
+
+  commands::Command command;
+  command.mutable_input()->set_type(commands::Input::SEND_KEY);
+  *command.mutable_input()->mutable_key() = key;
+  ASSERT_TRUE(session.SendKey(&command));
+  EXPECT_FALSE(command.output().consumed());
+  EXPECT_FALSE(peer.pending_direct_commit_learning_().pending);
+  EXPECT_EQ(session.context().composer().GetLength(), 0);
+}
+
+TEST_F(SessionTest, WindowsCapsShiftExclusions) {
+  using Key = commands::KeyEvent;
+  MockEngine engine;
+  auto converter = CreateEngineConverterMock(&engine);
+  Session session(engine);
+  SetCustomKeymapForSession(
+      "status\tkey\tcommand\nComposition\tCtrl y\tIMEOff\n", &session);
+  InitSessionToPrecomposition(&session);
+  const auto question = WindowsSymbol('?', Key::LEFT_SHIFT);
+  const auto expect_unbound = [&](const Key& key) {
+    commands::Command probe;
+    probe.mutable_input()->set_type(commands::Input::TEST_SEND_KEY);
+    *probe.mutable_input()->mutable_key() = key;
+    ASSERT_TRUE(session.TestSendKey(&probe));
+    EXPECT_FALSE(probe.output().consumed());
+    commands::Command command;
+    command.mutable_input()->set_type(commands::Input::SEND_KEY);
+    *command.mutable_input()->mutable_key() = key;
+    ASSERT_TRUE(session.SendKey(&command));
+    EXPECT_FALSE(command.output().consumed());
+    EXPECT_EQ(session.context().composer().GetLength(), 0);
+  };
+  for (const auto extra : {Key::CTRL, Key::ALT, Key::KEY_UP, Key::KEY_DOWN}) {
+    auto key = question;
+    key.add_modifier_keys(extra);
+    expect_unbound(key);
+  }
+  auto key = question;
+  key.clear_key_code();
+  key.set_special_key(Key::DEL);
+  expect_unbound(key);
+  key = question;
+  key.set_key_code('a');
+  expect_unbound(key);
+  key = question;
+  key.clear_modifier_keys();
+  key.add_modifier_keys(Key::SHIFT);
+  expect_unbound(key);
+  key = question;
+  key.set_activated(false);
+  expect_unbound(key);
+}
+
+#endif  // _WIN32
+
 TEST_F(SessionTest, KanaInput) {
   auto table = std::make_shared<composer::Table>();
   table->AddRule("す゛", "ず", "");
