@@ -52,6 +52,7 @@
 #include "absl/strings/string_view.h"
 #include "absl/time/time.h"
 #include "absl/types/span.h"
+#include "base/port.h"
 #include "base/strings/assign.h"
 #include "base/strings/unicode.h"
 #include "base/system_util.h"
@@ -1327,6 +1328,128 @@ TEST_F(SessionTest, TestOfTestForSetup) {
     EXPECT_SINGLE_SEGMENT("あ", command)
         << "Global Romaji table should be initialized for each test fixture.";
   }
+}
+
+TEST_F(SessionTest, MacCommandKatakanaDoesNotInsertK) {
+  MockEngine engine;
+  auto converter = CreateEngineConverterMock(&engine);
+  config::Config config;
+  config::ConfigHandler::GetDefaultConfig(&config);
+  config.set_use_live_conversion(false);
+  config.set_use_auto_conversion(false);
+  config.set_use_direct_commit(false);
+  config.set_session_keymap(config::Config::CUSTOM);
+  config.set_custom_keymap_table(
+      "status\tkey\tcommand\n"
+      "Composition\tRightCommand k\tDisplayAsFullKatakana\n"
+      "Composition\tLeftCommand k\tDisplayAsHiragana\n"
+      "Conversion\tCommand j\tDisplayAsHiragana\n");
+  Session session(engine);
+  session.SetConfig(config);
+  session.SetKeyMapManager(std::make_shared<keymap::KeyMapManager>(config));
+  InitSessionToPrecomposition(&session);
+  commands::Command command;
+  ASSERT_TRUE(SendKey("RightCommand k", &session, &command));
+  EXPECT_FALSE(command.output().consumed());
+  ASSERT_TRUE(SendKey("k", &session, &command));
+  ASSERT_TRUE(SendKey("a", &session, &command));
+  EXPECT_PREEDIT("か", command);
+  EXPECT_EQ(command.output().mac_command_binding_size(), 2);
+  for (const auto* key : {"Command k", "LeftCommand j", "RightCommand c"}) {
+    ASSERT_TRUE(TestSendKey(key, &session, &command));
+    EXPECT_FALSE(command.output().consumed());
+    ASSERT_TRUE(SendKey(key, &session, &command));
+    EXPECT_FALSE(command.output().consumed());
+    EXPECT_EQ(session.context().composer().GetRawString(), "ka");
+  }
+  ASSERT_TRUE(TestSendKey("RightCommand k", &session, &command));
+  EXPECT_TRUE(command.output().consumed());
+  ASSERT_TRUE(SendKeyWithMode("RightCommand k", commands::HIRAGANA, &session, &command));
+  EXPECT_TRUE(command.output().consumed());
+  EXPECT_PREEDIT("カ", command);
+  EXPECT_EQ(session.context().composer().GetRawString(), "ka");
+  ASSERT_TRUE(SendKey("LeftCommand k", &session, &command));
+  EXPECT_PREEDIT("か", command);
+  EXPECT_EQ(session.context().composer().GetRawString(), "ka");
+}
+
+TEST_F(SessionTest, MacCommandConvertRightWithDirectCommit) {
+  MockEngine engine;
+  auto converter = CreateEngineConverterMock(&engine);
+  config::Config config;
+  config::ConfigHandler::GetDefaultConfig(&config);
+  config.set_use_live_conversion(false);
+  config.set_use_auto_conversion(false);
+  config.set_use_direct_commit(true);
+  config.set_session_keymap(config::Config::CUSTOM);
+  config.set_custom_keymap_table(
+      "status\tkey\tcommand\n"
+      "Composition\tRightCommand k\tConvertToFullKatakana\n");
+  Session session(engine);
+  session.SetConfig(config);
+  session.SetKeyMapManager(std::make_shared<keymap::KeyMapManager>(config));
+  InitSessionToPrecomposition(&session);
+  commands::Command command;
+  ASSERT_TRUE(SendKeyWithMode("k", commands::HIRAGANA, &session, &command));
+  ASSERT_TRUE(SendKeyWithMode("a", commands::HIRAGANA, &session, &command));
+  EXPECT_PREEDIT("か", command);
+  ASSERT_EQ(command.output().mac_command_binding_size(), 1);
+  const uint64_t mods = commands::KeyEvent::MAC_COMMAND |
+                        commands::KeyEvent::RIGHT_MAC_COMMAND;
+  EXPECT_EQ(command.output().mac_command_binding(0), (mods << 48) | 'k');
+  for (const auto* chord : {"LeftCommand k", "Command k"}) {
+    ASSERT_TRUE(TestSendKey(chord, &session, &command));
+    EXPECT_FALSE(command.output().consumed());
+  }
+  Segments segments;
+  auto* segment = segments.add_segment();
+  segment->set_key("か");
+  AddCandidate("か", "蚊", segment)->content_value = "蚊";
+  FillT13Ns(CreateConversionRequest(session), &segments);
+  EXPECT_CALL(*converter, StartConversion(_, _))
+      .WillOnce(DoAll(SetArgPointee<1>(segments), Return(true)));
+  ASSERT_TRUE(SendKeyWithMode("RightCommand k", commands::HIRAGANA, &session,
+                              &command));
+  EXPECT_TRUE(command.output().consumed());
+  EXPECT_FALSE(command.output().has_result());
+  EXPECT_SINGLE_SEGMENT("カ", command);
+  EXPECT_EQ(session.context().composer().GetRawString(), "ka");
+}
+
+TEST_F(SessionTest, MacCommandRechecksStateAndPrivacy) {
+  MockEngine engine;
+  auto converter = CreateEngineConverterMock(&engine);
+  config::Config config;
+  config::ConfigHandler::GetDefaultConfig(&config);
+  config.set_use_live_conversion(false);
+  config.set_use_auto_conversion(false);
+  config.set_use_direct_commit(false);
+  config.set_session_keymap(config::Config::CUSTOM);
+  config.set_custom_keymap_table(
+      "status\tkey\tcommand\nComposition\tCommand k\tDisplayAsFullKatakana\n");
+  Session session(engine);
+  session.SetConfig(config);
+  session.SetKeyMapManager(std::make_shared<keymap::KeyMapManager>(config));
+  InitSessionToPrecomposition(&session);
+  commands::Command command;
+  ASSERT_TRUE(SendKey("a", &session, &command));
+  EXPECT_EQ(command.output().mac_command_binding_size(), 1);
+  ASSERT_TRUE(SetSendKeyCommand("LeftCommand k", &command));
+  command.mutable_input()->mutable_context()->set_input_field_type(commands::Context::PASSWORD);
+  ASSERT_TRUE(session.SendKey(&command));
+  EXPECT_FALSE(command.output().consumed());
+  ASSERT_TRUE(SetSendKeyCommand("RightCommand k", &command));
+  command.mutable_input()->mutable_context()->set_is_private_input(true);
+  ASSERT_TRUE(session.SendKey(&command));
+  EXPECT_FALSE(command.output().consumed());
+  ASSERT_TRUE(SendKey("RightCommand k", &session, &command));
+  EXPECT_PREEDIT("ア", command);
+  // A config reload between presentation and key down invalidates the hint.
+  config.set_custom_keymap_table("status\tkey\tcommand\n");
+  session.SetKeyMapManager(std::make_shared<keymap::KeyMapManager>(config));
+  ASSERT_TRUE(SendKey("LeftCommand k", &session, &command));
+  EXPECT_FALSE(command.output().consumed());
+  EXPECT_EQ(session.context().composer().GetRawString(), "a");
 }
 
 TEST_F(SessionTest, SimpleLogicalLayoutMapsOnlyTextInsertion) {
@@ -29150,7 +29273,9 @@ TEST_F(SessionTest, CandidateActionFooterUsesCompactConfiguredKeyNames) {
   SessionTestPeer(session).MaybeUpdateCandidateActionFooter(&output);
 
   ASSERT_TRUE(window->has_footer());
-  EXPECT_EQ(window->footer().label(), "Ctrl+Delで候補非表示");
+  EXPECT_EQ(window->footer().label(),
+            port::IsMacos() ? "ctrl fn delで候補非表示"
+                            : "Ctrl+Delで候補非表示");
   EXPECT_FALSE(window->footer().logo_visible());
 }
 
@@ -29175,7 +29300,9 @@ TEST_F(SessionTest, CandidateActionFooterUsesConfiguredConversionShortcut) {
   SessionTestPeer(session).MaybeUpdateCandidateActionFooter(&output);
 
   ASSERT_TRUE(window->has_footer());
-  EXPECT_EQ(window->footer().label(), "Alt+Delで候補非表示");
+  EXPECT_EQ(window->footer().label(),
+            port::IsMacos() ? "option fn delで候補非表示"
+                            : "Alt+Delで候補非表示");
   EXPECT_FALSE(window->footer().logo_visible());
 }
 
@@ -29201,7 +29328,9 @@ TEST_F(SessionTest, CandidateActionFooterUsesPredictionSpecificShortcut) {
   SessionTestPeer(session).MaybeUpdateCandidateActionFooter(&output);
 
   ASSERT_TRUE(window->has_footer());
-  EXPECT_EQ(window->footer().label(), "Ctrl+Bkspで履歴削除");
+  EXPECT_EQ(window->footer().label(),
+            port::IsMacos() ? "ctrl delで履歴削除"
+                            : "Ctrl+Bkspで履歴削除");
   EXPECT_FALSE(window->footer().logo_visible());
 }
 

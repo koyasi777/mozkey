@@ -36,6 +36,7 @@
 #include <QMenu>
 #include <QMessageBox>
 #include <QtGui>
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <istream>
@@ -63,6 +64,7 @@
 #include "gui/config_dialog/combobox_delegate.h"
 #include "gui/config_dialog/generic_table_editor.h"
 #include "gui/config_dialog/keybinding_editor_delegate.h"
+#include "gui/config_dialog/keybinding_label.h"
 #include "protocol/commands.pb.h"
 #include "protocol/config.pb.h"
 #include "session/keymap.h"
@@ -400,7 +402,15 @@ KeyMapEditorDialog::KeyMapEditorDialog(QWidget *parent)
   connect(mutable_table_widget(), &QTableWidget::itemSelectionChanged, this,
           &KeyMapEditorDialog::UpdateMenuStatus);
 
+#ifdef __APPLE__
+  const int old_width = mutable_table_widget()->columnWidth(1);
+  const int key_width = std::max(
+      old_width, KeyBindingLabelWidth(mutable_table_widget()->fontMetrics()));
+  mutable_table_widget()->setColumnWidth(1, key_width);
+  resize(500 + key_width - old_width, 350);
+#else
   resize(500, 350);
+#endif
 
   UpdateMenuStatus();
 }
@@ -545,7 +555,11 @@ bool KeyMapEditorDialog::Update() {
     }
 
     commands::KeyEvent parsed_key_event;
-    if (!KeyParser::ParseKey(key, &parsed_key_event)) {
+    if (!KeyParser::ParseKey(key, &parsed_key_event) ||
+        (KeyEventUtil::HasMacCommand(KeyEventUtil::GetModifiers(parsed_key_event)) &&
+         (!KeyEventUtil::IsMacCommandChord(parsed_key_event) ||
+          status == kDirectMode || status == "Precomposition" ||
+          status == "ZeroQuerySuggestion"))) {
       QMessageBox::warning(
           this, windowTitle(),
           (tr("Invalid key:\n%1")
@@ -569,9 +583,9 @@ bool KeyMapEditorDialog::Update() {
              "%3 -> %4\n\n"
              "These assignments can match the same physical key input. "
              "Choose non-overlapping left/right conditions.")
-              .arg(QString::fromStdString(existing.key))
+              .arg(KeyBindingLabel(existing.key))
               .arg(QString::fromStdString(existing.command))
-              .arg(QString::fromStdString(key))
+              .arg(KeyBindingLabel(key))
               .arg(QString::fromStdString(command)));
       return false;
     }

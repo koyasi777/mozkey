@@ -236,6 +236,10 @@ message KeyEvent {
     RIGHT_ALT = 512;
     RIGHT_SHIFT = 1024;
     CAPS = 2048;
+    // Physical macOS Command is distinct from Ctrl and the legacy Meta/Alt.
+    MAC_COMMAND = 4096;
+    LEFT_MAC_COMMAND = 8192;
+    RIGHT_MAC_COMMAND = 16384;
   }
   // LINT.ThenChange(
   //     composer/key_parser.cc,
@@ -1555,7 +1559,7 @@ message DeletionRange {
   optional int32 length = 2;
 }
 
-// Next ID: 36
+// Next ID: 38
 message Output {
   optional uint64 id = 1 [jstype = JS_STRING];
 
@@ -1690,6 +1694,11 @@ message Output {
   }
   optional ConfigUpdateResult config_update_result = 35;
   optional LocalLexiconReport local_lexicon_report = 36;
+
+  // Explicit Command chords available for the displayed preedit. Each value
+  // is a KeyInformation (modifiers:16, special key:16, Unicode:32). Empty
+  // means pass through, including when connected to an older server.
+  repeated fixed64 mac_command_binding = 37 [packed = true];
 
   reserved 19;  // Deprecated storage_entry
   reserved 20;  // Deprecated cloud_sync_status

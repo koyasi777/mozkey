@@ -35,7 +35,7 @@ upstream Mozc との追従性および既存インストールとの互換性を
 - **文脈と表記を尊重する補正：** 前後の文脈を利用し、助詞・機能語や文節のつながりを改善。ユーザー辞書に加え、システム辞書由来の人名・組織名などの固有名詞、英字・技術用語、数字、記号の表記を不用意に置き換えないための保護も備えています。一般表現との曖昧性を考慮し、地名のみと判定されたシステム辞書由来の固有名詞スパンの強制保護は既定で無効化しています。
 - **Zenz 補正結果の採用条件：** 厳密な読み保持と、Zenz が絵文字を意図せず追加・変更・削除することを抑制する設定を用意。自動ライブ補正と手動補正の両方に適用できます。
 - **選べる Zenz の表示タイミング：** 通常のライブ変換結果を先に表示する動作に加え、Zenz の応答を一定時間待ってから表示する方式も選択できます。
-- **学習と候補のコントロール：** Zenz の採用・却下フィードバック、保存済み結果の再利用、Mozc 変換履歴への学習を個別に設定。表示中の Zenz 補正は `Ctrl+Delete` で明示的にブロックでき、学習データの管理、通常候補の履歴削除・非表示、確定直後の取り消しにも対応します。
+- **学習と候補のコントロール：** Zenz の採用・却下フィードバック、保存済み結果の再利用、Mozc 変換履歴への学習を個別に設定。表示中の Zenz 補正は `Ctrl+Delete`（MacBook では `control fn delete`）で明示的にブロックでき、学習データの管理、通常候補の履歴削除・非表示、確定直後の取り消しにも対応します。
 - **候補の移動方式：** 連続スクロールと固定ページを選択できます。連続スクロールでは、移動先の候補を何行先まで表示するかを調整できます。
 - **候補を先頭に固定（Windows / macOS）：** 通常変換の候補を右クリックし、「先頭に固定」でその読みの第1候補へ昇格できます。固定状態は再起動後も保持され、「固」マークと「固定を解除」から管理できます。
 - **縦書きに対応した入力 UI（Windows / macOS）：** 候補・サジェスト・用例・ルビを縦書きに合わせて配置し、対応するキー設定では候補や文節の移動方向も調整します。
@@ -177,6 +177,7 @@ Windows の `universal` MSI は、製品全体が x64 / ARM64 の両方でネイ
 - 複数コマンドは `Commit|IMEOff` のような形式で保存され、設定画面では `Commit → IMEOff` のように編集可能
 - MS-IME 風キー設定では、確定済み文字列を選択した状態で Space を押すと再変換し、未選択時は従来どおり空白を入力
 - Windows 版のキー設定で、Ctrl / Shift の左右条件を独立して「左右どちらでも / 左のみ / 右のみ」から選択可能。従来の汎用 Ctrl / Shift 割り当ても維持し、競合する異なるコマンドの割り当ては保存時に検出
+- [macOS のキー設定](#macos-のキー設定)で、左右の Shift と ⌘（command）を個別に指定可能。たとえば、未確定の「か」を右 ⌘K で「カ」に変換できます。
 - Windows 版で IMEOn / IMEOff に割り当てたキーを押した場合、すでに同じ状態でも IME モードインジケータを表示
 - Windows 版で Shift などによる一時的な半角英数字入力中に `IMEOn` を押すと、未確定文字列を確定せずにひらがな入力へ復帰
 - 英字入力から明示的にひらがなへ切り替えた際は、切り替え前の英字救済サジェストを無効化し、未確定文字列を維持
@@ -1087,7 +1088,7 @@ ZenzConversion + Space -> RevertZenzToMozc
 
 ### 表示中の Zenz 補正を Ctrl+Delete で手動ブロック
 
-標準キー設定では、**Zenz の補正結果が実際に表示されている間**に `Ctrl+Delete` を押すと、現在の補正を明示的な手動ブロック（`hard_reject`）としてローカルの Zenz feedback に記録し、入力中の読みを失わずに通常の Mozc 変換結果へ戻します。未確定文字列の確定操作ではありません。
+標準キー設定では、**Zenz の補正結果が実際に表示されている間**に `Ctrl+Delete`（MacBook では `control fn delete`）を押すと、現在の補正を明示的な手動ブロック（`hard_reject`）としてローカルの Zenz feedback に記録し、入力中の読みを失わずに通常の Mozc 変換結果へ戻します。未確定文字列の確定操作ではありません。
 
 ```text
 ZenzConversion + Ctrl Delete -> BlockVisibleZenzCorrection
@@ -1132,13 +1133,22 @@ ZenzConversion + Ctrl Delete -> BlockVisibleZenzCorrection
 
 Zenz 補正結果が表示されていない通常変換中、または予測候補の表示中に `DeleteSelectedCandidate` を実行すると、選択中の候補を履歴から削除するか、候補一覧から非表示にできます。標準キー設定では Prediction / Conversion の `Ctrl+Delete` にこの操作を割り当てています。**Zenz 補正表示中の `Ctrl+Delete` は上記の手動ブロック操作になり、通常候補の履歴削除・非表示とは区別されます。**
 
+**MacBook での操作**　`control` と `fn` を押しながら `delete` を押します。MacBook の `delete` は左の文字を消す Backspace に相当し、`fn` を加えると右の文字を消す Delete になります。前方削除キー（⌦）があるキーボードでは、`control` と ⌦ を押します。
+
 操作時は、まず選択候補に対応するユーザー履歴の削除を試みます。履歴削除に成功した場合はそこで処理を終え、候補を抑制単語として登録しません。履歴削除の対象ではなく、それでも非表示可能な候補である場合だけ、読みと候補文字列の組をユーザー辞書「非表示候補」へ `SUPPRESSION_WORD` として登録します。
 
 このため、system dictionary と学習履歴の両方から同じ候補が出ている場合、最初の操作では学習履歴だけが削除され、system dictionary 由来の候補が残ることがあります。その候補にもう一度同じ操作を行うと、「非表示候補」へ登録されて候補一覧から抑制されます。
 
 ユーザー辞書由来の候補も非表示にできますが、元のユーザー辞書エントリ自体は削除しません。「非表示候補」に作成された対応する抑制単語をユーザー辞書ツールから削除すると、元の候補を再び表示できます。非表示操作によって通常候補が1件も残らなくなる場合や、コマンド候補・無効な候補など、非表示対象として扱えない候補では抑制を行いません。
 
-候補ウィンドウのフッターでは、候補番号を維持したまま従来のロゴ表示を省略し、選択中の候補の状態と現在のキー設定に応じて操作案内を表示します。標準の `Ctrl Delete` 割り当てでは、履歴削除可能な候補に `Ctrl+Delで履歴削除`、履歴削除の対象ではないが非表示可能な候補に `Ctrl+Delで候補非表示` と表示します。`DeleteSelectedCandidate` を別のキーへ割り当てた場合は、その実際の割り当てを短縮表記して使用し、たとえば `Alt Delete` なら `Alt+Delで候補非表示`、Prediction で `Ctrl Backspace` に割り当てた場合は `Ctrl+Bkspで履歴削除` のように表示します。現在の候補カテゴリに有効な `DeleteSelectedCandidate` の割り当てがない場合は、この操作ラベルを表示しません。
+候補ウィンドウのフッターには、候補番号と、選択中の候補に対して実行できる操作を表示します。キーを変更すると、案内も現在の割り当てに合わせて変わります。現在の候補に有効な `DeleteSelectedCandidate` の割り当てがない場合、操作案内は表示されません。
+
+| キー設定ファイルの表記 | macOS のキー設定画面 | macOS のフッターの例 | Windows のフッターの例 |
+|---|---|---|---|
+| `Ctrl Delete`（標準） | `control fn delete` | `ctrl fn delで履歴削除` | `Ctrl+Delで履歴削除` |
+| `Ctrl Delete`（標準） | `control fn delete` | `ctrl fn delで候補非表示` | `Ctrl+Delで候補非表示` |
+| `Alt Delete` | `option fn delete` | `option fn delで候補非表示` | `Alt+Delで候補非表示` |
+| `Ctrl Backspace` | `control delete` | `ctrl delで履歴削除` | `Ctrl+Bkspで履歴削除` |
 
 CUSTOM キー設定では、既存のユーザー設定を上書きしないように扱います。変換状態ですでに `DeleteSelectedCandidate` が別キーへ割り当てられている場合や、`Conversion + Ctrl Delete` が別コマンドに使われている場合は自動変更しません。どちらにも該当せず、CUSTOM テーブルが有効な場合だけ `Conversion + Ctrl Delete -> DeleteSelectedCandidate` を実際のカスタム設定として追加・保存します。
 
@@ -1165,6 +1175,26 @@ Windows 版の MS-IME 風キー設定では、確定済みテキストを範囲�
 この挙動は、キー設定画面では「選択文字列を再変換（未選択時は空白）」というコマンドとして表示されます。Space キーを無条件に横取りするものではなく、MS-IME 風キー設定で「入力文字なし」の Space にこのコマンドが割り当てられている場合だけ有効です。ユーザーが Space の割り当てを変更している場合は、そのキー設定が優先されます。
 
 既存のカスタムキー設定を使っている場合は、MS-IME 風キー設定を選び直すか、キー設定画面で「入力文字なし」の Space に「選択文字列を再変換（未選択時は空白）」を手動で割り当てることで有効にできます。
+
+### macOS のキー設定
+
+キー設定エディタで、Shift と ⌘（command）それぞれに「左右どちらでも」「左のみ」「右のみ」を指定できます。Shift は単押しでも、ほかのキーとの組み合わせでも使えます。⌘ は英字キー（A〜Z）と組み合わせて使い、Shift も追加できます。**⌘ の単押しには対応していません。**
+
+#### 右 ⌘K で全角カタカナに変換する
+
+右 ⌘K は設定例です。キー設定エディタで「エントリーを追加」を選び、次のように設定して保存します。
+
+| 項目 | 設定 |
+|---|---|
+| モード | 変換前入力中（`Composition`） |
+| 入力キー | 右の ⌘ を押しながら K を押し、`command` 欄で「右のみ」を選択 |
+| コマンド | 全角カタカナに変換（`ConvertToFullKatakana`） |
+
+ライブ変換をオフにして「か」を入力し、確定する前に右 ⌘K を押すと、未確定のまま「カ」に変わります。左 ⌘K ではこの割り当ては動作しません。画面には `right command k` と表示され、キー設定ファイルには `RightCommand k` と保存されます。
+
+- **アプリのショートカットと重なる場合**　アプリのメニューが先に ⌘K を処理すると、Mozkey には届きません。その場合は、アプリで使っていない組み合わせを選んでください。
+- **左右を判別できない場合**　左右を限定した割り当ては動作しません。どちらの ⌘ でもよければ「左右どちらでも」を選べます。同じモードで `Command k` と `RightCommand k` に異なるコマンドを割り当てると、競合するため保存できません。
+- **⌘ を使える場面**　未確定文字列があり、現在の入力状態に有効な割り当てがあるときに限ります。直接入力中や macOS のセキュア入力が有効なときは、Mozkey は ⌘ の組み合わせを処理しません。
 
 ### 左右 Shift / Ctrl の個別キー割り当て（Windows）
 
@@ -1474,7 +1504,7 @@ Mozkey is not an official Google Japanese Input or google/mozc distribution.
 - **Context-aware correction with spelling safeguards:** Uses available preceding and following context while protecting user-dictionary entries, eligible system-dictionary proper nouns such as personal and organization names, Latin/technical spellings, numeric literals, and punctuation choices. Hard protection of system-dictionary proper-noun spans identified as wholly geographic is disabled by default to leave room for contextual correction of ambiguous expressions.
 - **Zenz correction acceptance criteria:** Optional strict reading preservation and default-on protection against Zenz adding, replacing, or removing emoji. These checks apply to both automatic live correction and explicit manual correction.
 - **Optional deferred presentation:** Choose whether to display Mozc live conversion immediately or briefly wait for Zenz before showing a result.
-- **Controllable learning and candidates:** Configure Zenz accept/reject recording, feedback reuse, and Mozc-history learning independently; use `Ctrl+Delete` to explicitly block a visible Zenz correction, manage feedback, hide ordinary candidates, and undo recent commits.
+- **Controllable learning and candidates:** Configure Zenz accept/reject recording, feedback reuse, and Mozc-history learning independently. Use `Ctrl+Delete` (`control fn delete` on a MacBook) to explicitly block a visible Zenz correction, manage feedback, hide ordinary candidates, and undo recent commits.
 - **Candidate navigation** lets you choose continuous scrolling with an adjustable margin or fixed pages with a page counter.
 - **Pin conversion candidates to the top (Windows / macOS):** Right-click an ordinary conversion candidate and choose `先頭に固定` (Pin to top). The pinned candidate takes the first position and remains pinned across restarts; the `固` marker and `固定を解除` (Unpin) command make it easy to manage.
 - **Vertical-writing UI on Windows and macOS:** Candidate, suggestion, infolist, and ruby layouts adapt to vertical text; supported keymaps can follow the visual navigation direction.
@@ -1709,6 +1739,7 @@ Main features added in this fork
 - Stores command sequences as `Commit|IMEOff` and shows them in the keymap editor as `Commit → IMEOff`
 - In the MS-IME style keymap, pressing Space while committed text is selected reconverts that selection; with no selection, Space still inserts a normal space
 - On Windows, allows independently selecting Either side / Left only / Right only for Ctrl and Shift in the keybinding editor; generic Ctrl/Shift shortcuts remain supported, while conflicting bindings for different commands are rejected when saving
+- [macOS key bindings](#macos-key-bindings) let you choose the left or right Shift and Command (⌘) keys independently. For example, you can assign right ⌘K to convert an uncommitted `か` to `カ`.
 - Shows the IME mode indicator even when a key assigned to IMEOn or IMEOff is pressed while Mozc is already in that state
 - On Windows, pressing `IMEOn` during temporary half-width ASCII input restores hiragana input without committing the existing preedit
 - Explicitly returning from ASCII input to hiragana invalidates previous raw-ASCII rescue suggestions while keeping the composition uncommitted
@@ -2849,7 +2880,7 @@ ZenzConversion + Space -> RevertZenzToMozc
 
 ### Manually block a visible Zenz correction with Ctrl+Delete
 
-In built-in keymaps, pressing `Ctrl+Delete` **while a Zenz correction is visibly applied** records a manual `hard_reject` in the local Zenz feedback store and restores the underlying ordinary Mozc conversion without losing the current uncommitted reading. It does not commit the correction.
+In built-in keymaps, pressing `Ctrl+Delete` (`control fn delete` on a MacBook) **while a Zenz correction is visibly applied** records a manual `hard_reject` in the local Zenz feedback store and restores the underlying ordinary Mozc conversion without losing the current uncommitted reading. It does not commit the correction.
 
 ```text
 ZenzConversion + Ctrl Delete -> BlockVisibleZenzCorrection
@@ -2894,13 +2925,24 @@ This feature adjusts the ordering of ordinary Mozc conversion candidates. It doe
 
 Outside visible Zenz correction, `DeleteSelectedCandidate` removes a selected conversion or prediction candidate from learned history when possible, or hides it from the candidate list. The standard keymaps bind this action to `Ctrl+Delete` in Prediction and Conversion states. **When Zenz correction is visible, `Ctrl+Delete` instead performs the manual block described above.**
 
+**On a MacBook**, hold `control` and `fn` and press `delete`. The `delete` key alone acts as Backspace. Adding `fn` sends Forward Delete. If your keyboard has a dedicated Forward Delete key (⌦), hold `control` and press ⌦.
+
 The action first attempts to delete the selected candidate from user history. When that succeeds, the operation stops there and no suppression entry is created. Only when history deletion does not apply and the candidate is otherwise suppressible does Mozkey store the exact reading/value pair as a `SUPPRESSION_WORD` in the `非表示候補` user dictionary.
 
 As a result, when the same candidate is available from both learned history and the system dictionary, the first action can remove only the learned-history contribution while the system-dictionary candidate remains. Invoking the action again can then add the suppression entry and hide the remaining candidate.
 
 User-dictionary candidates can also be hidden, but hiding never deletes the original user-dictionary entry itself. Removing the corresponding suppression entry from `非表示候補` in the user dictionary tool makes the original candidate visible again. Mozkey does not add suppression when doing so would remove the only regular candidate, or for command/meta/invalid candidates that are not valid hide targets.
 
-The candidate footer keeps the candidate index visible while omitting the legacy logo area, and derives its action text from the active key binding for the current candidate category. With the standard `Ctrl Delete` binding it shows `Ctrl+Delで履歴削除` for a history-deletable candidate or `Ctrl+Delで候補非表示` for a suppressible candidate. Custom bindings are reflected using compact key names: for example, `Alt Delete` becomes `Alt+Delで候補非表示`, while a Prediction binding of `Ctrl Backspace` becomes `Ctrl+Bkspで履歴削除`. If `DeleteSelectedCandidate` has no applicable binding for the current candidate category, the action label is omitted.
+The candidate footer shows the candidate index and the action available for the selected candidate. The shortcut follows your current key binding. If no `DeleteSelectedCandidate` binding applies, Mozkey omits the action label.
+
+| Keymap file | macOS key editor | Example macOS footer | Example Windows footer |
+|---|---|---|---|
+| `Ctrl Delete` (default) | `control fn delete` | `ctrl fn delで履歴削除` | `Ctrl+Delで履歴削除` |
+| `Ctrl Delete` (default) | `control fn delete` | `ctrl fn delで候補非表示` | `Ctrl+Delで候補非表示` |
+| `Alt Delete` | `option fn delete` | `option fn delで候補非表示` | `Alt+Delで候補非表示` |
+| `Ctrl Backspace` | `control delete` | `ctrl delで履歴削除` | `Ctrl+Bkspで履歴削除` |
+
+`履歴削除` removes the candidate from learned history. `候補非表示` hides the candidate.
 
 CUSTOM keymaps preserve existing user assignments. Mozkey does not inject `Ctrl Delete` when Conversion already has `DeleteSelectedCandidate` on another key or when `Conversion + Ctrl Delete` is occupied by another command. Otherwise, when a non-empty CUSTOM table is active, Mozkey adds `Conversion + Ctrl Delete -> DeleteSelectedCandidate` as a real persisted custom-keymap row.
 
@@ -2927,6 +2969,26 @@ In the Windows MS-IME style keymap, pressing Space while committed application t
 In the keymap editor, this command is shown as `Reconvert selected text, or insert space if no text is selected`. It does not unconditionally intercept the Space key; it is enabled only when the MS-IME style keymap assigns this command to Space in the precomposition state. If the user has customized the Space key binding, that custom keymap takes precedence.
 
 Users with an existing custom keymap can enable this behavior by selecting the MS-IME style keymap again or by manually assigning `Reconvert selected text, or insert space if no text is selected` to Space in the precomposition state.
+
+### macOS key bindings
+
+In the keymap editor, choose **Either side**, **Left only**, or **Right only** independently for Shift and Command (⌘). You can tap Shift alone or combine it with another key. Command bindings require a letter (A–Z) and can also include Shift. **Tapping Command alone is unsupported.**
+
+#### Convert to full-width katakana with right ⌘K
+
+To add this shortcut, choose **New entry** in the keymap editor, enter these settings, and save the keymap.
+
+| Field | Setting |
+|---|---|
+| Mode | Composition |
+| Key | Hold right ⌘ and press K, then choose **Right only** under `command` |
+| Command | Convert to full-width katakana (`ConvertToFullKatakana`) |
+
+With live conversion off, type `か` and press right ⌘K before committing it. The text changes to `カ` and stays uncommitted. Left ⌘K does not trigger this binding. The editor shows `right command k` and the keymap file stores `RightCommand k`.
+
+- **App shortcuts.** If the app’s menu handles ⌘K first, Mozkey never receives it. Choose a shortcut the app leaves available.
+- **Modifier sides.** If Mozkey cannot tell which Command key you pressed, a side-specific binding will not trigger. Choose **Either side** if both keys should work. The editor prevents you from saving different commands for `Command k` and `RightCommand k` in the same mode because they overlap.
+- **When Command bindings apply.** Mozkey needs uncommitted text and a binding for the current input state. It skips Command shortcuts in direct input mode and while macOS Secure Event Input is active.
 
 ### Independent left/right Shift and Ctrl key bindings (Windows)
 

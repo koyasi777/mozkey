@@ -1664,6 +1664,34 @@ TEST_F(KeyMapTest, GenericModifierOnlyBindingMatchesEitherSide) {
   EXPECT_EQ(command, PrecompositionState::IME_OFF);
 }
 
+TEST_F(KeyMapTest, MacCommandOnlyMatchesExplicitMarkedBindings) {
+  KeyMapManager manager;
+  KeyMapManagerTestPeer peer(manager);
+  peer.Reset();
+  EXPECT_FALSE(peer.AddCommand("Composition", "Command", "DisplayAsFullKatakana"));
+  EXPECT_FALSE(peer.AddCommand("Composition", "Command k", "InsertCharacter"));
+  EXPECT_FALSE(peer.AddCommand("Precomposition", "Command k", "IMEOff"));
+  EXPECT_TRUE(manager.mac_command_bindings().empty());
+  ASSERT_TRUE(peer.AddCommand("Composition", "LeftCommand k", "DisplayAsFullKatakana"));
+  ASSERT_TRUE(peer.AddCommand("Composition", "RightCommand k", "DisplayAsHiragana"));
+  ASSERT_TRUE(peer.AddCommand("Conversion", "Command k", "DisplayAsFullKatakana"));
+  EXPECT_EQ(manager.mac_command_bindings().size(), 3);
+  commands::KeyEvent key;
+  CommandSequence seq;
+  ASSERT_TRUE(KeyParser::ParseKey("LeftCommand k", &key));
+  ASSERT_TRUE(manager.GetCommandSequenceComposition(key, &seq));
+  EXPECT_EQ(seq, CommandSequence{"DisplayAsFullKatakana"});
+  ASSERT_TRUE(KeyParser::ParseKey("RightCommand k", &key));
+  ASSERT_TRUE(manager.GetCommandSequenceComposition(key, &seq));
+  EXPECT_EQ(seq, CommandSequence{"DisplayAsHiragana"});
+  ASSERT_TRUE(manager.GetCommandSequenceConversion(key, &seq));
+  EXPECT_EQ(seq, CommandSequence{"DisplayAsFullKatakana"});
+  ASSERT_TRUE(KeyParser::ParseKey("Command k", &key));
+  EXPECT_FALSE(manager.GetCommandSequenceComposition(key, &seq));
+  peer.Reset();
+  EXPECT_TRUE(manager.mac_command_bindings().empty());
+}
+
 TEST_F(KeyMapTest, ExplicitGenericCompositionShiftOverridesFallback) {
   config::Config config;
   config.set_session_keymap(config::Config::CUSTOM);

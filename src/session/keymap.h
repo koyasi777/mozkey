@@ -33,6 +33,7 @@
 #define MOZC_SESSION_KEYMAP_H_
 
 #include <istream>
+#include <map>
 #include <string>
 #include <utility>
 #include <vector>
@@ -264,6 +265,10 @@ class KeyMapManager {
   KeyMapManager& operator=(const KeyMapManager&) = delete;
   ~KeyMapManager() = default;
 
+  const std::map<KeyInformation, commands::KeyEvent>& mac_command_bindings() const {
+    return mac_command_bindings_;
+  }
+
   bool GetCommandDirect(const commands::KeyEvent& key_event,
                         DirectInputState::Commands* command) const;
 
@@ -450,6 +455,8 @@ class KeyMapManager {
       reverse_command_conversion_map_;
 
   // Status should be out of keymap.
+  // Deduplicate the same chord across states at config load time.
+  std::map<KeyInformation, commands::KeyEvent> mac_command_bindings_;
   KeyMap<DirectInputState> keymap_direct_;
   KeyMap<PrecompositionState> keymap_precomposition_;
   KeyMap<CompositionState> keymap_composition_;
