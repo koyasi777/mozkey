@@ -30,11 +30,13 @@
 #include "renderer/table_layout.h"
 
 #include <algorithm>
-
+#include <cmath>
 #include <cstddef>
 #include <initializer_list>
 
 #include "base/coordinates.h"
+#include "renderer/candidate_appearance_metrics.h"
+#include "renderer/candidate_selection_layout.h"
 #include "testing/gunit.h"
 
 namespace mozc {
@@ -321,6 +323,72 @@ TEST(TableLayoutTest, AccentGutterDoesNotChangeTextHeightOrRowPitch) {
   EXPECT_EQ(layout.GetCellRect(0, 0).Right(), layout.GetCellRect(0, 1).Left());
   EXPECT_EQ(layout.GetCellRect(0, 2).Height(), 28);
   EXPECT_EQ(layout.GetRowRect(0).Right(), layout.GetVScrollBarRect().Left());
+}
+
+TEST(TableLayoutTest, HorizontalShortcutAndSelectionPreserveCandidateAnchor) {
+  using candidate_appearance::HorizontalShortcutSpacing;
+  for (double scale : {1.0, 1.25, 1.5, 1.75, 2.0, 2.5, 3.0}) {
+    const auto px = [scale](int value) {
+      return static_cast<int>(std::lround(value * scale));
+    };
+    const int padding = px(4);
+    const auto spacing =
+        HorizontalShortcutSpacing(true, true, padding, 5, scale);
+    TableLayout layout;
+    layout.Initialize(2, 4);
+    layout.SetWindowBorder(1);
+    layout.SetRowRectPadding(padding, 2);
+    layout.SetVScrollBar(4);
+    layout.EnsureCellSize(0, Size(spacing.gutter, 0));
+    layout.EnsureCellSize(1, Size(16, 14));
+    layout.EnsureCellSize(2, Size(spacing.gap, 14));
+    layout.EnsureCellSize(3, Size(60, 24));
+    layout.FreezeLayout();
+
+    const int old_left = 1 + padding + px(8);
+    const int candidate_left = old_left + 16 + 5;
+    EXPECT_EQ(layout.GetColumnRect(1).Left(), old_left - px(3));
+    EXPECT_EQ(layout.GetCellRect(1, 1).Left(), old_left - px(3));
+    EXPECT_EQ(layout.GetCellRect(0, 3).Left(), candidate_left);
+    EXPECT_EQ(layout.GetColumnRect(3).Left(), candidate_left);
+    EXPECT_SIZE_EQ(candidate_left + 60 + padding + 4 + 1, 58,
+                   layout.GetTotalSize());
+    const Rect row = layout.GetRowRect(0);
+    auto selection = candidate_appearance::MakeCandidateSelectionGeometry(
+        row, false, layout.GetColumnRect(1).Left(), px(2), px(1), px(2),
+        px(3), px(1), px(6));
+    const int thickness = selection.accent.Width();
+    candidate_appearance::ExtendHorizontalSelection(selection, scale);
+    EXPECT_EQ(selection.accent.Width(), thickness);
+    EXPECT_EQ(selection.background.Left(), row.Left() + px(2) - px(1));
+    EXPECT_EQ(selection.background.Right(), row.Right() - px(2));
+    EXPECT_EQ(selection.accent.Left(), row.Left() + 2 * px(2) - px(1));
+    EXPECT_EQ(selection.accent.Width(), px(3));
+    EXPECT_TRUE(selection.accent.Right() + px(1) <=
+                layout.GetColumnRect(1).Left());
+  }
+}
+
+TEST(TableLayoutTest, HorizontalShortcutUsesOnlySpareGutter) {
+  using candidate_appearance::HorizontalShortcutSpacing;
+  // 120 DPI, no row padding: only three pixels fit before extension.
+  auto compact_selection = candidate_appearance::MakeCandidateSelectionGeometry(
+      Rect(0, 0, 100, 30), false, 10, 3, 1, 3, 4, 1, 8);
+  candidate_appearance::ExtendHorizontalSelection(compact_selection, 1.25);
+  EXPECT_EQ(compact_selection.accent.Width(), 3);
+  EXPECT_EQ(compact_selection.accent.Left(), 5);
+  const auto compact = HorizontalShortcutSpacing(true, true, 0, 5, 1.0);
+  EXPECT_EQ(compact.gutter, 8);
+  EXPECT_EQ(compact.gap, 5);
+  const auto limited = HorizontalShortcutSpacing(true, true, 1, 5, 1.0);
+  EXPECT_EQ(limited.gutter, 7);
+  EXPECT_EQ(limited.gap, 6);
+  const auto empty = HorizontalShortcutSpacing(true, false, 4, 5, 1.0);
+  EXPECT_EQ(empty.gutter, 8);
+  EXPECT_EQ(empty.gap, 5);
+  const auto plain = HorizontalShortcutSpacing(false, true, 4, 5, 1.0);
+  EXPECT_EQ(plain.gutter, 0);
+  EXPECT_EQ(plain.gap, 5);
 }
 
 TEST(TableLayoutTest, CandidateBodyMarginsPreserveRowAndScrollbarPitch) {

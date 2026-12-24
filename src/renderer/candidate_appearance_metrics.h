@@ -26,6 +26,8 @@ inline constexpr double kFrameContrast = 1.7;
 inline constexpr double kFooterSeparatorContrast = 1.5;
 inline constexpr double kScrollbarThumbContrast = 3.0;
 inline constexpr int kAccentGutter = 8;
+inline constexpr int kShortcutLeftShift = 3;
+inline constexpr int kSelectionLeftExtension = 1;
 inline constexpr int kSelectionRadius = 6;
 inline constexpr int kSelectionHorizontalInset = 2;
 inline constexpr int kSelectionVerticalInset = 1;
@@ -92,6 +94,34 @@ inline int CandidateSelectionHorizontalPadding(int base_padding,
   const int stroke = mode == SelectionMode::kOutline
       ? std::max(1, static_cast<int>(std::lround(dpi_scale))) : 0;
   return std::max(base_padding, inset + stroke);
+}
+
+struct ShortcutSpacing {
+  int gutter;
+  int gap;
+};
+
+// Move space from the accent gutter to the gap after the shortcut. Use the
+// same rounded shift on both sides to keep the candidate anchor fixed.
+inline ShortcutSpacing HorizontalShortcutSpacing(bool reserve_accent,
+                                                 bool has_shortcut,
+                                                 int row_padding, int gap,
+                                                 double dpi_scale) {
+  if (!reserve_accent) return {0, gap};
+  const auto scale = [dpi_scale](int value) {
+    return static_cast<int>(std::lround(value * dpi_scale));
+  };
+  const int gutter = scale(kAccentGutter);
+  if (!has_shortcut) return {gutter, gap};
+
+  // Keep the original accent clearance even in compact rows. The extra
+  // space from extending the highlight is for painting only.
+  const int required =
+      scale(kSelectionHorizontalInset) + scale(kSelectionAccentMargin) +
+      scale(kSelectionAccentThickness) + scale(kSelectionTextGap);
+  const int shift = std::clamp(row_padding + gutter - required, 0,
+                               scale(kShortcutLeftShift));
+  return {gutter - shift, gap + shift};
 }
 
 }  // namespace mozc::renderer::candidate_appearance

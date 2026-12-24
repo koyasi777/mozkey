@@ -854,10 +854,6 @@ void DrawVerticalAttributedString(const NSAttributedString *text,
         appearance::kScrollbarMinimumVisibleWidth, appearance::kScrollbarInset)
         : style_.scrollbar_width());
   }
-  if (ReservesAccentGutter(candidate_window_, mode)) {
-    tableLayout_.EnsureCellSize(kColumnAccentGutter,
-                                mozc::Size(appearance::kAccentGutter, 0));
-  }
   bool information_lane_needed = scrollable;
   for (const auto &candidate : candidate_window_.candidate()) {
     information_lane_needed |= candidate.has_information_id();
@@ -872,7 +868,7 @@ void DrawVerticalAttributedString(const NSAttributedString *text,
 
   const NSAttributedString *gap1 =
       MacViewUtil::ToNSAttributedString(" ", style_.gap1_style());
-  tableLayout_.EnsureCellSize(kColumnGap1, MacViewUtil::ToSize([gap1 size]));
+  bool has_shortcut = false;
 
   NSMutableArray *newCache = [[NSMutableArray array] init];
   const NSAttributedString *empty = [[NSAttributedString alloc] initWithString:@""];
@@ -897,6 +893,7 @@ void DrawVerticalAttributedString(const NSAttributedString *text,
     const NSAttributedString *description = MacViewUtil::ToNSAttributedString(
         candidate.annotation().description(), style_.description_style());
     if ([shortcut length] > 0) {
+      has_shortcut = true;
       const NSSize shortcutSize =
           MacViewUtil::applyTheme([shortcut size], style_.shortcut_style());
       tableLayout_.EnsureCellSize(kColumnShortcut, MacViewUtil::ToSize(shortcutSize));
@@ -917,6 +914,13 @@ void DrawVerticalAttributedString(const NSAttributedString *text,
                                   description, empty, nil]];
   }
 
+  const mozc::Size gap1_size = MacViewUtil::ToSize([gap1 size]);
+  const auto spacing = appearance::HorizontalShortcutSpacing(
+      ReservesAccentGutter(candidate_window_, mode), has_shortcut,
+      horizontal_padding, gap1_size.width, 1.0);
+  tableLayout_.EnsureCellSize(kColumnAccentGutter, mozc::Size(spacing.gutter, 0));
+  tableLayout_.EnsureCellSize(kColumnGap1,
+                              mozc::Size(spacing.gap, gap1_size.height));
   tableLayout_.EnsureColumnsWidth(kColumnCandidate, kColumnDescription, columnMinimumWidth_);
 
   candidateStringsCache_ = newCache;
@@ -1260,7 +1264,7 @@ void DrawVerticalAttributedString(const NSAttributedString *text,
     DrawRefinedSelection(tableLayout_.GetRowRect(row), false,
         tableLayout_.GetColumnRect(kColumnShortcut).Left(), style_,
         style_.focused_background_color(), style_.focused_border_color(),
-        appearance::kSelectionHorizontalInset);
+        appearance::kSelectionHorizontalInset, /*extend_left=*/true);
   } else if (row == focusedRow_) {
     // Draw focused background
     NSRect focusedRect = MacViewUtil::ToNSRect(tableLayout_.GetRowRect(focusedRow_));

@@ -145,16 +145,19 @@ void DrawRefinedSelection(const mozc::Rect &body, bool vertical,
                           int first_text, const RendererStyle &style,
                           const RendererStyle::RGBAColor &background_color,
                           const RendererStyle::RGBAColor &border_color,
-                          int horizontal_inset) {
+                          int horizontal_inset, bool extend_left) {
   const auto mode = appearance::NormalizeSelectionMode(
       style.candidate_selection_style());
-  const auto geometry = appearance::MakeCandidateSelectionGeometry(
+  auto geometry = appearance::MakeCandidateSelectionGeometry(
       body, vertical, first_text,
       horizontal_inset,
       appearance::kSelectionVerticalInset, appearance::kSelectionAccentMargin,
       mode == appearance::SelectionMode::kAccent
           ? appearance::kSelectionAccentThickness : 0,
       appearance::kSelectionTextGap, appearance::kSelectionRadius);
+  if (!vertical && extend_left) {
+    appearance::ExtendHorizontalSelection(geometry, 1.0);
+  }
   NSColor *background = MacViewUtil::ToNSColor(background_color);
   const uint32_t preferred = style.has_candidate_selection_color()
       ? style.candidate_selection_color() : PackedRgb(border_color);

@@ -263,6 +263,7 @@ mozc_cc_test(
     ],
     tags = ["noandroid"],
     deps = [
+        ":candidate_appearance_layout",
         ":table_layout",
         "//base:coordinates",
         "//testing:gunit_main",
