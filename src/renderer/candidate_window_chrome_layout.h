@@ -84,6 +84,19 @@ inline Rect InsetCandidateFooter(Rect content, int horizontal, int vertical) {
   return content;
 }
 
+// The rounded window reserves space below the footer. Center the content
+// between the separator and the inner frame, using only the footer's own
+// bottom padding so text and logos stay inside the safe rectangle.
+inline Rect CandidateFooterContentRect(const Rect& background, int horizontal,
+                                       int vertical, int bottom_space) {
+  Rect content = InsetCandidateFooter(background, horizontal, vertical);
+  if (!content.IsRectEmpty()) {
+    const int padding = background.Bottom() - content.Bottom();
+    content.origin.y += std::min(padding, std::max(0, bottom_space) / 2);
+  }
+  return content;
+}
+
 // Expand the outer extent by exactly the added reservations. Keep the old
 // wrapping extent rather than stealing space from text when radius changes.
 inline int ExpandInfolistExtent(int extent, int old_border, int safe_border,

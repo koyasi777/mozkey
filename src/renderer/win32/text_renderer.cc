@@ -270,18 +270,8 @@ namespace {
       }
 
       case TextRenderer::FONTSET_FOOTER_INDEX:
-        if (style.footer_style().has_font_size()) {
-          font.lfHeight =
-              ToDpiScaledFontHeight(style.footer_style().font_size(), dpi);
-        }
-        ApplyFontNameFromTextStyle(&style.footer_style(), &font);
-        font.lfWeight = FW_NORMAL;
-        return font;
-
       case TextRenderer::FONTSET_FOOTER_LABEL:
-        // Keep the page/index guide at its existing size, but make the
-        // candidate-action instruction slightly smaller so it fits comfortably
-        // in the narrow footer.
+        // Measure and draw the guide at the same size as the action label.
         if (style.footer_style().has_font_size()) {
           font.lfHeight = ToDpiScaledFontHeight(
               style.footer_style().font_size() *

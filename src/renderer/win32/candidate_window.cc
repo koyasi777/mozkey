@@ -1878,8 +1878,10 @@ void CandidateWindow::DrawFooter(HDC dc) {
     FillSolidRect(dc, &footer_content_crect, GetFooterTopColor(style));
   }
 
-  const Rect content = InsetCandidateFooter(
-      footer_content_rect, horizontal_padding, vertical_padding);
+  const int bottom_space = GetLayoutSize().height - footer_rect.Bottom() -
+                           CandidateFrameStroke(*candidate_window_, dpi_);
+  const Rect content = candidate_appearance::CandidateFooterContentRect(
+      footer_content_rect, horizontal_padding, vertical_padding, bottom_space);
   if (content.IsRectEmpty()) {
     return;
   }

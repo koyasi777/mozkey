@@ -37,6 +37,7 @@
 #include "base/coordinates.h"
 #include "renderer/candidate_appearance_metrics.h"
 #include "renderer/candidate_selection_layout.h"
+#include "renderer/candidate_window_chrome_layout.h"
 #include "testing/gunit.h"
 
 namespace mozc {
@@ -323,6 +324,27 @@ TEST(TableLayoutTest, AccentGutterDoesNotChangeTextHeightOrRowPitch) {
   EXPECT_EQ(layout.GetCellRect(0, 0).Right(), layout.GetCellRect(0, 1).Left());
   EXPECT_EQ(layout.GetCellRect(0, 2).Height(), 28);
   EXPECT_EQ(layout.GetRowRect(0).Right(), layout.GetVScrollBarRect().Left());
+}
+
+TEST(TableLayoutTest, FooterBalancesBottomSpaceWithinPadding) {
+  using candidate_appearance::CandidateFooterContentRect;
+  for (int padding : {0, 2, 3, 4, 6}) {
+    const Rect background(6, 100, 180, 20 + 2 * padding);
+    for (int space : {-1, 0, 1, 2, 5, 8, 32}) {
+      const Rect content =
+          CandidateFooterContentRect(background, 4, padding, space);
+      const int shift = std::clamp(space / 2, 0, padding);
+      EXPECT_RECT_EQ(10, 100 + padding + shift, 172, 20, content);
+      EXPECT_TRUE(content.Bottom() <= background.Bottom());
+    }
+  }
+  EXPECT_RECT_EQ(10, 103, 172, 20,
+                 CandidateFooterContentRect(Rect(6, 100, 180, 24), 4, 2, 3));
+  EXPECT_RECT_EQ(10, 104, 172, 20,
+                 CandidateFooterContentRect(Rect(6, 100, 180, 24), 4, 2, 5));
+  EXPECT_RECT_EQ(0, 0, 1, 1,
+                 CandidateFooterContentRect(Rect(0, 0, 1, 1), 4, 2, 9));
+  EXPECT_TRUE(CandidateFooterContentRect(Rect(), 4, 2, 9).IsRectEmpty());
 }
 
 TEST(TableLayoutTest, HorizontalShortcutAndSelectionPreserveCandidateAnchor) {
