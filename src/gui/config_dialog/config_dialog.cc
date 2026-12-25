@@ -43,6 +43,7 @@
 #include <QAbstractSpinBox>
 #include <QByteArray>
 #include <QComboBox>
+#include <QStandardItemModel>
 #include <QCoreApplication>
 #include <QDialog>
 #include <QDialogButtonBox>
@@ -783,6 +784,10 @@ ConfigDialog::ConfigDialog()
   QObject::connect(zenzFeedbackAutoBlockCheckBox,
                    SIGNAL(stateChanged(int)), this,
                    SLOT(SelectZenzFeedbackAutoBlockSetting(int)));
+  QObject::connect(mitsumeRankingCheckBox, &QCheckBox::toggled, this,
+                   [this](bool on) {
+                     mitsumeModelComboBox->setEnabled(on && !useAutoConversion->isChecked());
+                   });
   QObject::connect(useAutoConversion, SIGNAL(stateChanged(int)), this,
                    SLOT(SelectAutoConversionSetting(int)));
   QObject::connect(useDirectCommit, SIGNAL(stateChanged(int)), this,
@@ -7038,21 +7043,34 @@ void ConfigDialog::ConvertFromProto(const config::Config &config) {
 #if defined(_WIN32) || (defined(__APPLE__) && TARGET_OS_OSX)
   SET_CHECKBOX(mitsumeRankingCheckBox, use_mitsume_unified_ranking);
 #ifdef _WIN32
-  // A normal package has no Nano payload. Keep an enabled preference reversible
-  // even if the separately installed assets have since disappeared.
   const QString directory = QCoreApplication::applicationDirPath();
-  mitsumeRankingCheckBox->setVisible(
-      config.use_mitsume_unified_ranking() ||
-      (QFileInfo::exists(directory + "/mozkey_mitsume_worker.exe") &&
-       QFileInfo::exists(directory + "/mitsume/nano/model.safetensors")));
+  const auto available = [&](const QString& model) {
+    const QString root = directory + "/mitsume/" + model + "/";
+    return QFileInfo::exists(directory + "/mozkey_mitsume_worker.exe") &&
+           QFileInfo::exists(root + "model.safetensors") &&
+           QFileInfo::exists(root + "config.json") &&
+           QFileInfo::exists(root + "vocab.json");
+  };
+  const bool nano = available("nano");
+  const bool medium = available("medium");
 #else
-  // ConfigDialog.app is nested separately from MozcConverter.app.
-  mitsumeRankingCheckBox->setVisible(
-      config.use_mitsume_unified_ranking() ||
-      !mitsume::InstalledMacRuntime().worker.empty());
+  const bool nano = !mitsume::InstalledMacRuntime().worker.empty();
+  const bool medium = !mitsume::InstalledMacRuntime(/*medium=*/true).worker.empty();
 #endif
+  // Preserve a saved choice across package changes. Show missing Medium only
+  // to let its user switch back to Nano, never select it automatically.
+  const bool selected = config.mitsume_model() == config::Config::MITSUME_MEDIUM;
+  mitsumeRankingCheckBox->setVisible(nano || config.use_mitsume_unified_ranking());
+  mitsumeModelComboBox->setVisible(nano && (medium || selected));
+  mitsumeModelComboBox->setItemText(
+      1, TrConfigDialog(medium ? "Medium (higher accuracy)" : "Medium (not installed)"));
+  if (auto* model = qobject_cast<QStandardItemModel*>(mitsumeModelComboBox->model())) {
+    model->item(1)->setEnabled(medium);
+  }
+  mitsumeModelComboBox->setCurrentIndex(selected ? 1 : 0);
 #else
   mitsumeRankingCheckBox->hide();
+  mitsumeModelComboBox->hide();
 #endif
   SET_CHECKBOX(zenzLiveCorrectionCheckBox, use_zenz_live_correction);
   SET_CHECKBOX(zenzStrictReadingPreservationCheckBox,
@@ -7471,6 +7489,11 @@ void ConfigDialog::ConvertToProto(config::Config *config) const {
   // must leave the original field (including absence) alone.
   if (!mitsumeRankingCheckBox->isHidden()) {
     GET_CHECKBOX(mitsumeRankingCheckBox, use_mitsume_unified_ranking);
+    if (!mitsumeModelComboBox->isHidden()) {
+      config->set_mitsume_model(mitsumeModelComboBox->currentIndex() == 1
+                                    ? config::Config::MITSUME_MEDIUM
+                                    : config::Config::MITSUME_NANO);
+    }
   }
 #endif
   GET_CHECKBOX(zenzLiveCorrectionCheckBox, use_zenz_live_correction);
@@ -9134,6 +9157,7 @@ void ConfigDialog::SelectAutoConversionSetting(int state) {
   const bool enabled = static_cast<bool>(state);
 
   mitsumeRankingCheckBox->setEnabled(!enabled);
+  mitsumeModelComboBox->setEnabled(!enabled && mitsumeRankingCheckBox->isChecked());
   kutenCheckBox->setEnabled(enabled);
   toutenCheckBox->setEnabled(enabled);
   questionMarkCheckBox->setEnabled(enabled);

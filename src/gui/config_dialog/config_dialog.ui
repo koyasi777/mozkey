@@ -1386,14 +1386,29 @@
                  </widget>
                 </item>
                 <item row="10" column="0" colspan="8">
-                 <widget class="QCheckBox" name="mitsumeRankingCheckBox">
-                  <property name="toolTip">
-                   <string>Use the local model to choose spellings and segment boundaries based on what you are typing and the preceding text. Works with or without live conversion and can be combined with Zenz live correction. Unavailable with automatic conversion.</string>
-                  </property>
-                  <property name="text">
-                   <string>Use Mitsume to improve how Mozc interprets context</string>
-                  </property>
-                 </widget>
+                 <layout class="QHBoxLayout" name="mitsumeSettingsLayout">
+                  <property name="spacing"><number>8</number></property>
+                  <item>
+                   <widget class="QCheckBox" name="mitsumeRankingCheckBox">
+                    <property name="toolTip">
+                     <string>Use the local model to choose spellings and segment boundaries based on what you are typing and the preceding text. Works with or without live conversion and can be combined with Zenz live correction. Unavailable with automatic conversion.</string>
+                    </property>
+                    <property name="text">
+                     <string>Use Mitsume to improve how Mozc interprets context</string>
+                    </property>
+                   </widget>
+                  </item>
+                  <item alignment="Qt::AlignRight">
+                   <widget class="QComboBox" name="mitsumeModelComboBox">
+                    <property name="accessibleName"><string>Mitsume model</string></property>
+                    <property name="toolTip">
+                     <string>Medium uses more memory and may take longer on the first press of Space. Both models run locally.</string>
+                    </property>
+                    <item><property name="text"><string>Nano (faster)</string></property></item>
+                    <item><property name="text"><string>Medium (higher accuracy)</string></property></item>
+                   </widget>
+                  </item>
+                 </layout>
                 </item>
                 <item row="12" column="0" colspan="8">
                  <widget class="QCheckBox" name="liveConversionCheckBox">
@@ -4104,6 +4119,7 @@ Default: 700 ms (0.7 seconds).</string>
   <tabstop>autoSwitchCompositionMode</tabstop>
   <tabstop>showCandidateWindowOnInitialConversionCheckBox</tabstop>
   <tabstop>mitsumeRankingCheckBox</tabstop>
+  <tabstop>mitsumeModelComboBox</tabstop>
   <tabstop>liveConversionCheckBox</tabstop>
   <tabstop>liveConversionDelaySpinBox</tabstop>
   <tabstop>liveConversionMinKeyLengthSpinBox</tabstop>

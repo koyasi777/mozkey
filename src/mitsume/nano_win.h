@@ -10,6 +10,6 @@
 
 namespace mozc::mitsume {
 // No thread, file access or child process until the first eligible submission.
-std::shared_ptr<Worker> MakeNanoWorker();
+std::shared_ptr<Worker> MakeMitsumeWorker();
 }  // namespace mozc::mitsume
 #endif  // MOZC_MITSUME_NANO_WIN_H_

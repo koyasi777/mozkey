@@ -36,6 +36,26 @@ A shorter delay resumes conversion sooner. A longer delay gives you more time to
 Default: 700 ms (0.7 seconds).</translation>
     </message>
     <message>
+        <source>Mitsume model</source>
+        <translation>Mitsume model</translation>
+    </message>
+    <message>
+        <source>Nano (faster)</source>
+        <translation>Nano (faster)</translation>
+    </message>
+    <message>
+        <source>Medium (higher accuracy)</source>
+        <translation>Medium (higher accuracy)</translation>
+    </message>
+    <message>
+        <source>Medium (not installed)</source>
+        <translation>Medium (not installed)</translation>
+    </message>
+    <message>
+        <source>Medium uses more memory and may take longer on the first press of Space. Both models run locally.</source>
+        <translation>Medium uses more memory and may take longer on the first press of Space. Both models run locally.</translation>
+    </message>
+    <message>
         <source>Use Mitsume to improve how Mozc interprets context</source>
         <translation>Use Mitsume to improve how Mozc interprets context</translation>
     </message>

@@ -727,7 +727,9 @@ Windows / macOS では、通常の Mozc ライブ変換結果の各文節を細�
 
 ### Mitsume による文脈判断（Windows x64・macOS 開発版）
 
-**Mitsume Nano 同梱の開発版で利用できます。** 標準の MSI と PKG にはモデルと採点用のプログラムを同梱していません。同梱版では初期設定がオンです。「入力補助」の「Mitsume で Mozc の文脈判断を強化する」でオフにできます。旧版でオフにした場合も設定値が残っていないため、更新後もオフにしたい場合は再度オフにしてください。
+**Mitsume 同梱の開発版で利用できます。** 採点は端末内で行います。標準の MSI と PKG にはモデルと採点用プログラムを同梱していません。
+
+同梱版では「入力補助」の「Mitsume で Mozc の文脈判断を強化する」が初期設定でオンです。両モデル同梱版では、右側のプルダウンで **Nano（速度優先）** と **Medium（精度優先）** を切り替えられます。初期値は Medium です。Nano のみの同梱版では Nano を使います。旧版でオフにした設定が保存されていない場合は、更新後に再度オフにしてください。
 
 たとえば「とる」には「写真を撮る」「休暇を取る」のような使い分けがあります。Mitsume は Mozc が用意した候補を文全体の表記と直前の文脈から評価します。「ここではねる」のように「ここで｜跳ねる」と「ここでは｜寝る」の両方が候補にあるときは、文節の区切りも選択の対象になります。
 
@@ -742,7 +744,12 @@ flowchart TD
     Z --> C
 ```
 
-手動変換とライブ変換の両方で使えます。最初の変換に採点が間に合わないときは、すぐに Mozc の通常変換を使います。遅れて届いた得点で操作中の候補が入れ替わることはありません。自動変換が有効な間は Mitsume を使いません。
+手動変換とライブ変換の両方で使えます。自動変換が有効な間は Mitsume を使いません。
+
+- **手動変換**：最初の変換を Space で開始すると、採点結果を Nano では最大 35 ms、Medium では最大 120 ms 待ちます。これは採点の待ち時間の上限で、画面表示までの総時間は含みません。
+- **ライブ変換**：入力を続けながら採点します。遅延を「即時」にしても、採点中は読みを先に表示することがあります。変換結果がすでに表示されているときは、通常のキー設定では Space で次の候補に進みます。
+
+Medium の最終結果が期限に間に合わない場合は、先に届いた順方向の得点を使います。どちらのモデルでも、使える得点がなければ Mozc の通常変換を使います。表示後に届いた得点で候補の順位が変わることはありません。
 
 Zenz ライブ補正は個別に設定できます。両方を有効にすると、Mitsume の評価を反映した初回変換結果も Zenz の補正対象になります。確定時の学習には従来の Mozc の仕組みを使います。
 
@@ -2234,7 +2241,9 @@ The separate setting to show the candidate window on the first conversion normal
 
 ### Contextual ranking with Mitsume (Windows x64 and macOS development builds)
 
-**Requires a development build that bundles Mitsume Nano.** The regular MSI and PKG omit the model and scoring worker. Bundled builds enable Mitsume by default. To turn it off, clear “Use Mitsume to improve how Mozc interprets context” in the input assistance settings. Earlier versions cleared the field when switched off, so you may need to disable it once more after upgrading.
+**Requires a development build that includes Mitsume.** Scoring runs on your device. The standard MSI and PKG omit the models and scoring worker.
+
+These development builds enable “Use Mitsume to improve how Mozc interprets context” by default in the input assistance settings. If both models are bundled, use the drop-down menu to the right of the checkbox to choose **Nano (faster)** or **Medium (higher accuracy)**. Medium is the default when both are available. Nano-only builds use Nano. If an earlier version did not save your choice to turn Mitsume off, turn it off again after upgrading.
 
 For example, とる can mean taking a photo (写真を撮る) or taking time off (休暇を取る). Mitsume scores the full text of each Mozc candidate in its preceding context. When Mozc offers both ここで｜跳ねる (jump here) and ここでは｜寝る (sleep here) for ここではねる, the choice also determines the segment boundaries.
 
@@ -2249,7 +2258,12 @@ flowchart TD
     Z --> C
 ```
 
-Mitsume works with manual and live conversion. If scores are unavailable at the first conversion, Mozc proceeds immediately. Late scores never reorder an open candidate list. Automatic conversion disables Mitsume.
+Mitsume works with manual and live conversion. Automatic conversion disables Mitsume.
+
+- **Manual conversion**. When you press Space to start conversion, Mozc waits up to 35 ms for Nano or 120 ms for Medium. These limits apply only to the wait for scores. Total time to display the result can be longer.
+- **Live conversion**. Scoring runs while you type. Even with the delay set to immediate, you may briefly see the reading while scoring finishes. Once a conversion is visible, Space advances to the next candidate with the default key bindings.
+
+If Medium misses the deadline for its final scores, Mozc uses the forward scores if they arrived in time. With either model, Mozc falls back to its usual conversion if no scores are available. Late scores never reorder displayed candidates.
 
 Zenz live correction has its own setting. With both features enabled, Zenz can refine the initial result ranked by Mitsume. Mozc handles learning when you commit a selection.
 

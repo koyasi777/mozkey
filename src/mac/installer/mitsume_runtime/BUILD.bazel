@@ -25,6 +25,20 @@ filegroup(
     tags = ["manual"],
 )
 
+config_setting(
+    name = "with_medium",
+    constraint_values = ["@platforms//os:macos"],
+    define_values = {
+        "TARGET": "oss_macos",
+        "macos_mitsume_runtime": "1",
+        "mozkey_mitsume_medium": "1",
+    },
+    visibility = [
+        "//config:__pkg__",
+        "//mitsume:__pkg__",
+    ],
+)
+
 filegroup(
     name = "runtime",
     srcs = select({
@@ -39,6 +53,15 @@ filegroup(
             "nano/model.safetensors",
             "nano/vocab.json",
             ":cpu_licenses",
+        ],
+        "//conditions:default": [],
+    }) + select({
+        ":with_medium": [
+            "medium/LICENSE",
+            "medium/README.md",
+            "medium/config.json",
+            "medium/model.safetensors",
+            "medium/vocab.json",
         ],
         "//conditions:default": [],
     }),

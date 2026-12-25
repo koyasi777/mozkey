@@ -30,7 +30,8 @@ bool Wait(int fd, short events, Clock::time_point deadline) {
   for (;;) {
     const auto now = Clock::now();
     if (now >= deadline) return false;
-    const auto ms = std::chrono::ceil<std::chrono::milliseconds>(deadline - now);
+    const auto ms =
+        std::chrono::ceil<std::chrono::milliseconds>(deadline - now);
     pollfd p{fd, events, 0};
     const int n = ::poll(&p, 1, static_cast<int>(ms.count()));
     if (n < 0 && errno == EINTR) continue;
@@ -124,7 +125,7 @@ void NanoProcess::Stop() {
 }
 
 bool NanoProcess::Start(const std::string& executable,
-                        const std::string& model_directory) {
+                        const std::string& model_directory, Model model) {
   Stop();
   const auto deadline = Clock::now() + std::chrono::seconds(5);
   int pair[2];
@@ -143,25 +144,24 @@ bool NanoProcess::Start(const std::string& executable,
   ::close(child);
   if (spawned) pid_ = pid;
   std::string frame;
-  if (!spawned || !ReadFrame(fd_, deadline, &frame) || !ParseReady(frame) ||
-      Clock::now() >= deadline) {
+  if (!spawned || !ReadFrame(fd_, deadline, &frame) ||
+      !ParseReady(frame, model) || Clock::now() >= deadline) {
     Stop();
     return false;
   }
   return true;
 }
 
-std::shared_ptr<const Evidence> NanoProcess::Convert(const Query& query) {
+std::shared_ptr<const Evidence> NanoProcess::Convert(
+    const Query& query, const PublishForward& publish) {
   if (pid_ <= 0) return nullptr;
   if (++sequence_ == 0) ++sequence_;
-  const std::string request = MakeRequest(sequence_, query);
   const auto deadline = Clock::now() + std::chrono::seconds(1);
-  std::string frame;
-  if (request.empty() || !WriteFrame(fd_, request, deadline) ||
-      !ReadFrame(fd_, deadline, &frame)) {
-    return nullptr;
-  }
-  return ParseEvidence(frame, sequence_, query);
+  return ScoreQuery(sequence_, query, publish,
+                    [&](std::string& frame, std::string* reply) {
+                      return WriteFrame(fd_, frame, deadline) &&
+                             (!reply || ReadFrame(fd_, deadline, reply));
+                    });
 }
 
 }  // namespace mozc::mitsume::internal

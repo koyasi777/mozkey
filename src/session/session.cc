@@ -32,6 +32,7 @@
 #include "session/session.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <initializer_list>
@@ -2285,7 +2286,6 @@ bool Session::SendCommand(commands::Command* command) {
       session_command.type() != commands::SessionCommand::GET_STATUS &&
       session_command.type() != commands::SessionCommand::NONE) {
     DiscardMitsume();
-    mitsume_preview_ = false;
   }
   // SEND_COMMAND bypasses SendKey's generation invalidation. Candidate
   // selection/highlighting, cursor movement, and other client-side actions
@@ -2719,8 +2719,9 @@ bool Session::SendKey(commands::Command* command) {
       break;
   }
 
-  // Only an actual new insertion can leave fresh work behind. Even an edit
-  // that restores the same reading must not resurrect the previous ticket.
+  // Only the current edit may leave fresh work behind. Returning to the
+  // same reading must not resurrect the previous ticket.
+  if (context_->state() != ImeContext::COMPOSITION) prepare_on_space_ = false;
   if (pending_mitsume_ && (pending_mitsume_->ticket == previous_ticket ||
                            context_->state() != ImeContext::COMPOSITION)) {
     DiscardMitsume();
@@ -3651,20 +3652,6 @@ bool Session::SendKeyConversionState(commands::Command* command) {
 
   const commands::KeyEvent& input_key = command->input().key();
 
-  // Both live preview and explicit conversion with the list hidden already
-  // show a result. Opening its list is distinct from moving to the next item.
-  if (std::exchange(mitsume_preview_, false) && !is_prediction &&
-      !zenz_visible && !HasDeferredZenzLivePresentation() &&
-      !specialized_override && command_sequence.size() == 1 &&
-      key_command == keymap::ConversionState::CONVERT_NEXT &&
-      IsPureSpaceKey(input_key)) {
-    if (live_keymap_active) ClearLiveConversionState();
-    context_->mutable_converter()->SetCandidateListVisible(true);
-    command->mutable_output()->set_consumed(true);
-    Output(command);
-    return true;
-  }
-
   ZenzDebugOutput(absl::StrCat(
       "[zenz-feedback] SendKeyConversionState"
       " key_command=", static_cast<int>(key_command),
@@ -4216,7 +4203,6 @@ void Session::InvalidateLocalWork() {
 void Session::SetConfigInternal(std::shared_ptr<const config::Config> config,
                                 bool immutable_snapshot) {
   DiscardMitsume();
-  mitsume_preview_ = false;
   DCHECK(config);
   ClearUndoContext();
   CancelLiveBackspace();
@@ -4920,7 +4906,6 @@ void Session::CancelPendingLiveConversion() {
 }
 
 void Session::ClearLiveConversionState() {
-  mitsume_preview_ = false;
   ++live_conversion_generation_;
 
   live_conversion_active_ = false;
@@ -5223,7 +5208,7 @@ bool Session::MaybeStartLiveConversionInternal(
       pending_live_conversion_suggestion_context.reset();
     }
   }
-  const bool mitsume_preview = TakeMitsume(command->input(), &live_preferences);
+  TakeMitsume(command->input(), &live_preferences);
   // Use the same client context as ordinary conversion.  The compatibility
   // ConvertWithPreferences wrapper supplies an empty Context, which discards
   // preceding_text needed by the contextual particle reranker in live mode.
@@ -5249,7 +5234,6 @@ bool Session::MaybeStartLiveConversionInternal(
   // Preserve the composer input mode and chunk continuity for further typing.
   context_->set_state(ImeContext::CONVERSION);
   live_conversion_active_ = true;
-  mitsume_preview_ = mitsume_preview;
   live_conversion_from_composition_ = true;
 
   // Keep the candidate list visible internally so that the Windows renderer is
@@ -5894,11 +5878,16 @@ Session::CapturePendingLiveConversionPresentationForContinuedInput() const {
 
 void Session::AttachDelayedLiveConversionCallback(
     commands::Command* command) const {
-  uint32_t delay = GetLiveConversionDelayMillisec(context_->GetConfig());
+  uint32_t delay = NextLiveDelay(
+      pending_mitsume_ && pending_mitsume_->edited
+          ? 0
+          : GetLiveConversionDelayMillisec(context_->GetConfig()));
   if (IsLiveBackspacePending()) {
     delay = *pending_live_conversion_presentation_->backspace_delay_msec;
-    if (delay == 0) return;
   }
+  // Undo restores the visible preedit, never an old scoring ticket. There
+  // is no timer to restore for an immediate preview or a reading hold.
+  if (delay == 0) return;
   commands::Output::Callback* callback =
       command->mutable_output()->mutable_callback();
 
@@ -5914,20 +5903,21 @@ void Session::AttachDelayedLiveConversionCallback(
   callback->set_delay_millisec(delay);
 }
 
-std::optional<mitsume::Query> Session::MitsumeQuery(
-    const commands::Input& input) const {
+bool Session::CanUseMitsume(const commands::Input& input) const {
   const auto& cfg = context_->GetConfig();
   const auto& local = input.config();
   const auto& client = context_->client_context();
   const auto& now = input.context();
   const auto& composer = context_->composer();
   if (!mitsume_worker_ || !cfg.use_mitsume_unified_ranking() ||
-      cfg.use_auto_conversion() ||
-      cfg.presentation_mode() || cfg.incognito_mode() ||
+      cfg.use_auto_conversion() || cfg.presentation_mode() ||
+      cfg.incognito_mode() ||
       cfg.history_learning_level() != config::Config::DEFAULT_HISTORY ||
       local.incognito_mode() || local.presentation_mode() ||
       local.use_auto_conversion() ||
       local.history_learning_level() != config::Config::DEFAULT_HISTORY ||
+      (local.has_mitsume_model() &&
+       local.mitsume_model() != cfg.mitsume_model()) ||
       (local.has_use_mitsume_unified_ranking() &&
        !local.use_mitsume_unified_ranking()) ||
       (local.has_use_live_conversion() &&
@@ -5943,9 +5933,8 @@ std::optional<mitsume::Query> Session::MitsumeQuery(
       composer.GetInputFieldType() != commands::Context::NORMAL ||
       !composer.source_text().empty() ||
       !composer.GetHandwritingCompositions().empty() ||
-      composer.GetInputMode() != transliteration::HIRAGANA ||
-      composer.GetCursor() != composer.GetLength())
-    return std::nullopt;
+      composer.GetInputMode() != transliteration::HIRAGANA)
+    return false;
 
   // A validated timer callback carries the current focus revision only.
   // Ordinary key events must also agree with the frozen composition context.
@@ -5969,7 +5958,17 @@ std::optional<mitsume::Query> Session::MitsumeQuery(
       (now.has_preceding_text() &&
        now.preceding_text() != client.preceding_text() &&
        (delayed || !preceding_includes_preedit_)))
+    return false;
+  return true;
+}
+
+std::optional<mitsume::Query> Session::MitsumeQuery(
+    const commands::Input& input) const {
+  const auto& composer = context_->composer();
+  if (composer.GetCursor() != composer.GetLength() || !CanUseMitsume(input))
     return std::nullopt;
+  const auto& client = context_->client_context();
+  const auto& cfg = context_->GetConfig();
   // Use the exact reading that conversion would consume now. Prediction
   // trims a trailing Roman n even when conversion resolves it to ん.
   // ValidReading rejects unresolved alphabetic tails. A following key
@@ -5984,20 +5983,28 @@ std::optional<mitsume::Query> Session::MitsumeQuery(
   context.preceding_text = client.preceding_text();
   context.left_max_chars = mitsume::kMaxLeftContext;
   return mitsume::Query{
-      reading, zenz_context_assembler_.Assemble(context).left.prompt_context, {}};
+      reading, zenz_context_assembler_.Assemble(context).left.prompt_context, {},
+      cfg.mitsume_model() == config::Config::MITSUME_MEDIUM
+          ? mitsume::Model::kMedium : mitsume::Model::kNano};
 }
 
 void Session::DiscardMitsume() {
+  prepare_on_space_ = false;
   if (!pending_mitsume_) return;
   mitsume_worker_->Discard(pending_mitsume_->ticket);
   pending_mitsume_.reset();
 }
 
-void Session::PrepareMitsume(const commands::Input& input) {
+void Session::PrepareMitsume(const commands::Input& input, bool on_space) {
   DiscardMitsume();
   if (input.type() != commands::Input::SEND_KEY || !input.has_key() ||
-      IsPureSpaceKey(input.key()))
+      (IsPureSpaceKey(input.key()) && !on_space)) {
     return;
+  }
+  if (context_->composer().GetCursor() != context_->composer().GetLength()) {
+    prepare_on_space_ = !on_space && CanUseMitsume(input);
+    return;
+  }
   auto query = MitsumeQuery(input);
   if (!query) return;
   // Prepare native paths while composing, before the live timer or Space.
@@ -6027,22 +6034,99 @@ void Session::PrepareMitsume(const commands::Input& input) {
   }
 }
 
-bool Session::TakeMitsume(const commands::Input& input,
-                          engine::ConversionPreferences* preferences) {
-  if (!pending_mitsume_) return false;
+void Session::TakeMitsume(const commands::Input& input,
+                          engine::ConversionPreferences* preferences,
+                          mitsume::Worker::Deadline deadline) {
+  if (!pending_mitsume_) return;
   auto pending = std::exchange(pending_mitsume_, std::nullopt);
   if (MitsumeQuery(input) != pending->query ||
       !pending->ranking->Current(context_->GetConfig())) {
     mitsume_worker_->Discard(pending->ticket);
-    return false;
+    return;
   }
-  auto result = mitsume_worker_->Take(pending->ticket);
-  if (result &&
+  // Never block an automatic preview. A delayed callback still uses the
+  // original publication cutoff, even if a newer result is now available.
+  if (deadline == mitsume::Worker::Deadline{} &&
+      pending->live_limit != mitsume::Worker::Deadline{} &&
+      mitsume::Worker::Clock::now() >= pending->live_limit) {
+    deadline = pending->live_limit;
+  }
+  auto result = mitsume_worker_->Take(pending->ticket, deadline);
+  if (result && pending->ranking->Current(context_->GetConfig()) &&
       result->Matches(pending->query.reading, pending->ranking->surfaces())) {
     preferences->mitsume_ranking = std::move(pending->ranking);
     preferences->mitsume_evidence = std::move(result);
   }
+}
+
+namespace {
+using MitsumeClock = mitsume::Worker::Clock;
+constexpr auto kPreviewTick = std::chrono::milliseconds(8);
+
+constexpr std::chrono::milliseconds MitsumeBudget(mitsume::Model model) {
+  return std::chrono::milliseconds(model == mitsume::Model::kMedium ? 120 : 35);
+}
+}  // namespace
+
+void Session::ScheduleMitsumePreview(uint32_t delay_ms) {
+  if (!pending_mitsume_ || mitsume_worker_->Settled(pending_mitsume_->ticket)) {
+    return;
+  }
+  const auto now = MitsumeClock::now();
+  const auto budget = MitsumeBudget(pending_mitsume_->query.model);
+  const auto delay = std::chrono::milliseconds(delay_ms);
+  // The configured delay overlaps scoring. Leave a small coalescing window
+  // for a burst of edits. The worker never postpones an earlier start.
+  const auto start = std::max(kPreviewTick, delay - budget);
+  mitsume_worker_->Expedite(pending_mitsume_->ticket, now + start);
+  pending_mitsume_->live_limit = now + std::max(delay, budget);
+}
+
+uint32_t Session::NextLiveDelay(uint32_t delay_ms) const {
+  if (delay_ms != 0 || !pending_mitsume_ ||
+      pending_mitsume_->live_limit == MitsumeClock::time_point{}) {
+    return delay_ms;
+  }
+  const auto remaining = std::chrono::ceil<std::chrono::milliseconds>(
+      pending_mitsume_->live_limit - MitsumeClock::now());
+  return static_cast<uint32_t>(
+      std::max<int64_t>(1, std::min(remaining, kPreviewTick).count()));
+}
+
+bool Session::DeferMitsumePreview(commands::Command* command) {
+  if (!pending_mitsume_ ||
+      MitsumeClock::now() >= pending_mitsume_->live_limit ||
+      mitsume_worker_->Settled(pending_mitsume_->ticket) ||
+      MitsumeQuery(command->input()) != pending_mitsume_->query ||
+      !pending_mitsume_->ranking->Current(context_->GetConfig()) ||
+      !OutputPendingLiveConversion(command)) {
+    return false;
+  }
+  AttachCachedLiveConversionSuggestionCandidateWindow(command->mutable_output(),
+                                                      &command->input());
+  AttachDelayedLiveConversionCallback(command);
+  command->mutable_output()->mutable_callback()->set_delay_millisec(
+      NextLiveDelay(0));
   return true;
+}
+
+bool Session::HasIncompleteMitsumeReading(const commands::Input& input,
+                                          absl::string_view key) const {
+  return !pending_mitsume_ &&
+         context_->composer().GetPendingRomanInputLength() != 0 &&
+         !mitsume::ValidReading(key) && CanUseMitsume(input);
+}
+
+bool Session::ScheduleEditedReading(commands::Command* command) {
+  PrepareMitsume(command->input());
+  if (pending_mitsume_) {
+    pending_mitsume_->edited = true;
+  } else if (!HasIncompleteMitsumeReading(
+                 command->input(),
+                 context_->composer().GetQueryForConversion())) {
+    return MaybeStartLiveConversionAfterEditing(command);
+  }
+  return MaybeScheduleLiveConversion(command);
 }
 
 bool Session::MaybeScheduleLiveConversion(
@@ -6082,9 +6166,19 @@ bool Session::MaybeScheduleLiveConversion(
     return false;
   }
 
+  const bool edited = pending_mitsume_ && pending_mitsume_->edited;
   const uint32_t delay_msec =
-      GetLiveConversionDelayMillisec(context_->GetConfig());
-  if (delay_msec == 0) {
+      edited ? 0 : GetLiveConversionDelayMillisec(context_->GetConfig());
+  // A pending Roman chunk can be rewritten in place. Converting it now
+  // would make the next completed kana fail the stable-prefix check.
+  // Use Composer semantics, independent of dimming and of the active table.
+  // A trailing n that already resolves to ん remains eligible for ranking.
+  const bool unresolved = HasIncompleteMitsumeReading(command->input(), key);
+  ScheduleMitsumePreview(delay_msec);
+  if (!unresolved && delay_msec == 0 &&
+      (!pending_mitsume_ ||
+       pending_mitsume_->live_limit == MitsumeClock::time_point{})) {
+    if (edited) return MaybeStartLiveConversionAfterEditing(command);
     return MaybeStartLiveConversionInternal(
         command, /*allow_zenz_live_correction=*/true, held_suggestion);
   }
@@ -6101,6 +6195,7 @@ bool Session::MaybeScheduleLiveConversion(
   if (!OutputPendingLiveConversion(command)) {
     // Avoid showing raw hiragana fallback. If pending display cannot be built
     // from the stable converted prefix, materialize live conversion immediately.
+    if (edited) return MaybeStartLiveConversionAfterEditing(command);
     return MaybeStartLiveConversion(command);
   }
 
@@ -6126,7 +6221,7 @@ bool Session::MaybeScheduleLiveConversion(
         std::move(live_conversion_suggestion_context_);
     live_conversion_suggestion_candidate_window_.Clear();
   }
-  AttachDelayedLiveConversionCallback(command);
+  if (!unresolved) AttachDelayedLiveConversionCallback(command);
 
   return true;
 }
@@ -6238,11 +6333,15 @@ bool Session::ApplyDelayedLiveConversion(commands::Command* command) {
         context_->composer().GetInputFieldType() != commands::Context::NORMAL) {
       return IgnoreStaleDelayedLiveConversion(command);
     }
+    if (DeferMitsumePreview(command)) return true;
     UpdateCompositionDirection(command->input().context());
     pending_live_conversion_presentation_.reset();
     return MaybeStartLiveConversionAfterEditing(command);
   }
+  if (DeferMitsumePreview(command)) return true;
   UpdateCompositionDirection(command->input().context());
+  if (pending_mitsume_ && pending_mitsume_->edited)
+    return MaybeStartLiveConversionAfterEditing(command);
   return MaybeStartLiveConversion(command);
 }
 
@@ -11685,6 +11784,16 @@ bool Session::DeleteSelectedCandidate(commands::Command* command) {
 }
 
 bool Session::Convert(commands::Command* command, bool explicit_key) {
+  const auto entered = mitsume::Worker::Clock::now();
+  if (prepare_on_space_ && explicit_key &&
+      IsPureSpaceKey(command->input().key()) &&
+      context_->state() == ImeContext::COMPOSITION) {
+    PrepareMitsume(command->input(), true);
+  }
+  mitsume::Worker::Deadline deadline{};
+  if (pending_mitsume_ && explicit_key && IsPureSpaceKey(command->input().key())) {
+    deadline = entered + MitsumeBudget(pending_mitsume_->query.model);
+  }
   CancelPendingLiveConversion();
   command->mutable_output()->set_consumed(true);
   const std::string composition = context_->composer().GetQueryForConversion();
@@ -11735,7 +11844,7 @@ bool Session::Convert(commands::Command* command, bool explicit_key) {
 
   ConversionPreferences explicit_preferences =
       context_->converter().conversion_preferences();
-  const bool mitsume_preview = TakeMitsume(command->input(), &explicit_preferences);
+  TakeMitsume(command->input(), &explicit_preferences, deadline);
   // The stored context is normally from composition start. Check the key
   // that actually triggers conversion as well, without copying its text.
   explicit_preferences.local_lexicon =
@@ -11759,7 +11868,6 @@ bool Session::Convert(commands::Command* command, bool explicit_key) {
     context_->mutable_converter()->SetCandidateListVisible(true);
   }
   Output(command);
-  mitsume_preview_ = mitsume_preview && !command->output().has_candidate_window();
   return true;
 }
 
@@ -11945,12 +12053,15 @@ bool Session::Delete(commands::Command* command) {
 
   command->mutable_output()->set_consumed(true);
   CancelLiveConversionForEditing();
+  const size_t length = context_->composer().GetLength();
   context_->mutable_composer()->Delete();
   ClearUndoContext();
   if (context_->mutable_composer()->Empty()) {
     SetStateToPredompositionAndCancel(context_.get());
     Output(command);
-  } else if (MaybeStartLiveConversionAfterEditing(command)) {
+  } else if (length != context_->composer().GetLength()
+                 ? ScheduleEditedReading(command)
+                 : MaybeStartLiveConversionAfterEditing(command)) {
     return true;
   } else if (Suggest(command->input())) {
     Output(command);
@@ -11976,15 +12087,18 @@ Session::PrepareLiveBackspace(const commands::Context& input_context,
   const auto& config = context_->GetConfig();
   const auto& composer = context_->composer();
   const bool continuing = IsLiveBackspacePending();
-  if (!config.use_live_backspace_reading() || !config.use_live_conversion() ||
+  if ((!config.use_live_backspace_reading() &&
+       (!mitsume_worker_ || !config.use_mitsume_unified_ranking())) ||
+      !config.use_live_conversion() ||
       (!continuing && !IsLiveCompositionConversion()) ||
-      context_->state() != (continuing ? ImeContext::COMPOSITION
-                                      : ImeContext::CONVERSION) ||
+      context_->state() !=
+          (continuing ? ImeContext::COMPOSITION : ImeContext::CONVERSION) ||
       HasVisibleZenzLiveCorrection() || HasDeferredZenzLivePresentation() ||
       manual_zenz_commit_on_next_input_ || input_context.is_private_input() ||
       context_->client_context().is_private_input() ||
       input_context.input_field_type() != commands::Context::NORMAL ||
-      context_->client_context().input_field_type() != commands::Context::NORMAL ||
+      context_->client_context().input_field_type() !=
+          commands::Context::NORMAL ||
       composer.GetInputFieldType() != commands::Context::NORMAL ||
       !composer.source_text().empty() ||
       !composer.GetHandwritingCompositions().empty() ||
@@ -12083,9 +12197,12 @@ bool Session::Backspace(commands::Command* command) {
   CancelLiveConversionForEditing();
   context_->mutable_composer()->Backspace();
   ClearUndoContext();
-  if (edit && context_->composer().GetQueryForConversion() == expected_key &&
+  const bool verified_edit =
+      edit && context_->composer().GetQueryForConversion() == expected_key &&
       context_->composer().GetStringForPreedit() == expected_raw &&
-      context_->composer().GetCursor() == context_->composer().GetLength()) {
+      context_->composer().GetCursor() == context_->composer().GetLength();
+  const bool hold_reading = context_->GetConfig().use_live_backspace_reading();
+  if (verified_edit && hold_reading) {
     // Invalidate both the previous conversion and any pending Zenz request.
     ClearLiveConversionState();
     // Reuse the delayed suggestion path without retaining the key or text.
@@ -12105,6 +12222,16 @@ bool Session::Backspace(commands::Command* command) {
     pending_live_conversion_key_ = std::move(expected_key);
     pending_live_conversion_presentation_ = std::move(edit);
     if (OutputPendingLiveConversion(command)) {
+      const uint32_t resume_ms =
+          pending_live_conversion_presentation_->backspace_delay_msec.value_or(
+              0);
+      if (resume_ms != 0) {
+        PrepareMitsume(command->input());
+        ScheduleMitsumePreview(resume_ms);
+      } else {
+        DiscardMitsume();
+        prepare_on_space_ = CanUseMitsume(command->input());
+      }
       AttachDelayedLiveConversionCallback(command);
       return true;
     }
@@ -12113,9 +12240,17 @@ bool Session::Backspace(commands::Command* command) {
   if (context_->mutable_composer()->Empty()) {
     SetStateToPredompositionAndCancel(context_.get());
     Output(command);
-  } else if (MaybeStartLiveConversionAfterEditing(command)) {
     return true;
-  } else if (Suggest(command->input())) {
+  }
+  if (verified_edit && !hold_reading) {
+    // Retain only verified segments while waiting for a live preview.
+    edit->backspace_delay_msec.reset();
+    pending_live_conversion_presentation_ = std::move(edit);
+  }
+  if (ScheduleEditedReading(command)) return true;
+  // Below the live minimum, use the ordinary suggestion path.
+  pending_live_conversion_presentation_.reset();
+  if (Suggest(command->input())) {
     Output(command);
   } else {
     OutputComposition(command);

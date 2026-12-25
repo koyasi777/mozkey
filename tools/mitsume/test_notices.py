@@ -41,6 +41,15 @@ class NoticeTest(unittest.TestCase):
         with mock.patch.dict(os.environ, {"CARGO_HOME": str(self.root)}), \
                 mock.patch.object(notices, "packages", return_value=[("example", "1", sha)]):
             output = notices.render(self.root, "engine", "ggml", "nano")
+            self.assertNotIn(b"mitsume-v1-medium", output)
+            dual = notices.render(self.root, "engine", "ggml", "nano", "revision")
+            self.assertIn(b"mitsume-v1-medium/tree/revision", dual)
+            self.assertIn(b"medium/LICENSE", dual)
+            packed = notices.render(self.root, "engine", "ggml", "nano", "revision", packed=True)
+            self.assertIn(b"mozkey-direct-q8-b64-v1", packed)
+            self.assertIn(b"Pruner omitted", packed)
+            self.assertNotIn(b"Original weights, config and vocabulary. Q8_0", packed)
+            self.assertNotIn(b"Pruner omitted", dual)
         for marker in (b"Example holder", b"license text", b"example-1/COPYRIGHT",
                        b"Mozkey contributions", b"Modified by Mozkey"):
             self.assertIn(marker, output)

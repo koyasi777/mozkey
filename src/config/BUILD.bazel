@@ -94,6 +94,10 @@ _MITSUME_DEFAULT = select({
     "//mac/installer/mitsume_runtime:enabled": ["MOZKEY_MITSUME_DEFAULT_ON"],
     "//win32/installer:with_mitsume_nano": ["MOZKEY_MITSUME_DEFAULT_ON"],
     "//conditions:default": [],
+}) + select({
+    "//mac/installer/mitsume_runtime:with_medium": ["MOZKEY_MITSUME_DEFAULT_MEDIUM"],
+    "//win32/installer:with_mitsume_medium": ["MOZKEY_MITSUME_DEFAULT_MEDIUM"],
+    "//conditions:default": [],
 })
 
 mozc_cc_library(

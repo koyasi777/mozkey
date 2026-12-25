@@ -16,25 +16,27 @@
 namespace mozc::mitsume {
 namespace {
 
-class NanoBackend final : public Backend {
+class DirectBackend final : public Backend {
  public:
-  bool Start() override {
+  bool Start(Model model) override {
     if (process_.Running()) return true;
     // GetServerPath() on macOS is the nested .app, not its executable.
     char image[PROC_PIDPATHINFO_MAXSIZE];
     if (::geteuid() == 0 || ::getuid() != ::geteuid() ||
         ::getgid() != ::getegid() ||
         ::proc_pidpath(::getpid(), image, sizeof(image)) <= 0 ||
-        SystemUtil::GetServerPath() + "/Contents/MacOS/MozcConverter" != image) {
+        SystemUtil::GetServerPath() + "/Contents/MacOS/MozcConverter" !=
+            image) {
       return false;
     }
-    const MacRuntime runtime = InstalledMacRuntime();
+    const MacRuntime runtime = InstalledMacRuntime(model == Model::kMedium);
     return !runtime.worker.empty() &&
-           process_.Start(runtime.worker, runtime.model_directory);
+           process_.Start(runtime.worker, runtime.model_directory, model);
   }
 
-  std::shared_ptr<const Evidence> Convert(const Query& query) override {
-    return process_.Convert(query);
+  std::shared_ptr<const Evidence> Convert(
+      const Query& query, const PublishForward& publish) override {
+    return process_.Convert(query, publish);
   }
 
   void Stop() override { process_.Stop(); }
@@ -45,9 +47,9 @@ class NanoBackend final : public Backend {
 
 }  // namespace
 
-std::shared_ptr<Worker> MakeNanoWorker() {
+std::shared_ptr<Worker> MakeMitsumeWorker() {
   if (!MacNanoEnabled()) return nullptr;
-  return MakeWorker(std::make_unique<NanoBackend>());
+  return MakeWorker(std::make_unique<DirectBackend>());
 }
 
 }  // namespace mozc::mitsume

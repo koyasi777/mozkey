@@ -1,91 +1,178 @@
 // Copyright 2026 Mozkey contributors
 // SPDX-License-Identifier: BSD-3-Clause
 
-// Modified by Mozkey contributors: added direct scoring to mitsume-ggml.
-// Mozc provides the paths. Only the vocabulary and shared character LM are needed.
+// Modified by Mozkey contributors: direct scoring adapter for mitsume-ggml.
+// Mozc supplies complete surfaces. Both models share the same forward plan.
+// A reverse pass, when requested, only compares the strongest four surfaces.
+
 pub struct DirectRuntime {
     vocab: Vocab,
     lm: LmHolder,
+    prefix_ids: Vec<i32>,
     rw: f32,
     rc: f32,
-    backend: String,
+    pub name: String,
+    pub backend: String,
 }
-
 impl DirectRuntime {
-    pub const MODEL: &'static str = "mitsume-v1-nano";
-
     pub fn open(dir: &Path, opts: RuntimeOptions) -> Result<Self, String> {
-        let read = |name: &str| std::fs::read(dir.join(name)).map_err(|e| e.to_string());
-        let cfg: ModelConfig =
-            serde_json::from_slice(&read("config.json")?).map_err(|e| e.to_string())?;
-        if cfg.model != Self::MODEL || !opts.use_lm {
-            return Err("expected Nano character LM".into());
-        }
-        let sc = cfg.lm.and_then(|lm| lm.shared).ok_or("missing shared LM")?;
-        let chars: Vec<String> =
-            serde_json::from_slice(&read("vocab.json")?).map_err(|e| e.to_string())?;
-        // Vocab::from_chars reserves the first five IDs for special tokens.
-        if chars.len() + 5 != sc.vocab_size as usize {
-            return Err("vocabulary size mismatch".into());
-        }
+        let read = |n: &str| std::fs::read(dir.join(n)).map_err(|e| e.to_string());
+        let config = read("config.json")?;
+        let vocabulary = read("vocab.json")?;
+        let cfg: ModelConfig = serde_json::from_slice(&config).map_err(|e| e.to_string())?;
+        let chars: Vec<String> = serde_json::from_slice(&vocabulary).map_err(|e| e.to_string())?;
         let vocab = Vocab::from_chars(&chars);
         let st = SafetensorsFile::open(&dir.join("model.safetensors"))?;
-        let model = GgmlCharLM::from_bundle(
-            &sc,
-            "lm.shared.",
-            &st,
-            sc.vocab_size,
-            opts.lm_quant,
-            opts.device,
-            opts.n_threads,
-        )?;
-        let defaults = ThreeTierConfig::default();
+        let has_q8 = st
+            .entries
+            .iter()
+            .any(|(name, v)| name.starts_with("lm.") && v.dtype == 2);
+        let packed = MOZKEY_MEDIUM.filter(|_| cfg.model == "mitsume-v1-medium");
+        if has_q8 != packed.is_some() {
+            return Err("incompatible direct model format".into());
+        }
+        if let Some((header, cfg_bytes, vocab_bytes, len)) = packed {
+            if config != cfg_bytes
+                || vocabulary != vocab_bytes
+                || st.mmap.len() != len
+                || st.mmap.get(8..st.data_offset) != Some(header)
+            {
+                return Err("unexpected direct Medium layout".into());
+            }
+        }
+        let lm = cfg.lm.ok_or("no LM")?;
+        let tt = ThreeTierConfig::default();
+        let mut rw = opts.rw;
+        let mut rc = opts.rc;
+        // Vocab reserves five special token IDs.
+        let size = (chars.len() + 5) as i32;
+        let (lm, backend) = match (cfg.model.as_str(), lm.shared, lm.fwd, lm.rev) {
+            ("mitsume-v1-nano", Some(s), None, None)
+                if s.vocab_size == size && !s.shared_bidir.unwrap_or(false) =>
+            {
+                rw = rw.or(s.weight);
+                rc = rc.or(s.rev_ctx_weight);
+                let m = GgmlCharLM::from_bundle(
+                    &s,
+                    "lm.shared.",
+                    &st,
+                    size,
+                    QuantMode::F16,
+                    opts.device,
+                    opts.n_threads,
+                )?;
+                let b = m.backend_name();
+                (LmHolder::Shared(m, false), b)
+            }
+            ("mitsume-v1-medium", None, Some(f), Some(r))
+                if f.vocab_size == size && r.vocab_size == size =>
+            {
+                let m = GgmlCharLM::from_bundle(
+                    &f,
+                    "lm.fwd.",
+                    &st,
+                    size,
+                    QuantMode::Q8_0,
+                    opts.device,
+                    opts.n_threads,
+                )?;
+                let b = m.backend_name();
+                let rev = GgmlCharLM::from_bundle(
+                    &r,
+                    "lm.rev.",
+                    &st,
+                    size,
+                    QuantMode::Q8_0,
+                    opts.device,
+                    opts.n_threads,
+                )?;
+                (
+                    LmHolder::Split {
+                        fwd: m,
+                        rev: Some(rev),
+                    },
+                    b,
+                )
+            }
+            _ => return Err("unexpected model layout".into()),
+        };
         Ok(Self {
             vocab,
-            backend: model.backend_name(),
-            lm: LmHolder::Shared(model, opts.use_rev && sc.shared_bidir.unwrap_or(false)),
-            rw: opts.rw.or(sc.weight).unwrap_or(defaults.rw),
-            rc: opts.rc.or(sc.rev_ctx_weight).unwrap_or(defaults.rc),
+            lm,
+            prefix_ids: Vec::new(),
+            rw: rw.unwrap_or(tt.rw),
+            rc: rc.unwrap_or(tt.rc),
+            name: cfg.model,
+            backend,
         })
     }
-
-    pub fn backend_name(&self) -> &str {
-        &self.backend
+    pub fn forward(&mut self, ctx: &str, texts: &[&str]) -> Result<(Vec<f32>, Vec<usize>), String> {
+        if !(2..=16).contains(&texts.len()) {
+            return Err("batch".into());
+        }
+        let plan = ExactForwardPlan::build(&self.vocab, ctx, self.lm.max_context(), texts);
+        // Allow only an exact prefix hit, even on backends that can extend KV.
+        // Exact reverse scoring builds a fresh batch and has no prefix state.
+        if self.prefix_ids != plan.prefix_ids {
+            match &mut self.lm {
+                LmHolder::Shared(fwd, _) | LmHolder::Split { fwd, .. } => fwd.clear_cache(),
+                LmHolder::None => unreachable!(),
+            }
+        }
+        let f = self.lm.eval_exact_forward(&plan)?;
+        self.prefix_ids = plan.prefix_ids;
+        if f.len() != texts.len() || !f.iter().all(|v| v.is_finite()) {
+            return Err("forward".into());
+        }
+        if !self.lm.has_reverse() {
+            return Ok((f, Vec::new()));
+        }
+        let mut ids: Vec<_> = (0..texts.len()).collect();
+        ids.sort_by(|a, b| f[*b].total_cmp(&f[*a]));
+        if f[ids[0]] - f[ids[1]] >= ThreeTierConfig::default().rev_gate {
+            ids.clear()
+        } else {
+            ids.truncate(4)
+        }
+        Ok((f, ids))
     }
-
-    pub fn score_surfaces(&mut self, ctx: &str, texts: &[&str]) -> Result<Vec<f32>, String> {
-        if !(2..=8).contains(&texts.len()) {
-            return Err("invalid batch".into());
+    pub fn finish(
+        &mut self,
+        ctx: &str,
+        texts: &[&str],
+        f: &[f32],
+        ids: &[usize],
+    ) -> Result<Vec<f32>, String> {
+        if f.len() != texts.len()
+            || !(2..=4).contains(&ids.len())
+            || ids.iter().any(|i| *i >= texts.len())
+        {
+            return Err("invalid shortlist".into());
         }
-        if let LmHolder::Shared(model, _) = &mut self.lm {
-            model.clear_cache();
+        let texts: Vec<_> = ids.iter().map(|i| texts[*i]).collect();
+        let rp = ExactReversePlan::build(
+            &self.vocab,
+            ctx,
+            self.lm.rev_max_context(),
+            self.lm.rev_bos(),
+            &texts,
+        );
+        let (r, c) = self.lm.eval_exact_reverse(&rp)?;
+        if r.len() != ids.len() || c.len() != ids.len() {
+            return Err("reverse".into());
         }
-        let rw = self.rw;
-        let rw = if ctx.is_empty() && rw > 0.0 {
-            rw.max(0.55)
+        let w = if ctx.is_empty() && self.rw > 0.0 {
+            self.rw.max(0.55)
         } else {
-            rw
+            self.rw
         };
-        let rc = self.rc;
-        let lm = &mut self.lm;
-        let vocab = &self.vocab;
-        let fp = ExactForwardPlan::build(vocab, ctx, lm.max_context(), texts);
-        let fwd = lm.eval_exact_forward(&fp)?;
-        let n = texts.len();
-        let (rev, context) = if lm.has_reverse() && (rw != 0.0 || rc != 0.0) {
-            let rp = ExactReversePlan::build(vocab, ctx, lm.rev_max_context(), lm.rev_bos(), texts);
-            lm.eval_exact_reverse(&rp)?
-        } else {
-            (vec![0.0; n], vec![0.0; n])
-        };
-        if fwd.len() != n || rev.len() != n || context.len() != n {
-            return Err("bad lengths".into());
+        // Keep the original ordering and exclude paths outside the shortlist.
+        let mut scores = vec![-1.0e6; f.len()];
+        for (j, &i) in ids.iter().enumerate() {
+            scores[i] = f[i] + w * r[j] + self.rc * c[j]
         }
-        let scores: Vec<f32> = (0..n)
-            .map(|i| fwd[i] + rw * rev[i] + rc * context[i])
-            .collect();
-        if !scores.iter().all(|x| x.is_finite()) {
-            return Err("bad scores".into());
+        if !scores.iter().all(|v| v.is_finite()) {
+            return Err("scores".into());
         }
         Ok(scores)
     }
