@@ -53,12 +53,14 @@ bool Parse(std::string_view frame, Struct* out) {
 
 }  // namespace
 
-bool ParseReady(std::string_view frame) {
+bool ParseReady(std::string_view frame, Model model) {
   Struct object;
   std::string backend;
   return Parse(frame, &object) && object.fields_size() == 4 && Header(object) &&
          Equals(object, "event", "ready") &&
-         Equals(object, "model", "mitsume-v1-nano") &&
+         Equals(object, "model",
+                model == Model::kMedium ? "mitsume-v1-medium"
+                                        : "mitsume-v1-nano") &&
          String(Field(object, "backend"), &backend) && !backend.empty() &&
          backend.size() <= 1024;
 }
@@ -88,14 +90,23 @@ std::string MakeRequest(uint32_t id, const Query& query) {
   return frame;
 }
 
-std::shared_ptr<const Evidence> ParseEvidence(std::string_view frame,
-                                              uint32_t id, const Query& query) {
+namespace {
+std::shared_ptr<const Evidence> ParseScores(std::string_view frame, uint32_t id,
+                                            const Query& query, bool* more) {
   Struct object;
   uint64_t actual = 0;
   if (!id || !ValidReading(query.reading) || !ValidSurfaces(query.surfaces) ||
-      !Parse(frame, &object) || object.fields_size() != 4 || !Header(object) ||
+      !Parse(frame, &object) || !Header(object) ||
       !Integer(Field(object, "id"), UINT32_MAX, &actual) || actual != id)
     return nullptr;
+  if (const auto* flag = Field(object, "more")) {
+    if (!more || query.model != Model::kMedium || object.fields_size() != 5 ||
+        flag->kind_case() != Value::kBoolValue || !flag->bool_value())
+      return nullptr;
+    *more = true;
+  } else if (object.fields_size() != 4) {
+    return nullptr;
+  }
   const Value* texts = Field(object, "surfaces");
   const Value* scores = Field(object, "scores");
   const int n = static_cast<int>(query.surfaces.size());
@@ -118,5 +129,28 @@ std::shared_ptr<const Evidence> ParseEvidence(std::string_view frame,
     result->scores.push_back(score.number_value());
   }
   return result;
+}
+}  // namespace
+
+std::shared_ptr<const Evidence> ParseEvidence(std::string_view frame,
+                                              uint32_t id, const Query& query) {
+  return ParseScores(frame, id, query, nullptr);
+}
+
+std::shared_ptr<const Evidence> ScoreQuery(uint32_t id, const Query& query,
+                                           const PublishForward& publish,
+                                           const Exchange& exchange) {
+  std::string request = MakeRequest(id, query);
+  std::string reply;
+  if (request.empty() || !exchange(request, &reply)) return nullptr;
+  bool more = false;
+  auto first = ParseScores(reply, id, query, &more);
+  if (!first || !more) return first;
+  const bool reverse = !publish || publish(first);
+  request = "{\"version\":2,\"id\":" + std::to_string(id) +
+            ",\"reverse\":" + (reverse ? "true}\n" : "false}\n");
+  reply.clear();
+  if (!exchange(request, reverse ? &reply : nullptr)) return nullptr;
+  return reverse ? ParseEvidence(reply, id, query) : first;
 }
 }  // namespace mozc::mitsume

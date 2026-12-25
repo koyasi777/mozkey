@@ -348,10 +348,16 @@ class Session {
     mitsume::Worker::Ticket ticket;
     mitsume::Query query;
     std::shared_ptr<engine::MitsumeRanking> ranking;
+    mitsume::Worker::Deadline live_limit{};
+    bool edited = false;
   };
   std::shared_ptr<mitsume::Worker> mitsume_worker_;
   std::optional<PendingMitsume> pending_mitsume_;
   bool preceding_includes_preedit_ = false;
+  // Edits away from the end and explicit reading holds may only prepare
+  // new paths at the next Space. No old ranking survives either edit.
+  bool prepare_on_space_ = false;
+  bool CanUseMitsume(const commands::Input& input) const;
   std::optional<mitsume::Query> MitsumeQuery(
       const commands::Input& input) const;
   bool MayUseLocalZenz(const commands::Input& input) const;
@@ -362,13 +368,18 @@ class Session {
   bool CheckPrediction(const commands::Input& input);
   bool AllowLocalSuggestion(const commands::Input& input) const;
   bool PredictWithLocalPermission(const commands::Input& input, bool live);
-  void PrepareMitsume(const commands::Input& input);
+  void PrepareMitsume(const commands::Input& input, bool on_space = false);
+  bool HasIncompleteMitsumeReading(const commands::Input& input,
+                                   absl::string_view key) const;
+  bool ScheduleEditedReading(commands::Command* command);
+  bool DeferMitsumePreview(commands::Command* command);
+  void ScheduleMitsumePreview(uint32_t delay_ms);
+  uint32_t NextLiveDelay(uint32_t delay_ms) const;
   void DiscardMitsume();
   void UpdateCompositionDirection(const commands::Context& context);
-  // Eligibility, not arrival time, determines the next Space action.
-  bool TakeMitsume(const commands::Input& input,
-                   engine::ConversionPreferences* preferences);
-  bool mitsume_preview_ = false;
+  void TakeMitsume(const commands::Input& input,
+                   engine::ConversionPreferences* preferences,
+                   mitsume::Worker::Deadline deadline = {});
 
   // Captured at session creation, independent of per-command capabilities
   // and ImeContext snapshots used by Undo.

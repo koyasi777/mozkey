@@ -1,7 +1,7 @@
 # Copyright 2026 Mozkey contributors
 # SPDX-License-Identifier: BSD-3-Clause
 
-"""Prepare a host-native, dictionary-free Nano worker for an OSS macOS build."""
+"""Prepare a host-native, dictionary-free Mitsume worker for an OSS macOS build."""
 
 import argparse
 import hashlib
@@ -91,11 +91,14 @@ def prepare_kleidiai(source, cache, offline):
     cmake.write_text(original.replace(anchor, local + anchor), encoding="utf-8")
 
 
-def validate_assets(runtime, notice_hash=None):
+def validate_assets(runtime, notice_hash=None, medium=False):
     if notice_hash is None:
         notice_hash = digest(STAGE / "licenses" / notices.NAME)
     licenses = {**LICENSES, notices.NAME: notice_hash}
-    for folder, hashes in (("nano", mw.NANO_FILES), ("licenses", licenses)):
+    groups = {"nano": mw.NANO_FILES, "licenses": licenses}
+    if medium:
+        groups["medium"] = mw.MEDIUM_FILES
+    for folder, hashes in groups.items():
         parent = runtime / folder
         require(not parent.is_symlink() and set(p.name for p in parent.iterdir()) == set(hashes),
                 f"Unexpected {folder} contents")
@@ -105,7 +108,7 @@ def validate_assets(runtime, notice_hash=None):
                     f"Identity mismatch: {path}")
 
 
-def stage(cache, offline):
+def stage(cache, offline, medium=None):
     arch = platform.machine()
     require(platform.system() == "Darwin" and arch in {"arm64", "x86_64"}, "Run natively on macOS")
     require(subprocess.getoutput("/usr/sbin/sysctl -in sysctl.proc_translated").strip() != "1",
@@ -122,7 +125,7 @@ def stage(cache, offline):
 
     with tempfile.TemporaryDirectory(prefix="mozkey-nano-") as tmp:
         root = Path(tmp).resolve()
-        mw.prepare(engine, nano, root)
+        mw.prepare(engine, nano, root, medium)
         src = root / "src"
         if arch == "arm64":
             prepare_kleidiai(src, cache, offline)
@@ -141,25 +144,27 @@ def stage(cache, offline):
             for name in ("Apache-2.0.txt", "BSD-3-Clause.txt"):
                 shutil.copyfile(src / "third_party/kleidiai/LICENSES" / name,
                                 licenses / ("kleidiai-" + name))
-        content = notices.render(src, mw.ENGINE, mw.GGML, mw.NANO)
+        content = notices.render(src, mw.ENGINE, mw.GGML, mw.NANO,
+                                 mw.MEDIUM if medium else None)
         notice_hash = hashlib.sha256(content).hexdigest()
         (licenses / notices.NAME).write_bytes(content)
-        validate_assets(root, notice_hash)
+        validate_assets(root, notice_hash, bool(medium))
+        folders = ["nano", "licenses"] + (["medium"] if medium else [])
         # Files are individually replaced only after both Rust tests pass.
         # The executable is the last file published.
-        for folder in ("nano", "licenses"):
+        for folder in folders:
             dest = STAGE / folder
             require(not dest.is_symlink(), f"Invalid staging path: {dest}")
             dest.mkdir(exist_ok=True)
             dest.chmod(0o755)
         with tempfile.TemporaryDirectory(dir=STAGE) as temp:
-            for folder in ("nano", "licenses"):
+            for folder in folders:
                 for path in (root / folder).iterdir():
                     output = Path(temp) / path.name
                     shutil.copyfile(path, output)
                     output.chmod(0o644)
                     output.replace(STAGE / folder / path.name)
-            validate_assets(STAGE, notice_hash)
+            validate_assets(STAGE, notice_hash, bool(medium))
             output = Path(temp) / mw.WORKER
             shutil.copyfile(binary, output)
             output.chmod(0o755)
@@ -173,5 +178,6 @@ if __name__ == "__main__":
                         default=Path.home() / "Library/Caches/mozkey-mitsume-inputs")
     parser.add_argument("--offline", action="store_true",
                         help="Require pre-populated Git, model and Cargo caches")
+    parser.add_argument("--medium", type=Path, help="Local pinned Medium model directory")
     args = parser.parse_args()
-    stage(args.cache.resolve(), args.offline)
+    stage(args.cache.resolve(), args.offline, args.medium)

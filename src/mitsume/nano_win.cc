@@ -225,18 +225,19 @@ bool Regular(const std::wstring& path, bool directory) {
          !!(attributes & FILE_ATTRIBUTE_DIRECTORY) == directory;
 }
 
-class NanoBackend final : public Backend {
+class DirectBackend final : public Backend {
  public:
-  bool Start() override;
+  bool Start(Model model) override;
   void Stop() override { state_.reset(); }
-  std::shared_ptr<const Evidence> Convert(const Query& query) override;
+  std::shared_ptr<const Evidence> Convert(
+      const Query& query, const PublishForward& publish) override;
 
  private:
   std::unique_ptr<Process> state_;
   uint32_t next_ = 0;
 };
 
-bool NanoBackend::Start() {
+bool DirectBackend::Start(Model model) {
   if (state_ && ::WaitForSingleObject(state_->process.get(), 0) == WAIT_TIMEOUT)
     return true;
   Stop();
@@ -255,7 +256,8 @@ bool NanoBackend::Start() {
   const auto directory = module.substr(0, module.find_last_of(L"\\/"));
   const auto executable = directory + L"\\mozkey_mitsume_worker.exe";
   const auto root = directory + L"\\mitsume";
-  const auto argument = root + L"\\nano";
+  const auto argument =
+      root + (model == Model::kMedium ? L"\\medium" : L"\\nano");
   if (!Regular(directory, true) || !Regular(executable, false) ||
       !Regular(root, true) || !Regular(argument, true))
     return false;
@@ -312,27 +314,28 @@ bool NanoBackend::Start() {
   if (::ResumeThread(thread.get()) == static_cast<DWORD>(-1)) return false;
 
   std::string frame;
-  if (!ReadFrame(child->output.get(), deadline, &frame) || !ParseReady(frame) ||
-      Remaining(deadline) == 0)
+  if (!ReadFrame(child->output.get(), deadline, &frame) ||
+      !ParseReady(frame, model) || Remaining(deadline) == 0)
     return false;
   state_ = std::move(child);
   return true;
 }
 
-std::shared_ptr<const Evidence> NanoBackend::Convert(const Query& query) {
+std::shared_ptr<const Evidence> DirectBackend::Convert(
+    const Query& query, const PublishForward& publish) {
   if (!state_) return nullptr;
   if (++next_ == 0) ++next_;
-  std::string frame = MakeRequest(next_, query);
   const auto deadline = Clock::now() + std::chrono::seconds(1);
-  if (frame.empty() || !WriteFrame(state_->input.get(), frame, deadline) ||
-      !ReadFrame(state_->output.get(), deadline, &frame))
-    return nullptr;
-  return ParseEvidence(frame, next_, query);
+  return ScoreQuery(
+      next_, query, publish, [&](std::string& frame, std::string* reply) {
+        return WriteFrame(state_->input.get(), frame, deadline) &&
+               (!reply || ReadFrame(state_->output.get(), deadline, reply));
+      });
 }
 
 }  // namespace
 
-std::shared_ptr<Worker> MakeNanoWorker() {
-  return MakeWorker(std::make_unique<NanoBackend>());
+std::shared_ptr<Worker> MakeMitsumeWorker() {
+  return MakeWorker(std::make_unique<DirectBackend>());
 }
 }  // namespace mozc::mitsume

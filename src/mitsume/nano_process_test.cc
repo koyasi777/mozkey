@@ -39,8 +39,7 @@ int Child(std::string_view mode) {
     std::cout << "{}" << std::endl;
     return 0;
   }
-  if (::fcntl(100, F_GETFD) >= 0 || std::getenv("MOZKEY_TEST_SECRET"))
-    return 1;
+  if (::fcntl(100, F_GETFD) >= 0 || std::getenv("MOZKEY_TEST_SECRET")) return 1;
   std::cout << R"({"version":2,"event":"ready",)" << std::flush;
   std::cout << R"("model":"mitsume-v1-nano","backend":"test"})" << std::endl;
   if (mode == "exit") return 0;
@@ -71,24 +70,35 @@ int main(int argc, char** argv) {
     NanoProcess process;
     if (runtime.worker.empty() ||
         !process.Start(runtime.worker, runtime.model_directory) ||
-        !ScoreTwice(process)) return 1;
+        !ScoreTwice(process))
+      return 1;
     std::cout << "INSTALLED_MITSUME_IPC=PASS" << std::endl;
     return 0;
   }
   if (argc == 2) return Child(argv[1]);
-  if (argc == 3) {
+  if (argc == 3 || (argc == 4 && std::string_view(argv[3]) == "--medium")) {
+    using mozc::mitsume::Model;
+    const Model model = argc == 4 ? Model::kMedium : Model::kNano;
     // Local package audit only. Never linked into the production converter.
     NanoProcess process;
     if (!mozc::mitsume::MacNanoEnabled() ||
-        !process.Start(argv[1], argv[2]) || !ScoreTwice(process)) return 1;
+        !process.Start(argv[1], argv[2], model))
+      return 1;
+    for (auto query : {kPhoto, kMeal}) {
+      query.model = model;
+      auto scores = process.Convert(query);
+      if (!scores || !scores->Matches(query.reading, query.surfaces)) return 1;
+    }
     std::cout << "PACKAGED_MITSUME_IPC=PASS" << std::endl;
     return 0;
   }
   char path[PATH_MAX];
   if (argc != 1 || !::realpath(argv[0], path) ||
       ::setenv("MOZKEY_TEST_SECRET", "dummy", 1) ||
-      ::dup2(STDOUT_FILENO, 100) != 100) return 1;
-  for (std::string_view mode : {"bad", "stale", "huge", "exit", "stall", "ok"}) {
+      ::dup2(STDOUT_FILENO, 100) != 100)
+    return 1;
+  for (std::string_view mode :
+       {"bad", "stale", "huge", "exit", "stall", "ok"}) {
     std::cout << "Testing " << mode << std::endl;
     NanoProcess process;
     if (!process.Start(path, std::string(mode))) {
@@ -102,7 +112,8 @@ int main(int argc, char** argv) {
       const auto start = Clock::now();
       if (mode == "exit") ::usleep(50000);
       if (process.Convert(kPhoto) ||
-          Clock::now() - start >= std::chrono::seconds(4)) return 1;
+          Clock::now() - start >= std::chrono::seconds(4))
+        return 1;
     }
     process.Stop();
     if (process.Running()) return 1;

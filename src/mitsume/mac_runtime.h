@@ -18,7 +18,7 @@ struct MacRuntime {
 };
 
 // Returns empty paths for an incomplete, redirected or unsafe installation.
-MacRuntime InstalledMacRuntime();
+MacRuntime InstalledMacRuntime(bool medium = false);
 
 }  // namespace mozc::mitsume
 

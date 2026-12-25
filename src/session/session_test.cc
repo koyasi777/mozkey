@@ -14658,11 +14658,20 @@ TEST_F(SessionTest, Conversion) {
 
 class FakeMitsumeWorker final : public mitsume::Worker {
  public:
+  bool busy = false;
+  Ticket expedited = 0;
+  void Expedite(Ticket ticket, Deadline) override {
+    EXPECT_EQ(active, ticket);
+    expedited = ticket;
+  }
+  bool Settled(Ticket ticket) override { return ticket != active || !busy; }
   Ticket Submit(mitsume::Query query) override {
     last = std::move(query);
     return active = ++submits;
   }
-  std::shared_ptr<const mitsume::Evidence> Take(Ticket ticket) override {
+  std::shared_ptr<const mitsume::Evidence> Take(
+      Ticket ticket, Deadline deadline) override {
+    last_deadline = deadline;
     ++takes;
     EXPECT_EQ(active, ticket);
     active = 0;
@@ -14681,6 +14690,7 @@ class FakeMitsumeWorker final : public mitsume::Worker {
     if (ticket == active) active = 0;
   }
   void Reset() override { active = 0; }
+  Deadline last_deadline{};
   mitsume::Query last;
   Ticket active = 0;
   Ticket submits = 0;
@@ -14722,6 +14732,294 @@ bool MitsumeSpace(const commands::Context& ctx, Session* session,
   *input->mutable_context() = ctx;
   input->mutable_key()->set_special_key(commands::KeyEvent::SPACE);
   return session->SendKey(command);
+}
+
+class MitsumeEditTest : public SessionTest {
+ protected:
+  using Key = commands::KeyEvent;
+  void Init(bool live, int delay = 0, int resume = -1) {
+    converter_ = CreateMitsumeConverter(&engine_);
+    // Backspace verifies the exposed unit with the converter's POS data.
+    const dictionary::PosMatcher pos(mock_data_manager_.GetPosMatcherData());
+    EXPECT_CALL(engine_, CreateEngineConverter).WillRepeatedly([this, pos]() {
+      return std::make_unique<engine::EngineConverter>(converter_, pos);
+    });
+    session_ = std::make_unique<Session>(engine_, worker_);
+    commands::Capability capability;
+    capability.set_text_deletion(commands::Capability::DELETE_PRECEDING_TEXT);
+    session_->set_client_capability(capability);
+    InitSessionToPrecomposition(session_.get());
+    cfg_ = MitsumeConfig(live);
+    cfg_.set_use_live_backspace_reading(resume >= 0);
+    cfg_.set_resume_live_conversion_after_backspace(resume > 0);
+    if (resume > 0) cfg_.set_live_backspace_delay_msec(resume);
+    cfg_.set_live_conversion_delay_msec(delay);
+    cfg_.set_mitsume_model(config::Config::MITSUME_MEDIUM);
+    session_->SetConfig(cfg_);
+    session_->SetKeyMapManager(std::make_shared<keymap::KeyMapManager>(cfg_));
+  }
+
+  void Type(absl::string_view text) {
+    InsertCharacterCharsWithContext(text, ctx_, session_.get(), &command_);
+  }
+  void KeyPress(Key::SpecialKey key) {
+    command_.Clear();
+    auto* in = command_.mutable_input();
+    in->set_type(commands::Input::SEND_KEY);
+    *in->mutable_context() = ctx_;
+    in->mutable_key()->set_special_key(key);
+    ASSERT_TRUE(session_->SendKey(&command_));
+  }
+  void Fire(commands::SessionCommand callback) {
+    command_.Clear();
+    auto* in = command_.mutable_input();
+    in->set_type(commands::Input::SEND_COMMAND);
+    *in->mutable_command() = std::move(callback);
+    in->mutable_context()->set_revision(ctx_.revision());
+    ASSERT_TRUE(session_->SendCommand(&command_));
+  }
+
+  MockEngine engine_;
+  std::shared_ptr<MockConverter> converter_;
+  std::shared_ptr<FakeMitsumeWorker> worker_ =
+      std::make_shared<FakeMitsumeWorker>();
+  config::Config cfg_;
+  commands::Context ctx_ = MitsumeContext();
+  commands::Command command_;
+  std::unique_ptr<Session> session_;
+};
+
+TEST_F(MitsumeEditTest, PendingConsonantDoesNotBecomeConvertedPrefix) {
+  Init(true);
+  Type("hash");
+  EXPECT_EQ(worker_->active, 0);
+  EXPECT_TRUE(command_.output().live_conversion_pending());
+  EXPECT_FALSE(command_.output().has_callback());
+  Type("i");
+  EXPECT_EQ(worker_->last.reading, "はし");
+  EXPECT_SINGLE_SEGMENT("箸", command_);
+}
+
+TEST_F(MitsumeEditTest, NoTimerForUnresolvedTailEvenWithDelay) {
+  Init(true, 228);
+  cfg_.set_dim_pending_roman_input(false);
+  session_->SetConfig(cfg_);
+  Type("has");
+  EXPECT_FALSE(command_.output().has_callback());
+  Type("hi");
+  ASSERT_TRUE(command_.output().has_callback());
+  Fire(command_.output().callback().session_command());
+  EXPECT_SINGLE_SEGMENT("箸", command_);
+}
+
+TEST_F(MitsumeEditTest, BackspaceReplacesTicketWithShorterReading) {
+  Init(false);
+  Type("aiu");
+  const auto previous = worker_->active;
+  KeyPress(Key::BACKSPACE);
+  ASSERT_GT(worker_->active, previous);
+  EXPECT_EQ(worker_->last.reading, "あい");
+  KeyPress(Key::SPACE);
+  EXPECT_SINGLE_SEGMENT("藍", command_);
+}
+
+TEST_F(MitsumeEditTest, DeleteAtCursorRefreshesLastReading) {
+  Init(false);
+  Type("aiu");
+  KeyPress(Key::LEFT);
+  KeyPress(Key::DEL);
+  ASSERT_NE(worker_->active, 0);
+  EXPECT_EQ(worker_->last.reading, "あい");
+  KeyPress(Key::SPACE);
+  EXPECT_SINGLE_SEGMENT("藍", command_);
+}
+
+TEST_F(MitsumeEditTest, MiddleEditWaitsForConversionAtEnd) {
+  Init(false);
+  Type("aui");
+  KeyPress(Key::LEFT);
+  KeyPress(Key::BACKSPACE);
+  EXPECT_EQ(worker_->active, 0);
+  KeyPress(Key::END);
+  EXPECT_EQ(worker_->active, 0);
+  KeyPress(Key::SPACE);
+  EXPECT_EQ(worker_->last.reading, "あい");
+  EXPECT_SINGLE_SEGMENT("藍", command_);
+}
+
+TEST_F(MitsumeEditTest, LiveBackspaceRescoresWithoutReadingHold) {
+  Init(true, 228);
+  Type("aiu");
+  ASSERT_TRUE(command_.output().has_callback());
+  Fire(command_.output().callback().session_command());
+  const int before = worker_->takes;
+  KeyPress(Key::BACKSPACE);
+  EXPECT_EQ(worker_->takes, before + 1);
+  EXPECT_EQ(worker_->last.reading, "あい");
+  EXPECT_SINGLE_SEGMENT("藍", command_);
+}
+
+TEST_F(MitsumeEditTest, BackspaceBelowLiveMinimumRestoresSuggestions) {
+  Init(true);
+  cfg_.set_use_dictionary_suggest(true);
+  session_->SetConfig(cfg_);
+  Type("ai");
+  EXPECT_SINGLE_SEGMENT("藍", command_);
+
+  Segments suggestions;
+  auto* seg = suggestions.add_segment();
+  seg->set_key("あ");
+  AddCandidate("あ", "朝", seg);
+  AddCandidate("あ", "明日", seg);
+  EXPECT_CALL(*converter_, StartPrediction(_, _))
+      .WillOnce(DoAll(SetArgPointee<1>(suggestions), Return(true)));
+  KeyPress(Key::BACKSPACE);
+  EXPECT_PREEDIT("あ", command_);
+  EXPECT_FALSE(command_.output().live_conversion_pending());
+  ASSERT_TRUE(command_.output().has_candidate_window());
+  EXPECT_EQ(command_.output().candidate_window().category(), commands::SUGGESTION);
+}
+
+TEST_F(MitsumeEditTest, ExplicitReadingHoldDoesNotStartInference) {
+  Init(true, 228, 0);
+  Type("aiu");
+  ASSERT_TRUE(command_.output().has_callback());
+  Fire(command_.output().callback().session_command());
+  const auto before = worker_->submits;
+  KeyPress(Key::BACKSPACE);
+  EXPECT_EQ(worker_->submits, before);
+  EXPECT_FALSE(command_.output().has_callback());
+  KeyPress(Key::SPACE);
+  EXPECT_EQ(worker_->submits, before + 1);
+  EXPECT_SINGLE_SEGMENT("藍", command_);
+}
+
+TEST_F(MitsumeEditTest, AutoResumeUsesOnlyTheEditedTicket) {
+  Init(true, 228, 180);
+  Type("aiu");
+  ASSERT_TRUE(command_.output().has_callback());
+  const auto stale = command_.output().callback().session_command();
+  Fire(stale);
+  KeyPress(Key::BACKSPACE);
+  ASSERT_TRUE(command_.output().has_callback());
+  const auto resume = command_.output().callback().session_command();
+  EXPECT_EQ(command_.output().callback().delay_millisec(), 180);
+  const auto ticket = worker_->active;
+  ASSERT_NE(ticket, 0);
+  Fire(stale);
+  EXPECT_EQ(worker_->active, ticket);
+  Fire(resume);
+  EXPECT_SINGLE_SEGMENT("藍", command_);
+}
+
+TEST_F(MitsumeEditTest, PendingPreviewReusesOneTicketUntilReady) {
+  Init(true);
+  worker_->busy = true;
+  Type("ai");
+  ASSERT_TRUE(command_.output().has_callback());
+  const auto ticket = worker_->active;
+  EXPECT_NE(ticket, 0);
+  EXPECT_EQ(worker_->expedited, ticket);
+  EXPECT_EQ(worker_->takes, 0);
+  Fire(command_.output().callback().session_command());
+  EXPECT_EQ(worker_->active, ticket);
+  EXPECT_EQ(worker_->takes, 0);
+  ASSERT_TRUE(command_.output().has_callback());
+  const auto last = command_.output().callback().session_command();
+  worker_->busy = false;
+  Fire(last);
+  EXPECT_SINGLE_SEGMENT("藍", command_);
+  EXPECT_EQ(worker_->takes, 1);
+  Fire(last);
+  EXPECT_EQ(worker_->takes, 1);
+}
+
+TEST_F(MitsumeEditTest, EnterCommitsVisibleReadingWhileBusy) {
+  Init(true);
+  worker_->busy = true;
+  Type("ai");
+  ASSERT_TRUE(command_.output().has_callback());
+  const auto stale = command_.output().callback().session_command();
+  KeyPress(Key::ENTER);
+  EXPECT_EQ(command_.output().result().value(), "あい");
+  EXPECT_EQ(worker_->active, 0);
+  worker_->busy = false;
+  Fire(stale);
+  EXPECT_FALSE(command_.output().has_preedit());
+  EXPECT_FALSE(command_.output().has_result());
+  EXPECT_EQ(worker_->takes, 0);
+  commands::SessionCommand undo;
+  undo.set_type(commands::SessionCommand::UNDO);
+  Fire(undo);
+  EXPECT_PREEDIT("あい", command_);
+  EXPECT_FALSE(command_.output().has_callback());
+  EXPECT_EQ(worker_->active, 0);
+}
+
+TEST_F(MitsumeEditTest, SpaceConsumesPendingPreviewOnce) {
+  Init(true);
+  worker_->busy = true;
+  Type("ai");
+  ASSERT_TRUE(command_.output().has_callback());
+  const auto stale = command_.output().callback().session_command();
+  const auto submitted = worker_->submits;
+  KeyPress(Key::SPACE);
+  EXPECT_EQ(worker_->submits, submitted);
+  EXPECT_EQ(worker_->takes, 1);
+  EXPECT_NE(worker_->last_deadline, mitsume::Worker::Deadline{});
+  EXPECT_SINGLE_SEGMENT("藍", command_);
+  Fire(stale);
+  EXPECT_EQ(worker_->takes, 1);
+}
+
+TEST_F(MitsumeEditTest, EditingAwayAndBackRejectsOldGeneration) {
+  Init(true, 228);
+  Type("ai");
+  ASSERT_TRUE(command_.output().has_callback());
+  const auto stale = command_.output().callback().session_command();
+  const auto old = worker_->active;
+  Type("u");
+  KeyPress(Key::BACKSPACE);
+  EXPECT_GT(worker_->submits, old);
+  const auto before = worker_->takes;
+  Fire(stale);
+  EXPECT_EQ(worker_->takes, before);
+}
+
+TEST_F(MitsumeEditTest, DeferredPreviewChainsToZenzAndReverts) {
+  Init(true);
+  cfg_.set_use_zenz_live_correction(true);
+  cfg_.set_use_zenz_synthetic_candidate(true);
+  cfg_.set_zenz_live_correction_min_key_length(2);
+  cfg_.set_zenz_live_correction_delay_msec(1000);
+  cfg_.set_session_keymap(config::Config::CUSTOM);
+  cfg_.set_custom_keymap_table(
+      "status\tkey\tcommand\n"
+      "ZenzConversion\tSpace\tRevertZenzToMozc\n");
+  session_->SetConfig(cfg_);
+  session_->SetKeyMapManager(std::make_shared<keymap::KeyMapManager>(cfg_));
+  SessionTestPeer peer(*session_);
+  worker_->busy = true;
+  Type("ai");
+  ASSERT_TRUE(command_.output().has_callback());
+  const auto preview = command_.output().callback().session_command();
+  EXPECT_FALSE(command_.output().zenz_live_correction_pending());
+  worker_->busy = false;
+  Fire(preview);
+  EXPECT_EQ(worker_->takes, 1);
+  EXPECT_PREEDIT("藍", command_);
+  ASSERT_TRUE(command_.output().zenz_live_correction_pending());
+  ZenzLiveResponse response;
+  response.ok = true;
+  response.value = "亜衣";
+  command_.Clear();
+  ASSERT_TRUE(peer.ApplyZenzLiveCorrectionResult(response, &command_));
+  EXPECT_PREEDIT("亜衣", command_);
+  Fire(preview);
+  EXPECT_PREEDIT("亜衣", command_);
+  KeyPress(Key::SPACE);
+  EXPECT_PREEDIT("藍", command_);
+  EXPECT_EQ(worker_->takes, 1);
 }
 
 TEST_F(SessionTest, MitsumeQuantityWaitsForKanaAndRespectsPrivateInput) {
@@ -14872,11 +15170,9 @@ TEST_F(SessionTest, MitsumeManualConversionRespectsInitiallyHiddenWindow) {
   EXPECT_SINGLE_SEGMENT("箸", command);
   EXPECT_FALSE(command.output().has_candidate_window());
   ASSERT_TRUE(MitsumeSpace(ctx, &session, &command));
-  EXPECT_SINGLE_SEGMENT("箸", command);
-  ASSERT_TRUE(command.output().has_candidate_window());
-  EXPECT_EQ(command.output().candidate_window().focused_index(), 0);
-  ASSERT_TRUE(MitsumeSpace(ctx, &session, &command));
   EXPECT_SINGLE_SEGMENT("橋", command);
+  ASSERT_TRUE(command.output().has_candidate_window());
+  EXPECT_EQ(command.output().candidate_window().focused_index(), 1);
   EXPECT_EQ(worker->takes, 1);
 }
 
@@ -15117,6 +15413,33 @@ TEST_F(SessionTest, MitsumeClickAndUndoUseOriginalIdWithCaretInComposition) {
   }
 }
 
+TEST_F(SessionTest, MitsumeUsesSavedModelAndBoundsOnlyExplicitSpace) {
+  for (bool medium : {false, true}) {
+    MockEngine engine;
+    auto converter = CreateMitsumeConverter(&engine);
+    auto worker = std::make_shared<FakeMitsumeWorker>();
+    Session session(engine, worker);
+    InitSessionToPrecomposition(&session);
+    auto config = MitsumeConfig();
+    EXPECT_EQ(config.mitsume_model(), config::Config::MITSUME_NANO);
+    if (medium) config.set_mitsume_model(config::Config::MITSUME_MEDIUM);
+    session.SetConfig(config);
+    session.SetKeyMapManager(std::make_shared<keymap::KeyMapManager>(config));
+    auto ctx = MitsumeContext();
+    commands::Command command;
+    InsertCharacterCharsWithContext("ai", ctx, &session, &command);
+    ASSERT_NE(worker->active, 0);
+    EXPECT_EQ(worker->last.model, medium ? mitsume::Model::kMedium
+                                        : mitsume::Model::kNano);
+    const auto start = mitsume::Worker::Clock::now();
+    ASSERT_TRUE(MitsumeSpace(ctx, &session, &command));
+    const auto budget = std::chrono::milliseconds(medium ? 120 : 35);
+    EXPECT_GE(worker->last_deadline, start + budget);
+    EXPECT_LE(worker->last_deadline, mitsume::Worker::Clock::now() + budget);
+    EXPECT_SINGLE_SEGMENT("藍", command);
+  }
+}
+
 TEST_F(SessionTest, MitsumeImmediateLiveDoesNotWaitOrRequeryOnSpace) {
   for (bool ready : {true, false}) {
     SCOPED_TRACE(ready);
@@ -15142,18 +15465,21 @@ TEST_F(SessionTest, MitsumeImmediateLiveDoesNotWaitOrRequeryOnSpace) {
           .WillOnce(DoAll(SetArgPointee<1>(segments), Return(true)));
     }
     InsertCharacterCharsWithContext("ai", ctx, &session, &command);
+    EXPECT_EQ(worker->last_deadline, mitsume::Worker::Deadline{});
     const auto submits = worker->submits;
     EXPECT_SINGLE_SEGMENT((ready ? "藍" : "愛"), command);
     worker->ready = true;
     ASSERT_TRUE(MitsumeSpace(ctx, &session, &command));
-    EXPECT_SINGLE_SEGMENT((ready ? "藍" : "愛"), command);
+    EXPECT_SINGLE_SEGMENT((ready ? "愛" : "藍"), command);
+    ASSERT_TRUE(command.output().has_candidate_window());
+    EXPECT_EQ(command.output().candidate_window().focused_index(), 1);
     EXPECT_EQ(worker->takes, 1);
     EXPECT_EQ(worker->submits, submits);
   }
 }
 
 TEST_F(SessionTest, MitsumeStaleContextAndLateResultNeverChangeTheList) {
-  for (int scenario = 0; scenario < 4; ++scenario) {
+  for (int scenario = 0; scenario < 5; ++scenario) {
     SCOPED_TRACE(scenario);
     MockEngine engine;
     auto converter = CreateMitsumeConverter(&engine);
@@ -15180,6 +15506,10 @@ TEST_F(SessionTest, MitsumeStaleContextAndLateResultNeverChangeTheList) {
         break;
       case 3:
         worker->ready = false;
+        break;
+      case 4:
+        config.set_mitsume_model(config::Config::MITSUME_MEDIUM);
+        session.SetConfig(config);
         break;
     }
     ExpectHashiConversion(*converter, session);
@@ -15328,9 +15658,9 @@ TEST_F(SessionTest, MitsumeIgnoresObsoleteZenzTimers) {
   EXPECT_SINGLE_SEGMENT("箸", command);
   ASSERT_TRUE(fire(stale));
   ASSERT_TRUE(MitsumeSpace(ctx, &session, &command));
-  EXPECT_SINGLE_SEGMENT("箸", command);
+  EXPECT_SINGLE_SEGMENT("橋", command);
   ASSERT_TRUE(command.output().has_candidate_window());
-  EXPECT_EQ(command.output().candidate_window().focused_index(), 0);
+  EXPECT_EQ(command.output().candidate_window().focused_index(), 1);
   EXPECT_EQ(worker->takes, 1);
 }
 
@@ -15427,7 +15757,7 @@ TEST_F(SessionTest, MitsumePreservesDeferredZenzSpaceReveal) {
   }
 }
 
-TEST_F(SessionTest, MitsumeDelayedLiveFirstSpaceOpensSecondMoves) {
+TEST_F(SessionTest, MitsumeDelayedLiveFirstSpaceAdvancesWithOrWithoutScores) {
   for (int delay : {35, 70, 228}) {
     for (bool ready : {true, false}) {
       SCOPED_TRACE(delay);
@@ -15460,10 +15790,7 @@ TEST_F(SessionTest, MitsumeDelayedLiveFirstSpaceOpensSecondMoves) {
       EXPECT_SINGLE_SEGMENT((ready ? "箸" : "橋"), command);
       worker->ready = true;
       ASSERT_TRUE(MitsumeSpace(ctx, &session, &command));
-      EXPECT_SINGLE_SEGMENT((ready ? "箸" : "橋"), command);
       ASSERT_TRUE(command.output().has_candidate_window());
-      EXPECT_EQ(command.output().candidate_window().focused_index(), 0);
-      ASSERT_TRUE(MitsumeSpace(ctx, &session, &command));
       EXPECT_SINGLE_SEGMENT((ready ? "橋" : "箸"), command);
       EXPECT_EQ(command.output().candidate_window().focused_index(), 1);
       EXPECT_EQ(worker->takes, 1);

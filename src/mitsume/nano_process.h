@@ -23,9 +23,11 @@ class NanoProcess final {
   NanoProcess& operator=(const NanoProcess&) = delete;
   ~NanoProcess() { Stop(); }
 
-  bool Start(const std::string& executable, const std::string& model_directory);
+  bool Start(const std::string& executable, const std::string& model_directory,
+             Model model = Model::kNano);
   bool Running();
-  std::shared_ptr<const Evidence> Convert(const Query& query);
+  std::shared_ptr<const Evidence> Convert(const Query& query,
+                                          const PublishForward& publish = {});
   void Stop();
 
  private:

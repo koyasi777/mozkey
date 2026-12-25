@@ -418,6 +418,12 @@ void ApplyMozkeyProductDefaults(Config* config) {
   if (!config->has_use_mitsume_unified_ranking()) {
     config->set_use_mitsume_unified_ranking(true);
   }
+#ifdef MOZKEY_MITSUME_DEFAULT_MEDIUM
+  // Only the product supplies a default. An explicit Nano is enum value 0.
+  if (!config->has_mitsume_model()) {
+    config->set_mitsume_model(Config::MITSUME_MEDIUM);
+  }
+#endif  // MOZKEY_MITSUME_DEFAULT_MEDIUM
 #endif  // MOZKEY_MITSUME_DEFAULT_ON
   if (!config->has_use_zenz_live_correction()) {
     config->set_use_zenz_live_correction(true);

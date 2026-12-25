@@ -310,7 +310,8 @@ class LexiconMenuTest : public RankingTest {
     key = "こう";
     auto& segment = *native->add_segment();
     Fill(segment, key, {"候"});
-    const char* alternatives[] = {"工", "口", "公", "港", "項", "高", "甲"};
+    const char* alternatives[] = {"工", "口", "公", "港", "項", "高", "甲", "幸",
+                                  "後", "交", "行", "更", "光", "講", "航"};
     for (int i = 0; i < blocked; ++i) {
       Fill(segment, key, {alternatives[i]});
       segment.mutable_candidate(i + 1)->ranking_constraints =
@@ -322,29 +323,30 @@ class LexiconMenuTest : public RankingTest {
   }
 };
 
-TEST_F(LexiconMenuTest, LexiconEligibleEighthSurfaceReachesScoring) {
-  MakeMenu(6);
+TEST_F(LexiconMenuTest, LexiconEligibleSixteenthSurfaceReachesScoring) {
+  MakeMenu(14);
   auto menu = Prepare();
   ASSERT_TRUE(menu);
   EXPECT_EQ(menu->surfaces(), (std::vector<std::string>{"候", "校"}));
 }
 
-TEST_F(LexiconMenuTest, LexiconNinthSurfaceDoesNotBackfill) {
-  MakeMenu(7);
+TEST_F(LexiconMenuTest, LexiconSeventeenthSurfaceDoesNotBackfill) {
+  MakeMenu(15);
   EXPECT_FALSE(Prepare());
   EXPECT_EQ(calls, 0);
 }
 
-TEST_F(RankingTest, CoalescesEquivalentSurfacesAndCapsAtEight) {
+TEST_F(RankingTest, CoalescesEquivalentSurfacesAndCapsAtSixteen) {
   auto& s = Hashi();
   for (const auto* text :
-       {"箸", "端", "端", "波止", "羽子", "波子", "土師", "梯", "嘴", "階"}) {
+       {"箸", "端", "端", "波止", "羽子", "波子", "土師", "梯", "嘴", "階",
+        "把持", "土師氏", "覇氏", "刃詞", "歯科", "はし", "ハシ"}) {
     Fill(s, "はし", {text});
     graph->Add({{"はし", text}});
   }
   auto m = Prepare();
   ASSERT_TRUE(m);
-  EXPECT_EQ(m->surfaces().size(), 8);
+  EXPECT_EQ(m->surfaces().size(), 16);
   EXPECT_EQ(m->surfaces()[0], "橋");
   EXPECT_EQ(m->surfaces()[2], "端");
 }

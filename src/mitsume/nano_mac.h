@@ -10,7 +10,7 @@
 
 namespace mozc::mitsume {
 
-std::shared_ptr<Worker> MakeNanoWorker();
+std::shared_ptr<Worker> MakeMitsumeWorker();
 
 }  // namespace mozc::mitsume
 

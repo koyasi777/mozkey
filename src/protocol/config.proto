@@ -469,6 +469,11 @@ message Config {
   // Never interpret an old experimental switch as consent for this feature.
   reserved 1411, 1412, 1413;
   optional bool use_mitsume_unified_ranking = 1414 [default = false];
+  enum MitsumeModel {
+    MITSUME_NANO = 0;
+    MITSUME_MEDIUM = 1;
+  }
+  optional MitsumeModel mitsume_model = 1415 [default = MITSUME_NANO];
 
   // Use asynchronous zenz live correction after normal live conversion.
   // Mozkey enables this by default in ConfigHandler.

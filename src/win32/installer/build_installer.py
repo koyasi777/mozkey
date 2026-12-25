@@ -207,6 +207,10 @@ def run_wix4(args) -> None:
       '-out', args.output,
       '-src', args.wxs_path,
   ]
+  if args.mitsume_medium:
+    if not args.mitsume_worker:
+      raise ValueError('Medium requires the shared Mitsume worker and Nano')
+    commands += ['-define', 'MitsumeMedium=1']
   if args.mitsume_worker:
     if branding != 'Mozc' or arch != 'x64' or args.enable_win_universal_installer:
       raise ValueError('Mitsume Nano requires a Mozc x64 installer')
@@ -239,6 +243,7 @@ def main():
   parser.add_argument('--mozc_tip64x', type=str)
   parser.add_argument('--custom_action', type=str)
   parser.add_argument('--mitsume_worker', type=str)
+  parser.add_argument('--mitsume_medium', action='store_true')
   parser.add_argument('--zenz_scorer', type=str)
   parser.add_argument('--zenz_llama_server', type=str)
   parser.add_argument('--zenz_model', type=str)

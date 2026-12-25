@@ -13,9 +13,9 @@ Platform-specific notices for bundled Zenz runtime and model files are maintaine
 These notices cover the bundled Zenz GGUF model, llama.cpp / ggml runtime
 components, and the local inference privacy note.
 
-### Mitsume Nano development builds
+### Mitsume development builds
 
-Only builds that opt into the Nano payload include the scoring worker and model.
+Development packages can include the CPU scoring worker and Nano. Medium is optional.
 Look under `mitsume/licenses/` on Windows or
 `Mozc.app/Contents/Resources/MitsumeRuntime/licenses/` on macOS.
 
@@ -27,6 +27,12 @@ Look under `mitsume/licenses/` on Windows or
   (Apache-2.0, sizumita). The adjacent `nano/` directory contains the original
   weights, configuration, vocabulary, LICENSE and README.md. The conversion
   dictionaries `lexicon.dict` and `english.dat` are excluded.
+- [Mitsume v1 Medium](https://huggingface.co/sizumita/mitsume-v1-medium/tree/45bda2ec1a10bc71b407940744a03b692f7b5fe8)
+  (Apache-2.0, sizumita). The `medium/` directory retains the original
+  configuration, vocabulary, LICENSE and README.md. In the direct Q8 x64 build
+  Mozkey contributors omit Pruner, convert 96 matrices to signed block-64 INT8
+  with F16 maxima and add a loader to `mitsume-ggml/cpp/direct_charlm_sme2.hpp`
+  in a private build copy. The original-weight build quantizes at load time.
 - [ggml](https://github.com/ggml-org/ggml/tree/4b326040f9303c302abf1ab9703261be2286b167)
   (MIT, the ggml authors). See `ggml-LICENSE.txt`.
 - On Apple Silicon, Mozkey changes the engine's CMake input to select a local

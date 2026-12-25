@@ -157,6 +157,41 @@ TEST_F(ConfigHandlerTest, Phase17NoPartialMigrationOrReactivation) {
   }
 }
 
+#if defined(MOZKEY_MITSUME_DEFAULT_ON) && defined(MOZKEY_MITSUME_DEFAULT_MEDIUM)
+constexpr auto kDefaultMitsumeModel = Config::MITSUME_MEDIUM;
+#else
+constexpr auto kDefaultMitsumeModel = Config::MITSUME_NANO;
+#endif
+
+TEST_F(ConfigHandlerTest, MitsumeModelIsIndependentOfOptInAndZenz) {
+  TempDirectory dir = testing::MakeTempDirectoryOrDie();
+  const auto path = FileUtil::JoinPath(dir.path(), "mitsume.db");
+  ConfigHandler::SetConfigFileNameForTesting(path);
+  ConfigHandler::Reload();
+  EXPECT_EQ(ConfigHandler::GetCopiedConfig().mitsume_model(), kDefaultMitsumeModel);
+  EXPECT_EQ(ConfigHandler::GetProductDefaultConfig().mitsume_model(),
+            kDefaultMitsumeModel);
+  EXPECT_FALSE(ConfigHandler::DefaultConfig().has_mitsume_model());
+
+  Config stored;
+  stored.set_use_mitsume_unified_ranking(false);
+  stored.set_use_zenz_live_correction(true);
+  const auto reload = [&](Config::MitsumeModel expected) {
+    ASSERT_OK(FileUtil::SetContents(path, stored.SerializeAsString()));
+    ConfigHandler::Reload();
+    const auto loaded = ConfigHandler::GetCopiedConfig();
+    EXPECT_EQ(loaded.mitsume_model(), expected);
+    EXPECT_FALSE(loaded.use_mitsume_unified_ranking());
+    EXPECT_TRUE(loaded.use_zenz_live_correction());
+  };
+  reload(kDefaultMitsumeModel);
+  for (auto model : {Config::MITSUME_NANO, Config::MITSUME_MEDIUM}) {
+    stored.set_mitsume_model(model);
+    reload(model);
+    EXPECT_TRUE(ConfigHandler::GetCopiedConfig().has_mitsume_model());
+  }
+}
+
 TEST_F(ConfigHandlerTest, Phase13FreshProfileHasEmptyCatalog) {
   TempDirectory dir = testing::MakeTempDirectoryOrDie();
   ConfigHandler::SetConfigFileNameForTesting(FileUtil::JoinPath(dir.path(), "new.db"));
@@ -461,6 +496,9 @@ constexpr bool kExpectMitsume = false;
 #endif
 
 void SetMozkeyProductDefaultsForTesting(Config* config) {
+  if (kDefaultMitsumeModel == Config::MITSUME_MEDIUM) {
+    config->set_mitsume_model(kDefaultMitsumeModel);
+  }
   if (kExpectMitsume) {
     config->set_use_mitsume_unified_ranking(true);
   }
@@ -502,6 +540,7 @@ void SetMozkeyProductDefaultsForTesting(Config* config) {
 }
 
 void ExpectMozkeyProductDefaults(const Config& config) {
+  EXPECT_EQ(config.mitsume_model(), kDefaultMitsumeModel);
   EXPECT_EQ(config.has_use_mitsume_unified_ranking(), kExpectMitsume);
   EXPECT_EQ(config.use_mitsume_unified_ranking(), kExpectMitsume);
   EXPECT_TRUE(config.use_live_conversion());

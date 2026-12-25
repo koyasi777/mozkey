@@ -181,6 +181,13 @@
       <ComponentRef Id="Mitsumenano_config_json" />
       <ComponentRef Id="Mitsumenano_model_safetensors" />
       <ComponentRef Id="Mitsumenano_vocab_json" />
+      <?ifdef MitsumeMedium ?>
+      <ComponentRef Id="Mitsumemedium_LICENSE" />
+      <ComponentRef Id="Mitsumemedium_README_md" />
+      <ComponentRef Id="Mitsumemedium_config_json" />
+      <ComponentRef Id="Mitsumemedium_model_safetensors" />
+      <ComponentRef Id="Mitsumemedium_vocab_json" />
+      <?endif ?>
       <ComponentRef Id="Mitsumelicenses_mitsume_LICENSE_txt" />
       <ComponentRef Id="Mitsumelicenses_ggml_LICENSE_txt" />
       <ComponentRef Id="MitsumeNotices" />
@@ -325,7 +332,7 @@
 
         <?ifdef MitsumeDir ?>
         <Component Id="Mitsumemozkey_mitsume_worker_exe">
-          <File Id="Mitsumemozkey_mitsume_worker_exe_File" Name="mozkey_mitsume_worker.exe" DiskId="1" Source="$(var.MitsumeDir)\mozkey_mitsume_worker_direct_v2.exe" Vital="yes" KeyPath="yes" />
+          <File Id="Mitsumemozkey_mitsume_worker_exe_File" Name="mozkey_mitsume_worker.exe" DiskId="1" Source="$(var.MitsumeDir)\mozkey_mitsume_worker_direct_16.exe" Vital="yes" KeyPath="yes" />
         </Component>
         <Directory Id="MitsumeBinDir" Name="mitsume">
           <Directory Id="MitsumeNanoDir" Name="nano">
@@ -345,6 +352,25 @@
               <File Id="Mitsumenano_vocab_json_File" Name="vocab.json" DiskId="1" Source="$(var.MitsumeDir)\nano\vocab.json" Vital="yes" KeyPath="yes" />
             </Component>
           </Directory>
+          <?ifdef MitsumeMedium ?>
+          <Directory Id="MitsumeMediumDir" Name="medium">
+            <Component Id="Mitsumemedium_LICENSE">
+              <File Id="Mitsumemedium_LICENSE_File" Name="LICENSE" DiskId="1" Source="$(var.MitsumeDir)\medium\LICENSE" Vital="yes" KeyPath="yes" />
+            </Component>
+            <Component Id="Mitsumemedium_README_md">
+              <File Id="Mitsumemedium_README_md_File" Name="README.md" DiskId="1" Source="$(var.MitsumeDir)\medium\README.md" Vital="yes" KeyPath="yes" />
+            </Component>
+            <Component Id="Mitsumemedium_config_json">
+              <File Id="Mitsumemedium_config_json_File" Name="config.json" DiskId="1" Source="$(var.MitsumeDir)\medium\config.json" Vital="yes" KeyPath="yes" />
+            </Component>
+            <Component Id="Mitsumemedium_model_safetensors">
+              <File Id="Mitsumemedium_model_safetensors_File" Name="model.safetensors" DiskId="1" Source="$(var.MitsumeDir)\medium\model.safetensors" Vital="yes" KeyPath="yes" />
+            </Component>
+            <Component Id="Mitsumemedium_vocab_json">
+              <File Id="Mitsumemedium_vocab_json_File" Name="vocab.json" DiskId="1" Source="$(var.MitsumeDir)\medium\vocab.json" Vital="yes" KeyPath="yes" />
+            </Component>
+          </Directory>
+          <?endif ?>
           <Directory Id="MitsumeLicensesDir" Name="licenses">
             <Component Id="MitsumeNotices">
               <File Id="MitsumeNoticesFile" Name="Mitsume-notices.txt" DiskId="1" Source="$(var.MitsumeDir)\licenses\Mitsume-notices.txt" Vital="yes" KeyPath="yes" />

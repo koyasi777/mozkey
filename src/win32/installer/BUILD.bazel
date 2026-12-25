@@ -90,6 +90,16 @@ config_setting(
     visibility = ["//config:__pkg__"],
 )
 
+config_setting(
+    name = "with_mitsume_medium",
+    constraint_values = [
+        "@platforms//cpu:x86_64",
+        "@platforms//os:windows",
+    ],
+    define_values = {"mozkey_mitsume_medium": "1"},
+    visibility = ["//config:__pkg__"],
+)
+
 genrule(
     name = "installer",
     srcs = [
@@ -117,13 +127,22 @@ genrule(
             "mitsume/licenses/Mitsume-notices.txt",
             "mitsume/licenses/ggml-LICENSE.txt",
             "mitsume/licenses/mitsume-LICENSE.txt",
-            # Earlier V2 workers still require lexicon.dict at startup.
-            "mitsume/mozkey_mitsume_worker_direct_v2.exe",
+            # Do not package a legacy worker limited to eight surfaces.
+            "mitsume/mozkey_mitsume_worker_direct_16.exe",
             "mitsume/nano/LICENSE",
             "mitsume/nano/README.md",
             "mitsume/nano/config.json",
             "mitsume/nano/model.safetensors",
             "mitsume/nano/vocab.json",
+        ],
+        "//conditions:default": [],
+    }) + select({
+        ":with_mitsume_medium": [
+            "mitsume/medium/LICENSE",
+            "mitsume/medium/README.md",
+            "mitsume/medium/config.json",
+            "mitsume/medium/model.safetensors",
+            "mitsume/medium/vocab.json",
         ],
         "//conditions:default": [],
     }) + select({
@@ -157,7 +176,10 @@ genrule(
         "--branding=" + BRANDING,
         "--vs_install_dir=\"%BAZEL_VC%\"",
     ]) + select({
-        ":with_mitsume_nano": " --mitsume_worker=$(location :mitsume/mozkey_mitsume_worker_direct_v2.exe)",
+        ":with_mitsume_nano": " --mitsume_worker=$(location :mitsume/mozkey_mitsume_worker_direct_16.exe)",
+        "//conditions:default": "",
+    }) + select({
+        ":with_mitsume_medium": " --mitsume_medium",
         "//conditions:default": "",
     }) + select({
         ":build_arm64_binaries": " " + " ".join([

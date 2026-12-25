@@ -36,6 +36,26 @@ Default: 700 ms (0.7 seconds).</source>
 初期値は 700 ms（0.7 秒）です。</translation>
     </message>
     <message>
+        <source>Mitsume model</source>
+        <translation>Mitsume のモデル</translation>
+    </message>
+    <message>
+        <source>Nano (faster)</source>
+        <translation>Nano（速度優先）</translation>
+    </message>
+    <message>
+        <source>Medium (higher accuracy)</source>
+        <translation>Medium（精度優先）</translation>
+    </message>
+    <message>
+        <source>Medium (not installed)</source>
+        <translation>Medium（未インストール）</translation>
+    </message>
+    <message>
+        <source>Medium uses more memory and may take longer on the first press of Space. Both models run locally.</source>
+        <translation>Medium はメモリを多く使い、最初の Space で変換に時間がかかる場合があります。どちらも端末内で動作します。</translation>
+    </message>
+    <message>
         <source>Use Mitsume to improve how Mozc interprets context</source>
         <translation>Mitsume で Mozc の文脈判断を強化する</translation>
     </message>

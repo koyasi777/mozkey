@@ -42,12 +42,15 @@ bool MacNanoEnabled() {
 #endif
 }
 
-MacRuntime InstalledMacRuntime() {
+MacRuntime InstalledMacRuntime(bool medium) {
   if (!MacNanoEnabled()) return {};
+#ifndef MOZKEY_MACOS_MITSUME_MEDIUM
+  if (medium) return {};
+#endif
   const std::string resources = SystemUtil::GetServerDirectory();
   const std::string root = resources + "/MitsumeRuntime";
   const std::string worker = root + "/mozkey_mitsume_worker";
-  const std::string nano = root + "/nano";
+  const std::string model = root + (medium ? "/medium" : "/nano");
   // Check each component without following links. Only the OSS bundle at
   // its fixed system location may provide code or data.
   const std::string app = "/Library/Input Methods/Mozc.app";
@@ -59,12 +62,12 @@ MacRuntime InstalledMacRuntime() {
     return {};
   }
   if (!Trusted(worker, false) || ::access(worker.c_str(), X_OK) != 0 ||
-      !Trusted(nano, true) || !Trusted(nano + "/config.json", false) ||
-      !Trusted(nano + "/vocab.json", false) ||
-      !Trusted(nano + "/model.safetensors", false)) {
+      !Trusted(model, true) || !Trusted(model + "/config.json", false) ||
+      !Trusted(model + "/vocab.json", false) ||
+      !Trusted(model + "/model.safetensors", false)) {
     return {};
   }
-  return {worker, nano};
+  return {worker, model};
 }
 
 }  // namespace mozc::mitsume

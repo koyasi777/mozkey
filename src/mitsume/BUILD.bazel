@@ -64,6 +64,9 @@ mozc_cc_library(
     local_defines = select({
         "//mac/installer/mitsume_runtime:enabled": ["MOZKEY_MACOS_MITSUME"],
         "//conditions:default": [],
+    }) + select({
+        "//mac/installer/mitsume_runtime:with_medium": ["MOZKEY_MACOS_MITSUME_MEDIUM"],
+        "//conditions:default": [],
     }),
     target_compatible_with = ["@platforms//os:macos"],
     visibility = [

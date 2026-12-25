@@ -42,7 +42,7 @@ def signature(path):
                    check=True)
 
 
-def inspect_package(expanded, probe, zenz):
+def inspect_package(expanded, probe, zenz, medium=False):
     arch = platform.machine()
     app = one(expanded, "Mozc.app")
     require(app.parts[-3:] == ("Library", "Input Methods", "Mozc.app"), "Unexpected app path")
@@ -64,9 +64,12 @@ def inspect_package(expanded, probe, zenz):
             "Expected the versioned installable preflight")
     resources = app / "Contents/Resources"
     runtime = resources / "MitsumeRuntime"
+    layout = {mw.WORKER, "nano", "licenses"}
+    if medium:
+        layout.add("medium")
     require(not runtime.is_symlink() and {p.name for p in runtime.iterdir()} ==
-            {mw.WORKER, "nano", "licenses"}, "Unexpected runtime layout")
-    validate_assets(runtime)
+            layout, "Unexpected runtime layout")
+    validate_assets(runtime, medium=medium)
     worker = runtime / mw.WORKER
     require(not worker.is_symlink() and worker.is_file() and worker.stat().st_mode & 0o111,
             "Worker is not an executable file")
@@ -94,6 +97,9 @@ def inspect_package(expanded, probe, zenz):
     # The test binary calls the same C++ spawn, framing and request validator
     # as MozcConverter. No connection to a running input method is needed.
     subprocess.run([str(probe), str(worker), str(runtime / "nano")], timeout=15, check=True)
+    if medium:
+        subprocess.run([str(probe), str(worker), str(runtime / "medium"), "--medium"],
+                       timeout=15, check=True)
     print(f"MACOS_MITSUME_PACKAGE=PASS Arch={arch} Version={version} Zenz={zenz}")
     print(f"PackagedWorkerSHA256={digest(worker)}")
 
@@ -161,9 +167,10 @@ def main():
     parser.add_argument("--installed", action="store_true")
     parser.add_argument("probe", type=Path)
     parser.add_argument("--zenz", action="store_true")
+    parser.add_argument("--medium", action="store_true")
     args = parser.parse_args()
     if args.installed:
-        if args.pkg or args.zenz:
+        if args.pkg or args.zenz or args.medium:
             parser.error("--installed accepts only a probe path")
         inspect_installed(args.probe.resolve())
         return
@@ -173,7 +180,7 @@ def main():
         expanded = Path(temp).resolve() / "expanded"
         subprocess.run(["/usr/sbin/pkgutil", "--expand-full", str(args.pkg), str(expanded)],
                        check=True)
-        inspect_package(expanded, args.probe.resolve(), args.zenz)
+        inspect_package(expanded, args.probe.resolve(), args.zenz, args.medium)
     print(f"PackageSHA256={digest(args.pkg)}")
 
 

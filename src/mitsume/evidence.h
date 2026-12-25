@@ -11,7 +11,7 @@
 
 namespace mozc::mitsume {
 
-inline constexpr size_t kMaxPaths = 8;
+inline constexpr size_t kMaxPaths = 16;
 inline constexpr size_t kMaxReading = 64;
 inline constexpr size_t kMaxLeftContext = 24;
 
