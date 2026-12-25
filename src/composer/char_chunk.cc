@@ -31,6 +31,7 @@
 
 #include <cstddef>
 #include <memory>
+#include <optional>
 #include <string>
 #include <tuple>
 #include <utility>
@@ -369,8 +370,16 @@ std::string CharChunk::RestoreDisplayAmbiguousResultFallback(
   return replay_input;
 }
 
+size_t CharChunk::ResolvedLength() const {
+  // Unlike prediction trimming, never include an identity rule or an
+  // ambiguous result. Only conversion_ predates the pending spelling.
+  if (conversion_.empty()) return 0;
+  return Util::CharsLen(Transliterate(Transliterators::LOCAL, "",
+                                      DeleteSpecialKeys(conversion_)));
+}
+
 std::pair<bool, std::string> CharChunk::AddInputInternal(
-    absl::string_view input) {
+    absl::string_view input, std::optional<size_t>* rewrite_from) {
   constexpr bool kLoop = true;
   constexpr bool kNoLoop = false;
 
@@ -378,6 +387,13 @@ std::pair<bool, std::string> CharChunk::AddInputInternal(
   bool fixed = false;
   std::string key = absl::StrCat(pending_, input);
   const Entry* entry = table_->LookUpPrefix(key, &used_key_length, &fixed);
+  // If only pending_ matched, it resolves on its own (e.g. n then .).
+  // A combined rule, or replay of an earlier fallback, can replace it.
+  if (rewrite_from && !pending_.empty() &&
+      (used_key_length > pending_.size() ||
+       (!entry && HasDisplayAmbiguousResultFallback()))) {
+    *rewrite_from = ResolvedLength();
+  }
   local_length_cache_ = std::string::npos;
 
   if (entry == nullptr) {
@@ -503,16 +519,19 @@ std::pair<bool, std::string> CharChunk::AddInputInternal(
   return {kLoop, std::string(input)};
 }
 
-void CharChunk::AddInput(std::string* input) {
+void CharChunk::AddInput(std::string* input,
+                         std::optional<size_t>* rewrite_from) {
   std::string tmp = *input;
   bool loop = true;
   while (loop) {
-    std::tie(loop, tmp) = AddInputInternal(tmp);
+    std::tie(loop, tmp) = AddInputInternal(tmp, rewrite_from);
+    rewrite_from = nullptr;
   }
   *input = std::move(tmp);
 }
 
-void CharChunk::AddInputAndConvertedChar(CompositionInput* input) {
+void CharChunk::AddInputAndConvertedChar(CompositionInput* input,
+                                         std::optional<size_t>* rewrite_from) {
   local_length_cache_ = std::string::npos;
 
   if (input->is_asis()) {
@@ -554,6 +573,9 @@ void CharChunk::AddInputAndConvertedChar(CompositionInput* input) {
     return;
   }
 
+  if (rewrite_from && !pending_.empty() && key_length > pending_.size()) {
+    *rewrite_from = ResolvedLength();
+  }
   // The whole input string was used.
   if (key_length == key_input.size()) {
     raw_.append(input->raw());
@@ -610,17 +632,18 @@ bool CharChunk::ShouldInsertNewChunk(const CompositionInput& input) const {
   return false;
 }
 
-void CharChunk::AddCompositionInput(CompositionInput* input) {
+void CharChunk::AddCompositionInput(CompositionInput* input,
+                                    std::optional<size_t>* rewrite_from) {
   local_length_cache_ = std::string::npos;
   if (!input->conversion().empty()) {
-    AddInputAndConvertedChar(input);
+    AddInputAndConvertedChar(input, rewrite_from);
     return;
   }
 
   if (ShouldInsertNewChunk(*input)) {
     return;
   }
-  AddInput(input->mutable_raw());
+  AddInput(input->mutable_raw(), rewrite_from);
 }
 
 void CharChunk::SetTransliterator(

@@ -40,6 +40,7 @@
 #include <mutex>
 #include <string>
 #include <thread>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -12052,6 +12053,36 @@ TEST_F(LiveBackspaceTest, SubmitAndUndoHoldExactlyTheVisiblePrefix) {
   EXPECT_FALSE(cmd_.output().has_callback());
 }
 
+TEST_F(LiveBackspaceTest, PunctuationKeepsTextBeyondLiteralParticle) {
+  cfg_.set_use_direct_commit(true);
+  cfg_.set_direct_commit_key(config::Config::DIRECT_COMMIT_KUTEN);
+  session_->SetConfig(cfg_);
+  InsertCharacterChars("kyouhahonwoyomu", session_.get(), &cmd_);
+  ASSERT_TRUE(cmd_.output().has_callback());
+  Segments segments;
+  for (const auto& [key, value] : {std::pair{"きょう", "今日"},
+                                   {"は", "は"},
+                                   {"ほん", "本"},
+                                   {"を", "を"},
+                                   {"よむ", "読む"}}) {
+    auto* segment = segments.add_segment();
+    segment->set_key(key);
+    AddCandidate(key, value, segment);
+  }
+  EXPECT_CALL(*backend_, StartConversion(_, _))
+      .WillOnce(DoAll(SetArgPointee<1>(segments), Return(true)));
+  ASSERT_NO_FATAL_FAILURE(Apply(cmd_.output().callback().session_command()));
+  ASSERT_EQ(GetComposition(cmd_), "今日は本を読む");
+  ASSERT_NO_FATAL_FAILURE(Erase("今日は本をよ", 875));
+
+  InsertCharacterChars("mimasen", session_.get(), &cmd_);
+  ASSERT_TRUE(cmd_.output().live_conversion_pending());
+  ASSERT_EQ(GetComposition(cmd_), "今日は本をよみませｎ");
+  ASSERT_TRUE(SendKey(".", session_.get(), &cmd_));
+  EXPECT_RESULT_AND_KEY("今日は本をよみません。", "きょうはほんをよみません。",
+                        cmd_);
+}
+
 TEST_F(LiveBackspaceTest, OnlyLastTimerCanResume) {
   ASSERT_NO_FATAL_FAILURE(Start("とうきょうに", "東京に", "とうきょう", "東京"));
   Erase("東京", 0);
@@ -12273,6 +12304,1518 @@ TEST_F(LiveBackspaceTest, PrivateCallbackDoesNotRestartConversion) {
   EXPECT_EQ(session_->context().state(), ImeContext::COMPOSITION);
   EXPECT_FALSE(cmd_.output().has_callback());
   EXPECT_FALSE(cmd_.output().has_result());
+}
+
+// Only the converter's segmentation is fixed. All editing, delayed conversion,
+// presentation, submission and Undo run through normal session commands.
+class PendingDisplayCommitTest : public SessionTest {
+ protected:
+  void SetUp() override {
+    SessionTest::SetUp();
+    converter_ = CreateEngineConverterMock(&engine_);
+    session_ = std::make_unique<Session>(engine_);
+    InitSessionToPrecomposition(session_.get());
+    commands::Capability capability;
+    capability.set_text_deletion(commands::Capability::DELETE_PRECEDING_TEXT);
+    session_->set_client_capability(capability);
+
+    auto cfg = config::ConfigHandler::GetProductDefaultConfig();
+    cfg.set_preedit_method(config::Config::ROMAN);
+    cfg.set_shift_key_mode_switch(config::Config::ASCII_INPUT_MODE);
+    cfg.set_use_auto_conversion(false);
+    cfg.set_use_direct_commit(true);
+    cfg.set_direct_commit_key(config::Config::DIRECT_COMMIT_KUTEN |
+                              config::Config::DIRECT_COMMIT_MIDDLE_DOT);
+    cfg.set_use_live_conversion(true);
+    cfg.set_live_conversion_delay_msec(228);
+    cfg.set_live_conversion_min_key_length(2);
+    cfg.set_use_mitsume_unified_ranking(false);
+    cfg.set_use_zenz_live_correction(true);
+    cfg.set_zenz_live_correction_min_key_length(6);
+    cfg.set_defer_live_conversion_display_until_zenz_result(true);
+    cfg.set_use_history_suggest(false);
+    cfg.set_use_dictionary_suggest(false);
+    cfg.set_enable_english_input_exceptions(true);
+    cfg.clear_english_input_exceptions();
+    using Rule = config::Config::EnglishInputException;
+    const auto add = [&](const char* key, const char* value) {
+      auto* rule = cfg.add_english_input_exceptions();
+      rule->set_input(key);
+      rule->set_preferred(value);
+      rule->set_enabled(true);
+      rule->set_behavior(Rule::AUTO_ASCII);
+      return rule;
+    };
+    add("github", "GitHub");
+    add("githubactions", "GitHub Actions");
+    add("golang", "Go");
+    add("chrome", "Chrome");
+    add("chromeos", "ChromeOS")->set_behavior(Rule::CANDIDATE_ONLY);
+    session_->SetConfigSnapshot(std::make_shared<const config::Config>(cfg));
+    auto table = std::make_shared<composer::Table>();
+    ASSERT_TRUE(table->InitializeWithRequestAndConfig(
+        commands::Request::default_instance(), cfg));
+    session_->SetTable(table);
+    EXPECT_CALL(*converter_, FinishConversion(_, _)).Times(0);
+    EXPECT_CALL(*converter_, RevertConversion(_)).Times(0);
+  }
+
+  void Apply(commands::SessionCommand timer) {
+    cmd_.Clear();
+    cmd_.mutable_input()->set_type(commands::Input::SEND_COMMAND);
+    *cmd_.mutable_input()->mutable_command() = std::move(timer);
+    ASSERT_TRUE(session_->SendCommand(&cmd_));
+  }
+
+  void ComposeJapanese(absl::string_view tail) {
+    // First show 今日はs. At "sh" the six-character reading enters the
+    // deferred path. The "i" then rewrites "sh", leaving only 今日は reusable.
+    for (const auto& [input, suffix] :
+         {std::pair{"kyouhas", "s"}, std::pair{"h", "sh"}}) {
+      InsertCharacterChars(input, session_.get(), &cmd_);
+      ASSERT_EQ(cmd_.output().callback().session_command().type(),
+                commands::SessionCommand::APPLY_LIVE_CONVERSION);
+      Segments segments;
+      auto* first = segments.add_segment();
+      first->set_key("きょうは");
+      AddCandidate("きょうは", "今日は", first);
+      auto* last = segments.add_segment();
+      last->set_key(suffix);
+      AddCandidate(suffix, suffix, last);
+      EXPECT_CALL(*converter_, StartConversion(_, _))
+          .WillOnce(DoAll(SetArgPointee<1>(segments), Return(true)));
+      ASSERT_NO_FATAL_FAILURE(
+          Apply(cmd_.output().callback().session_command()));
+    }
+    ASSERT_TRUE(cmd_.output().zenz_live_correction_pending());
+    InsertCharacterChars(tail, session_.get(), &cmd_);
+    ASSERT_TRUE(cmd_.output().live_conversion_pending());
+    ASSERT_GT(cmd_.output().preedit().segment_size(), 0);
+    ASSERT_TRUE(cmd_.output().preedit().segment(0).is_stable_mozc_clause());
+  }
+
+  void ExpectSubmitAndUndo(absl::string_view shown, absl::string_view reading) {
+    ASSERT_TRUE(cmd_.output().live_conversion_pending());
+    ASSERT_EQ(GetComposition(cmd_), shown);
+    const auto timer = cmd_.output().callback().session_command();
+    const auto cursor = cmd_.output().preedit().cursor();
+    ASSERT_TRUE(SendKey("Enter", session_.get(), &cmd_));
+    EXPECT_RESULT(shown, cmd_);
+    EXPECT_EQ(cmd_.output().result().key(), reading);
+    EXPECT_FALSE(cmd_.output().has_preedit());
+    cmd_.Clear();
+    ASSERT_TRUE(session_->Undo(&cmd_));
+    ASSERT_TRUE(cmd_.output().has_deletion_range());
+    EXPECT_EQ(cmd_.output().deletion_range().offset(),
+              -static_cast<int>(Util::CharsLen(shown)));
+    EXPECT_EQ(cmd_.output().deletion_range().length(), Util::CharsLen(shown));
+    EXPECT_EQ(GetComposition(cmd_), shown);
+    EXPECT_EQ(cmd_.output().preedit().cursor(), cursor);
+    ASSERT_TRUE(cmd_.output().live_conversion_pending());
+    ASSERT_TRUE(cmd_.output().has_callback());
+    EXPECT_NE(
+        cmd_.output().callback().session_command().live_conversion_generation(),
+        timer.live_conversion_generation());
+    ASSERT_NO_FATAL_FAILURE(Apply(timer));
+    EXPECT_EQ(GetComposition(cmd_), shown);
+    ASSERT_TRUE(SendKey("Enter", session_.get(), &cmd_));
+    EXPECT_RESULT(shown, cmd_);
+  }
+
+  MockEngine engine_;
+  std::shared_ptr<MockConverter> converter_;
+  std::unique_ptr<Session> session_;
+  commands::Command cmd_;
+};
+
+TEST_F(PendingDisplayCommitTest, SubmitAfterRomanRewrite) {
+  ASSERT_NO_FATAL_FAILURE(ComposeJapanese("igotodesu"));
+  EXPECT_CALL(*converter_, StartConversion(_, _)).Times(0);
+  ExpectSubmitAndUndo("今日はしごとです", "きょうはしごとです");
+}
+
+TEST_F(PendingDisplayCommitTest, PunctuationAfterRomanRewrite) {
+  ASSERT_NO_FATAL_FAILURE(ComposeJapanese("igotodesu"));
+  ASSERT_EQ(GetComposition(cmd_), "今日はしごとです");
+  ASSERT_TRUE(SendKey(".", session_.get(), &cmd_));
+  EXPECT_RESULT("今日はしごとです。", cmd_);
+  EXPECT_EQ(cmd_.output().result().key(), "きょうはしごとです。");
+  EXPECT_FALSE(cmd_.output().has_preedit());
+}
+
+TEST_F(PendingDisplayCommitTest, PunctuationResolvesRomanTailOnlyOnce) {
+  ASSERT_NO_FATAL_FAILURE(ComposeJapanese("igoton"));
+  ASSERT_EQ(GetComposition(cmd_), "今日はしごとｎ");
+  ASSERT_TRUE(SendKey(".", session_.get(), &cmd_));
+  EXPECT_RESULT("今日はしごとん。", cmd_);
+}
+
+TEST_F(PendingDisplayCommitTest, RomanRuleConsumesPendingLetterAndSlash) {
+  ASSERT_NO_FATAL_FAILURE(ComposeJapanese("igotoz"));
+  ASSERT_EQ(GetComposition(cmd_), "今日はしごとｚ");
+  ASSERT_TRUE(SendKey("/", session_.get(), &cmd_));
+  EXPECT_RESULT("今日はしごと・", cmd_);
+}
+
+TEST_F(PendingDisplayCommitTest, NonTriggerRomanResultStaysEditable) {
+  ASSERT_NO_FATAL_FAILURE(ComposeJapanese("igotoz"));
+  ASSERT_TRUE(SendKey(".", session_.get(), &cmd_));
+  EXPECT_FALSE(cmd_.output().has_result());
+  EXPECT_EQ(GetComposition(cmd_), "今日はしごと…");
+}
+
+TEST_F(PendingDisplayCommitTest, ShiftAsciiStartsNextComposition) {
+  ASSERT_NO_FATAL_FAILURE(ComposeJapanese("igotodesu"));
+  ASSERT_TRUE(SendKey("A", session_.get(), &cmd_));
+  EXPECT_RESULT("今日はしごとです", cmd_);
+  EXPECT_PREEDIT("A", cmd_);
+  EXPECT_EQ(cmd_.output().mode(), commands::HALF_ASCII);
+}
+
+TEST_F(PendingDisplayCommitTest, IncompatiblePrefixDoesNotSubmitOrLearn) {
+  InsertCharacterChars("github", session_.get(), &cmd_);
+  ASSERT_EQ(GetComposition(cmd_), "GitHub");
+  ASSERT_TRUE(cmd_.output().live_conversion_pending());
+
+  // Fault injection only: no ordinary key sequence should leave an unrelated
+  // stable prefix in a pending composition. Never accept the hidden result.
+  SessionTestPeer peer(*session_);
+  peer.live_conversion_key_() = "きょう";
+  peer.live_conversion_preedit_() = "きょう";
+  peer.live_conversion_value_() = "今日";
+  auto* segment = peer.live_conversion_preedit_output_().add_segment();
+  segment->set_key("きょう");
+  segment->set_value("今日");
+  segment->set_annotation(commands::Preedit::Segment::UNDERLINE);
+
+  EXPECT_CALL(*converter_, StartConversion(_, _)).Times(0);
+  ASSERT_TRUE(SendKey("Enter", session_.get(), &cmd_));
+  EXPECT_TRUE(cmd_.output().consumed());
+  EXPECT_FALSE(cmd_.output().has_result());
+  EXPECT_EQ(GetComposition(cmd_), "GitHub");
+  EXPECT_FALSE(cmd_.output().live_conversion_pending());
+  EXPECT_EQ(session_->context().state(), ImeContext::COMPOSITION);
+}
+
+TEST_F(PendingDisplayCommitTest, SubmitPreferredEnglishAndUndo) {
+  EXPECT_CALL(*converter_, StartConversion(_, _)).Times(0);
+  for (const auto& [raw, shown] :
+       std::vector<std::pair<std::string, std::string>>{
+           {"github", "GitHub"},
+           {"githubactions", "GitHub Actions"},
+           {"golang", "Go"}}) {
+    SCOPED_TRACE(raw);
+    InsertCharacterChars(raw, session_.get(), &cmd_);
+    ASSERT_NO_FATAL_FAILURE(ExpectSubmitAndUndo(shown, raw));
+  }
+}
+
+TEST_F(PendingDisplayCommitTest, PunctuationPreservesPreviousEnglishRule) {
+  EXPECT_CALL(*converter_, StartConversion(_, _)).Times(0);
+  InsertCharacterChars("github", session_.get(), &cmd_);
+  ASSERT_EQ(GetComposition(cmd_), "GitHub");
+  ASSERT_TRUE(SendKey(".", session_.get(), &cmd_));
+  EXPECT_RESULT("GitHub．", cmd_);
+  EXPECT_EQ(cmd_.output().result().key(), "github.");
+
+  // A new punctuation key must not lift the candidate-only veto for "chromeos".
+  InsertCharacterChars("chromeos", session_.get(), &cmd_);
+  ASSERT_EQ(GetComposition(cmd_), "chromeおｓ");
+  ASSERT_TRUE(SendKey(".", session_.get(), &cmd_));
+  EXPECT_RESULT("chromeおｓ．", cmd_);
+}
+
+// Exercise the same table and callbacks a desktop client uses. Only the
+// converter responses are fixed so the tests do not depend on dictionary cost.
+class RomanDirectCommitTest : public PendingDisplayCommitTest {
+ protected:
+  void Configure(bool live = true, bool zenz = false) {
+    auto cfg = session_->context().GetConfig();
+    cfg.set_use_live_conversion(live);
+    cfg.set_use_zenz_live_correction(zenz);
+    cfg.set_zenz_live_correction_min_key_length(2);
+    cfg.set_defer_live_conversion_display_until_zenz_result(false);
+    cfg.set_use_zenz_feedback_recording(false);
+    cfg.set_use_zenz_mozc_history_learning(false);
+    cfg.set_direct_commit_key(config::Config::DIRECT_COMMIT_KUTEN |
+                              config::Config::DIRECT_COMMIT_MIDDLE_DOT |
+                              config::Config::DIRECT_COMMIT_QUESTION_MARK |
+                              config::Config::DIRECT_COMMIT_CLOSE_BRACKET);
+    session_->SetConfigSnapshot(std::make_shared<const config::Config>(cfg));
+    auto table = std::make_shared<composer::Table>();
+    ASSERT_TRUE(table->InitializeWithRequestAndConfig(
+        commands::Request::default_instance(), cfg));
+    table->AddRule(";", "！？", "");
+    table->AddRule("..", "。", "");
+    table->AddRule(":", "です。", "");
+    table->AddRule("zx", "。", "");
+    table->AddRule("jv", "。」", "");
+    table->AddRuleWithAttributes("q", "。", "",
+                                 composer::DISPLAY_AMBIGUOUS_RESULT);
+    table->AddRule("qa", "あ", "");
+    table->AddRule("=", "。", "k");
+    session_->SetTable(table);
+  }
+
+  void ShowLive(
+      absl::string_view input,
+      const std::vector<std::pair<std::string, std::string>>& candidates,
+      absl::string_view visible = {}) {
+    InsertCharacterChars(input, session_.get(), &cmd_);
+    ASSERT_EQ(cmd_.output().callback().session_command().type(),
+              commands::SessionCommand::APPLY_LIVE_CONVERSION);
+    Segments segments;
+    std::string shown;
+    for (const auto& [key, value] : candidates) {
+      auto* segment = segments.add_segment();
+      segment->set_key(key);
+      AddCandidate(key, value, segment);
+      shown.append(value);
+    }
+    EXPECT_CALL(*converter_, StartConversion(_, _))
+        .WillOnce(DoAll(SetArgPointee<1>(segments), Return(true)));
+    ASSERT_NO_FATAL_FAILURE(Apply(cmd_.output().callback().session_command()));
+    ASSERT_EQ(GetComposition(cmd_),
+              visible.empty() ? absl::string_view(shown) : visible);
+    ASSERT_TRUE(cmd_.output().live_conversion());
+    ASSERT_FALSE(cmd_.output().live_conversion_pending());
+  }
+
+  // Keep the standard table for punctuation in numbers and times.
+  void ConfigurePendingSuffix(bool zenz) {
+    auto cfg = session_->context().GetConfig();
+    cfg.set_use_zenz_live_correction(zenz);
+    cfg.set_zenz_live_correction_min_key_length(2);
+    cfg.set_defer_live_conversion_display_until_zenz_result(false);
+    cfg.set_use_zenz_feedback_recording(false);
+    cfg.set_use_zenz_feedback_reuse(false);
+    cfg.set_direct_commit_key(config::Config::DIRECT_COMMIT_KUTEN |
+                              config::Config::DIRECT_COMMIT_EXCLAMATION_MARK);
+    session_->SetConfigSnapshot(std::make_shared<const config::Config>(cfg));
+  }
+
+  void ApplyCorrection(absl::string_view value) {
+    ASSERT_TRUE(cmd_.output().zenz_live_correction_pending());
+    ZenzLiveResponse response;
+    response.ok = true;
+    response.value = std::string(value);
+    SessionTestPeer peer(*session_);
+    cmd_.Clear();
+    ASSERT_TRUE(peer.ApplyZenzLiveCorrectionResult(response, &cmd_));
+    ASSERT_TRUE(cmd_.output().zenz_live_correction_applied());
+    ASSERT_EQ(GetComposition(cmd_), value);
+  }
+
+  void StartDeferredCorrection(absl::string_view early = "。",
+                               absl::string_view completed = "！",
+                               bool intermediate = false) {
+    ConfigurePendingSuffix(true);
+    auto cfg = session_->context().GetConfig();
+    cfg.set_defer_live_conversion_display_until_zenz_result(true);
+    session_->SetConfigSnapshot(std::make_shared<const config::Config>(cfg));
+    auto table = std::make_shared<composer::Table>();
+    ASSERT_TRUE(table->InitializeWithRequestAndConfig(
+        commands::Request::default_instance(), cfg));
+    table->AddRuleWithAttributes("q", early, "",
+                                 composer::DISPLAY_AMBIGUOUS_RESULT);
+    table->AddRule("q;", completed, "");
+    if (intermediate) {
+      table->AddRuleWithAttributes("qj", "でかえります", "",
+                                   composer::DISPLAY_AMBIGUOUS_RESULT);
+      table->AddRule("qj;", completed, "");
+    }
+    session_->SetTable(table);
+    ASSERT_NO_FATAL_FAILURE(ShowLive("kisha", {{"きしゃ", "記者"}}, "きしゃ"));
+    ASSERT_NO_FATAL_FAILURE(ApplyCorrection("汽車"));
+  }
+
+  void ConfigureOverlappingOutput(bool three_keys) {
+    ConfigurePendingSuffix(false);
+    auto table = std::make_shared<composer::Table>();
+    ASSERT_TRUE(table->InitializeWithRequestAndConfig(
+        commands::Request::default_instance(), session_->context().GetConfig()));
+    if (three_keys) {
+      table->AddRuleWithAttributes("q", "ゆ", "",
+                                   composer::DISPLAY_AMBIGUOUS_RESULT);
+      table->AddRuleWithAttributes("qj", "ゆう", "",
+                                   composer::DISPLAY_AMBIGUOUS_RESULT);
+      table->AddRule("qj;", "ゆっくり。", "");
+    } else {
+      table->AddRuleWithAttributes("q", "ゆ。", "",
+                                   composer::DISPLAY_AMBIGUOUS_RESULT);
+      table->AddRule("q;", "ゆっくり。", "");
+    }
+    session_->SetTable(table);
+  }
+
+  void ConfigurePrefixRewrite() {
+    ConfigurePendingSuffix(false);
+    auto table = std::make_shared<composer::Table>();
+    ASSERT_TRUE(table->InitializeWithRequestAndConfig(
+        commands::Request::default_instance(), session_->context().GetConfig()));
+    table->AddRuleWithAttributes("q", "あ", "",
+                                 composer::DISPLAY_AMBIGUOUS_RESULT);
+    table->AddRuleWithAttributes("qj", "あい", "",
+                                 composer::DISPLAY_AMBIGUOUS_RESULT);
+    table->AddRule("qj;", "！", "");
+    session_->SetTable(table);
+  }
+
+  void ShowToday(absl::string_view suffix = "") {
+    if (suffix.empty()) {
+      ShowLive("kyouha", {{"きょうは", "今日は"}});
+    } else {
+      const std::string tail(suffix);
+      ShowLive(suffix, {{"きょうは", "今日は"}, {tail, tail}});
+    }
+  }
+};
+
+TEST_F(LiveBackspaceTest, UndoDeferredEditKeepsBackspacePrefix) {
+  commands::Capability capability;
+  capability.set_text_deletion(commands::Capability::DELETE_PRECEDING_TEXT);
+  session_->set_client_capability(capability);
+  cfg_.set_use_direct_commit(true);
+  cfg_.set_direct_commit_key(config::Config::DIRECT_COMMIT_KUTEN);
+  cfg_.set_use_zenz_live_correction(true);
+  cfg_.set_zenz_live_correction_min_key_length(2);
+  cfg_.set_defer_live_conversion_display_until_zenz_result(true);
+  cfg_.set_use_zenz_feedback_reuse(false);
+  cfg_.set_use_zenz_feedback_recording(false);
+  session_->SetConfig(cfg_);
+  InsertCharacterChars("honwoyomimasu", session_.get(), &cmd_);
+  Segments segments;
+  for (const auto& [key, value] :
+       {std::pair{"ほんを", "本を"}, {"よみ", "読み"}, {"ま", "ま"}}) {
+    auto* segment = segments.add_segment();
+    segment->set_key(key);
+    AddCandidate(key, value, segment);
+  }
+  EXPECT_CALL(*backend_, StartConversion(_, _))
+      .WillOnce(DoAll(SetArgPointee<1>(segments), Return(true)));
+  ASSERT_TRUE(
+      SendSpecialKey(commands::KeyEvent::BACKSPACE, session_.get(), &cmd_));
+  ASSERT_EQ(GetComposition(cmd_), "本を読みま");
+  ASSERT_NO_FATAL_FAILURE(Erase("本を読み", 0));
+  InsertCharacterChars("masen", session_.get(), &cmd_);
+  segments.Clear();
+  auto* segment = segments.add_segment();
+  segment->set_key("ほんをよみません");
+  AddCandidate("ほんをよみません", "本を読みません", segment);
+  EXPECT_CALL(*backend_, StartConversion(_, _))
+      .WillOnce(DoAll(SetArgPointee<1>(segments), Return(true)));
+  ASSERT_NO_FATAL_FAILURE(Apply(cmd_.output().callback().session_command()));
+  ASSERT_TRUE(cmd_.output().zenz_live_correction_pending());
+  ASSERT_EQ(GetComposition(cmd_), "本を読みませｎ");
+  ASSERT_TRUE(SendKey("Enter", session_.get(), &cmd_));
+  EXPECT_RESULT("本を読みませｎ", cmd_);
+  cmd_.Clear();
+  ASSERT_TRUE(session_->Undo(&cmd_));
+  ASSERT_EQ(GetComposition(cmd_), "本を読みませｎ");
+  ASSERT_TRUE(SendKey("k", session_.get(), &cmd_));
+  EXPECT_EQ(GetComposition(cmd_), "本を読みませんｋ");
+  ASSERT_TRUE(SendKey("a", session_.get(), &cmd_));
+  ASSERT_TRUE(SendKey(".", session_.get(), &cmd_));
+  EXPECT_RESULT_AND_KEY("本を読みませんか。", "ほんをよみませんか。", cmd_);
+}
+
+TEST_F(RomanDirectCommitTest, IgnoredKeysRedisplayPendingPreview) {
+  ConfigurePendingSuffix(false);
+  ASSERT_NO_FATAL_FAILURE(ShowToday());
+  InsertCharacterChars("ame", session_.get(), &cmd_);
+  ASSERT_EQ(GetComposition(cmd_), "今日はあめ");
+  ASSERT_FALSE(cmd_.output().has_candidate_window());
+  EXPECT_CALL(*converter_, StartConversion(_, _)).Times(0);
+  for (const char* key : {"Shift Enter", "F1"}) {
+    SCOPED_TRACE(key);
+    ASSERT_TRUE(SendKey(key, session_.get(), &cmd_));
+    EXPECT_FALSE(cmd_.output().has_result());
+    EXPECT_EQ(GetComposition(cmd_), "今日はあめ");
+    EXPECT_TRUE(cmd_.output().live_conversion_pending());
+    EXPECT_TRUE(cmd_.output().has_callback());
+  }
+  ASSERT_TRUE(SendKey("Enter", session_.get(), &cmd_));
+  EXPECT_RESULT_AND_KEY("今日はあめ", "きょうはあめ", cmd_);
+  cmd_.Clear();
+  ASSERT_TRUE(session_->Undo(&cmd_));
+  ASSERT_EQ(GetComposition(cmd_), "今日はあめ");
+  cmd_.Clear();
+  ASSERT_TRUE(session_->Undo(&cmd_));
+  EXPECT_FALSE(cmd_.output().has_deletion_range());
+  EXPECT_EQ(GetComposition(cmd_), "今日はあめ");
+  ASSERT_TRUE(SendKey(".", session_.get(), &cmd_));
+  EXPECT_RESULT_AND_KEY("今日はあめ。", "きょうはあめ。", cmd_);
+}
+
+TEST_F(RomanDirectCommitTest, UndoDeferredRewriteKeepsEarlierCorrection) {
+  ASSERT_NO_FATAL_FAILURE(
+      StartDeferredCorrection("でかえり", "でかえりましょう。", true));
+  ASSERT_NO_FATAL_FAILURE(ShowLive(
+      "q", {{"きしゃ", "記者"}, {"でかえり", "でかえり"}}, "汽車でかえり"));
+  ASSERT_NO_FATAL_FAILURE(ApplyCorrection("汽車で帰り"));
+  ASSERT_NO_FATAL_FAILURE(
+      ShowLive("j", {{"きしゃ", "記者"}, {"でかえります", "でかえります"}},
+               "汽車で帰ります"));
+  ASSERT_TRUE(cmd_.output().zenz_live_correction_pending());
+  ASSERT_TRUE(SendKey("Enter", session_.get(), &cmd_));
+  EXPECT_RESULT("汽車で帰ります", cmd_);
+  cmd_.Clear();
+  ASSERT_TRUE(session_->Undo(&cmd_));
+  ASSERT_EQ(GetComposition(cmd_), "汽車で帰ります");
+  ASSERT_TRUE(SendKey(";", session_.get(), &cmd_));
+  EXPECT_RESULT_AND_KEY("汽車でかえりましょう。", "きしゃでかえりましょう。",
+                        cmd_);
+  EXPECT_FALSE(SessionTestPeer(*session_).pending_zenz_feedback_().pending);
+}
+
+class LiveSuggestionUndoTest : public RomanDirectCommitTest {
+ protected:
+  void Predict(bool defer, absl::string_view key, absl::string_view value) {
+    ConfigurePendingSuffix(defer);
+    auto cfg = session_->context().GetConfig();
+    cfg.set_preserve_learning_on_commit_undo(false);
+    cfg.set_use_dictionary_suggest(true);
+    cfg.set_use_history_suggest(true);
+    cfg.set_session_keymap(config::Config::MSIME);
+    cfg.set_defer_live_conversion_display_until_zenz_result(defer);
+    session_->SetConfigSnapshot(std::make_shared<const config::Config>(cfg));
+    session_->SetKeyMapManager(std::make_shared<keymap::KeyMapManager>(cfg));
+    Segments suggestions;
+    auto* segment = suggestions.add_segment();
+    segment->set_key(key);
+    AddCandidate(key, value, segment);
+    EXPECT_CALL(*converter_, StartPrediction(_, _))
+        .WillRepeatedly(DoAll(SetArgPointee<1>(suggestions), Return(true)));
+  }
+
+  void CheckDeferredSelection(bool click) {
+    Predict(true, "にほん", "日本");
+    ASSERT_NO_FATAL_FAILURE(ShowLive("nihonn", {{"にほん", "日本"}}, "にほん"));
+    ASSERT_TRUE(cmd_.output().zenz_live_correction_pending());
+    ASSERT_GT(cmd_.output().candidate_window().candidate_size(), 0);
+    const auto& candidate = cmd_.output().candidate_window().candidate(0);
+    ASSERT_EQ(candidate.value(), "日本");
+    ASSERT_TRUE(candidate.has_id());
+    const int id = candidate.id();
+    EXPECT_CALL(*converter_, CommitSegmentValue(_, 0, _))
+        .WillOnce(Return(true));
+    EXPECT_CALL(*converter_, FinishConversion(_, _))
+        .WillOnce(SetArgPointee<1>(Segments()));
+    EXPECT_CALL(*converter_, RevertConversion(_)).Times(1);
+    if (click) {
+      cmd_.Clear();
+      SetSendCommandCommand(commands::SessionCommand::SUBMIT_CANDIDATE, &cmd_);
+      cmd_.mutable_input()->mutable_command()->set_id(id);
+      ASSERT_TRUE(session_->SendCommand(&cmd_));
+    } else {
+      ASSERT_TRUE(SendKey("Shift Enter", session_.get(), &cmd_));
+    }
+    EXPECT_RESULT("日本", cmd_);
+    cmd_.Clear();
+    ASSERT_TRUE(session_->Undo(&cmd_));
+    ASSERT_TRUE(cmd_.output().has_deletion_range());
+    EXPECT_EQ(GetComposition(cmd_), "にほん");
+    ASSERT_TRUE(SendKey("a", session_.get(), &cmd_));
+    EXPECT_FALSE(cmd_.output().has_result());
+    EXPECT_EQ(GetComposition(cmd_), "にほんあ");
+  }
+};
+
+TEST_F(LiveSuggestionUndoTest, ClickDuringDeferralRestoresEditableText) {
+  CheckDeferredSelection(true);
+}
+
+TEST_F(LiveSuggestionUndoTest,
+       FirstSuggestionDuringDeferralRestoresEditableText) {
+  CheckDeferredSelection(false);
+}
+
+TEST_F(LiveSuggestionUndoTest, UndoRetainsHeldSuggestionsAcrossTimer) {
+  Predict(false, "がっこう", "学校生活");
+  InsertCharacterChars("gakkou", session_.get(), &cmd_);
+  ASSERT_GT(cmd_.output().candidate_window().candidate_size(), 0);
+  ASSERT_EQ(cmd_.output().candidate_window().candidate(0).value(), "学校生活");
+  EXPECT_CALL(*converter_, StartPrediction(_, _)).Times(0);
+  ASSERT_TRUE(SendKey("t", session_.get(), &cmd_));
+  ASSERT_EQ(GetComposition(cmd_), "がっこうｔ");
+  ASSERT_GT(cmd_.output().candidate_window().candidate_size(), 0);
+  const auto old_timer = cmd_.output().callback().session_command();
+  ASSERT_TRUE(SendKey("Enter", session_.get(), &cmd_));
+  EXPECT_RESULT("がっこうｔ", cmd_);
+  cmd_.Clear();
+  ASSERT_TRUE(session_->Undo(&cmd_));
+  ASSERT_EQ(GetComposition(cmd_), "がっこうｔ");
+  ASSERT_TRUE(cmd_.output().has_callback());
+  const auto fresh_timer = cmd_.output().callback().session_command();
+  ASSERT_NE(old_timer.live_conversion_generation(),
+            fresh_timer.live_conversion_generation());
+  ASSERT_NO_FATAL_FAILURE(Apply(old_timer));
+  EXPECT_FALSE(cmd_.output().has_callback());
+  EXPECT_EQ(GetComposition(cmd_), "がっこうｔ");
+  ASSERT_GT(cmd_.output().candidate_window().candidate_size(), 0);
+  EXPECT_EQ(cmd_.output().candidate_window().candidate(0).value(), "学校生活");
+  Segments segments;
+  auto* segment = segments.add_segment();
+  segment->set_key("がっこうt");
+  AddCandidate("がっこうt", "学校t", segment);
+  EXPECT_CALL(*converter_, StartConversion(_, _))
+      .WillOnce(DoAll(SetArgPointee<1>(segments), Return(true)));
+  ASSERT_NO_FATAL_FAILURE(Apply(fresh_timer));
+  ASSERT_GT(cmd_.output().candidate_window().candidate_size(), 0);
+  EXPECT_EQ(cmd_.output().candidate_window().candidate(0).value(), "学校生活");
+}
+
+TEST_F(LiveSuggestionUndoTest, SuppressionOnRedisplayInvalidatesHeldCandidate) {
+  Predict(false, "がっこう", "学校生活");
+  InsertCharacterChars("gakkout", session_.get(), &cmd_);
+  ASSERT_GT(cmd_.output().candidate_window().candidate_size(), 0);
+  const int id = cmd_.output().candidate_window().candidate(0).id();
+
+  ASSERT_TRUE(SetSendKeyCommand("F1", &cmd_));
+  cmd_.mutable_input()->mutable_context()->set_suppress_suggestion(true);
+  ASSERT_TRUE(session_->SendKey(&cmd_));
+  EXPECT_EQ(GetComposition(cmd_), "がっこうｔ");
+  EXPECT_FALSE(cmd_.output().has_result());
+  ASSERT_FALSE(cmd_.output().has_candidate_window());
+  EXPECT_TRUE(cmd_.output().has_callback());
+
+  // A renderer can still send an old ID without any field information.
+  SetSendCommandCommand(commands::SessionCommand::SUBMIT_CANDIDATE, &cmd_);
+  cmd_.mutable_input()->mutable_command()->set_id(id);
+  ASSERT_TRUE(session_->SendCommand(&cmd_));
+  EXPECT_FALSE(cmd_.output().has_result());
+  EXPECT_FALSE(cmd_.output().has_candidate_window());
+  EXPECT_EQ(GetComposition(cmd_), "がっこうｔ");
+
+  // A new, unrestricted reading may suggest again.
+  ASSERT_TRUE(SendKey("a", session_.get(), &cmd_));
+  EXPECT_EQ(GetComposition(cmd_), "がっこうた");
+  EXPECT_TRUE(cmd_.output().has_candidate_window());
+}
+
+TEST_F(LiveSuggestionUndoTest, SuppressionOnDeferredUndoSurvivesRearm) {
+  Predict(true, "にほん", "日本");
+  ASSERT_NO_FATAL_FAILURE(ShowLive("nihonn", {{"にほん", "日本"}}, "にほん"));
+  ASSERT_TRUE(cmd_.output().zenz_live_correction_pending());
+  ASSERT_TRUE(cmd_.output().has_candidate_window());
+  ASSERT_TRUE(SendKey("Enter", session_.get(), &cmd_));
+  EXPECT_RESULT("にほん", cmd_);
+
+  SetSendCommandCommand(commands::SessionCommand::UNDO, &cmd_);
+  cmd_.mutable_input()->mutable_context()->set_suppress_suggestion(true);
+  ASSERT_TRUE(session_->SendCommand(&cmd_));
+  EXPECT_TRUE(cmd_.output().has_deletion_range());
+  EXPECT_EQ(GetComposition(cmd_), "にほん");
+  ASSERT_FALSE(cmd_.output().has_candidate_window());
+  const auto timer = cmd_.output().callback().session_command();
+  ASSERT_EQ(timer.type(), commands::SessionCommand::APPLY_LIVE_CONVERSION);
+  ASSERT_TRUE(SendKey("Shift Enter", session_.get(), &cmd_));
+  EXPECT_FALSE(cmd_.output().has_result());
+  EXPECT_FALSE(cmd_.output().has_candidate_window());
+
+  Segments segments;
+  auto* segment = segments.add_segment();
+  segment->set_key("にほん");
+  AddCandidate("にほん", "日本", segment);
+  EXPECT_CALL(*converter_, StartPrediction(_, _)).Times(0);
+  EXPECT_CALL(*converter_, StartConversion(_, _))
+      .WillOnce(DoAll(SetArgPointee<1>(segments), Return(true)));
+  ASSERT_NO_FATAL_FAILURE(Apply(timer));
+  EXPECT_TRUE(cmd_.output().live_conversion());
+  EXPECT_FALSE(cmd_.output().has_candidate_window());
+  EXPECT_EQ(GetComposition(cmd_), "にほん");
+}
+
+TEST_F(LiveSuggestionUndoTest, SuppressionOnTimerOverridesHeldSuggestion) {
+  Predict(false, "がっこう", "学校生活");
+  InsertCharacterChars("gakkout", session_.get(), &cmd_);
+  ASSERT_TRUE(cmd_.output().has_candidate_window());
+  const auto timer = cmd_.output().callback().session_command();
+  ASSERT_EQ(timer.type(), commands::SessionCommand::APPLY_LIVE_CONVERSION);
+  Segments segments;
+  auto* segment = segments.add_segment();
+  segment->set_key("がっこうt");
+  AddCandidate("がっこうt", "学校t", segment);
+  EXPECT_CALL(*converter_, StartPrediction(_, _)).Times(0);
+  EXPECT_CALL(*converter_, StartConversion(_, _))
+      .WillOnce(DoAll(SetArgPointee<1>(segments), Return(true)));
+  SetSendCommandCommand(commands::SessionCommand::APPLY_LIVE_CONVERSION, &cmd_);
+  *cmd_.mutable_input()->mutable_command() = timer;
+  cmd_.mutable_input()->mutable_context()->set_suppress_suggestion(true);
+  ASSERT_TRUE(session_->SendCommand(&cmd_));
+  EXPECT_TRUE(cmd_.output().live_conversion());
+  EXPECT_FALSE(cmd_.output().has_candidate_window());
+}
+
+TEST_F(RomanDirectCommitTest, CarryKeepsResolvedPartOfSameChunk) {
+  ConfigurePendingSuffix(false);
+  for (const std::string carry : {"k", ""}) {
+    SCOPED_TRACE(carry);
+    auto table = std::make_shared<composer::Table>();
+    ASSERT_TRUE(table->InitializeWithRequestAndConfig(
+        commands::Request::default_instance(),
+        session_->context().GetConfig()));
+    table->AddRule("q", "きょうは", carry);
+    table->AddRuleWithAttributes(carry + "j", "。", "",
+                                 composer::DISPLAY_AMBIGUOUS_RESULT);
+    table->AddRule(carry + "j;", "！", "");
+    session_->SetTable(table);
+    ASSERT_NO_FATAL_FAILURE(
+        ShowLive("qj", {{"きょうは", "今日は"}, {"。", "。"}}));
+    ASSERT_TRUE(SendKey(";", session_.get(), &cmd_));
+    EXPECT_RESULT_AND_KEY("今日は！", "きょうは!", cmd_);
+  }
+}
+
+TEST_F(RomanDirectCommitTest, LongestVerifiedPrefixAfterCorrection) {
+  for (bool joined : {false, true}) {
+    SCOPED_TRACE(joined);
+    ASSERT_NO_FATAL_FAILURE(StartDeferredCorrection("にいく。", "まで。"));
+    std::vector<std::pair<std::string, std::string>> clauses;
+    if (joined) {
+      clauses.emplace_back("きしゃでがっこう", "汽車で学校");
+    } else {
+      clauses.emplace_back("きしゃ", "汽車");
+      clauses.emplace_back("でがっこう", "で学校");
+    }
+    clauses.emplace_back("にいく", "にいく");
+    clauses.emplace_back("。", "。");
+    ASSERT_NO_FATAL_FAILURE(
+        ShowLive("degakkouq", clauses, "汽車でがっこうにいく。"));
+    ASSERT_NO_FATAL_FAILURE(ApplyCorrection("汽車で学校に行く。"));
+    ASSERT_TRUE(SendKey(";", session_.get(), &cmd_));
+    EXPECT_RESULT_AND_KEY("汽車で学校まで。", "きしゃでがっこうまで。", cmd_);
+    EXPECT_FALSE(SessionTestPeer(*session_).pending_zenz_feedback_().pending);
+  }
+}
+
+TEST_F(RomanDirectCommitTest, EarlierCorrectionSurvivesPendingRewrite) {
+  for (bool changed : {false, true}) {
+    SCOPED_TRACE(changed);
+    ASSERT_NO_FATAL_FAILURE(
+        StartDeferredCorrection("でかえり", "でかえりましょう。", true));
+    ASSERT_NO_FATAL_FAILURE(ShowLive(
+        "q", {{"きしゃ", "記者"}, {"でかえり", "でかえり"}}, "汽車でかえり"));
+    ASSERT_NO_FATAL_FAILURE(
+        ApplyCorrection(changed ? "貴社で帰り" : "汽車で帰り"));
+    ASSERT_TRUE(SendKey("j", session_.get(), &cmd_));
+    ASSERT_EQ(GetComposition(cmd_),
+              changed ? "貴社で帰ります" : "汽車で帰ります");
+    ASSERT_TRUE(SendKey(";", session_.get(), &cmd_));
+    EXPECT_RESULT_AND_KEY(
+        changed ? "きしゃでかえりましょう。" : "汽車でかえりましょう。",
+        "きしゃでかえりましょう。", cmd_);
+    EXPECT_FALSE(SessionTestPeer(*session_).pending_zenz_feedback_().pending);
+  }
+}
+
+// Both tables produce identical before/after chunk strings. The deciding
+// fact is whether the short q rule resolved before the new key was consumed.
+TEST_F(RomanDirectCommitTest, CarryAndLongRuleWithIdenticalReading) {
+  ConfigurePendingSuffix(false);
+  for (bool replace : {false, true}) {
+    SCOPED_TRACE(replace);
+    auto table = std::make_shared<composer::Table>();
+    ASSERT_TRUE(table->InitializeWithRequestAndConfig(
+        commands::Request::default_instance(),
+        session_->context().GetConfig()));
+    table->AddRuleWithAttributes("q", "えん", "k",
+                                 composer::DISPLAY_AMBIGUOUS_RESULT);
+    table->AddRule("qa", "あ", "");
+    table->AddRule("k;", "です。", "");
+    if (replace) table->AddRule("q;", "えんです。", "");
+    session_->SetTable(table);
+    ASSERT_NO_FATAL_FAILURE(ShowLive("100q", {{"100えん", "百円"}}));
+    ASSERT_TRUE(SendKey(";", session_.get(), &cmd_));
+    EXPECT_RESULT_AND_KEY(replace ? "１００えんです。" : "百円です。",
+                          "100えんです。", cmd_);
+  }
+}
+
+TEST_F(RomanDirectCommitTest, FullReadingMatchDoesNotOverrideRule) {
+  ConfigurePendingSuffix(false);
+  for (const std::string output : {"ゆっくり。", "湯っくり。"}) {
+    auto table = std::make_shared<composer::Table>();
+    ASSERT_TRUE(table->InitializeWithRequestAndConfig(
+        commands::Request::default_instance(),
+        session_->context().GetConfig()));
+    table->AddRuleWithAttributes("q", "ゆ", "",
+                                 composer::DISPLAY_AMBIGUOUS_RESULT);
+    table->AddRule("q;", output, "");
+    table->AddRule("n.", "ん。", "");
+    session_->SetTable(table);
+    ASSERT_NO_FATAL_FAILURE(
+        ShowLive("kissaq", {{"きっさ", "喫茶"}, {"ゆ", "湯"}}));
+    ASSERT_TRUE(SendKey(";", session_.get(), &cmd_));
+    EXPECT_RESULT(absl::StrCat("喫茶", output), cmd_);
+    ASSERT_NO_FATAL_FAILURE(
+        ShowLive("100en", {{"100", "１００"}, {"えん", "円"}}));
+    ASSERT_TRUE(SendKey(".", session_.get(), &cmd_));
+    EXPECT_RESULT_AND_KEY("１００えん。", "100えん。", cmd_);
+  }
+}
+
+TEST_F(RomanDirectCommitTest, CursorEditInvalidatesPendingDisplayAndUndo) {
+  ConfigurePendingSuffix(false);
+  EXPECT_CALL(*converter_, RevertConversion(_)).Times(::testing::AnyNumber());
+  EXPECT_CALL(*converter_, FinishConversion(_, _))
+      .Times(::testing::AnyNumber());
+  ASSERT_NO_FATAL_FAILURE(ShowToday());
+  InsertCharacterChars("ame", session_.get(), &cmd_);
+  ASSERT_EQ(GetComposition(cmd_), "今日はあめ");
+  const auto stale = cmd_.output().callback().session_command();
+  ASSERT_EQ(stale.type(), commands::SessionCommand::APPLY_LIVE_CONVERSION);
+  ASSERT_TRUE(SendKey("Left", session_.get(), &cmd_));
+  ASSERT_EQ(GetComposition(cmd_), "きょうはあめ");
+  const auto cursor = cmd_.output().preedit().cursor();
+  ASSERT_TRUE(SendKey("Enter", session_.get(), &cmd_));
+  EXPECT_RESULT("きょうはあめ", cmd_);
+  cmd_.Clear();
+  ASSERT_TRUE(session_->Undo(&cmd_));
+  EXPECT_EQ(cmd_.output().deletion_range().length(), 6);
+  EXPECT_EQ(GetComposition(cmd_), "きょうはあめ");
+  EXPECT_EQ(cmd_.output().preedit().cursor(), cursor);
+  ASSERT_NO_FATAL_FAILURE(Apply(stale));
+  EXPECT_EQ(GetComposition(cmd_), "きょうはあめ");
+  ASSERT_TRUE(SendKey("Right", session_.get(), &cmd_));
+  ASSERT_TRUE(SendKey(".", session_.get(), &cmd_));
+  EXPECT_RESULT("きょうはあめ。", cmd_);
+}
+
+TEST_F(RomanDirectCommitTest, CursorReturnDoesNotReviveHiddenPrefix) {
+  ConfigurePendingSuffix(false);
+  ASSERT_NO_FATAL_FAILURE(ShowToday());
+  InsertCharacterChars("ame", session_.get(), &cmd_);
+  ASSERT_TRUE(SendKey("Left", session_.get(), &cmd_));
+  ASSERT_TRUE(SendKey("Right", session_.get(), &cmd_));
+  ASSERT_EQ(GetComposition(cmd_), "きょうはあめ");
+  ASSERT_TRUE(SendKey(".", session_.get(), &cmd_));
+  EXPECT_RESULT("きょうはあめ。", cmd_);
+}
+
+TEST_F(RomanDirectCommitTest, UndoRestoresEditableLiveRule) {
+  ConfigurePendingSuffix(false);
+  auto table = std::make_shared<composer::Table>();
+  ASSERT_TRUE(table->InitializeWithRequestAndConfig(
+      commands::Request::default_instance(), session_->context().GetConfig()));
+  table->AddRuleWithAttributes("q", "。", "",
+                               composer::DISPLAY_AMBIGUOUS_RESULT);
+  table->AddRule("q;", "！", "");
+  session_->SetTable(table);
+  ASSERT_NO_FATAL_FAILURE(
+      ShowLive("kyouhaq", {{"きょうは", "今日は"}, {"。", "。"}}));
+  EXPECT_CALL(*converter_, FinishConversion(_, _)).Times(1);
+  EXPECT_CALL(*converter_, RevertConversion(_)).Times(::testing::AnyNumber());
+  ASSERT_TRUE(SendKey("Enter", session_.get(), &cmd_));
+  EXPECT_RESULT("今日は。", cmd_);
+  cmd_.Clear();
+  ASSERT_TRUE(session_->Undo(&cmd_));
+  ASSERT_EQ(GetComposition(cmd_), "今日は。");
+  EXPECT_TRUE(cmd_.output().live_conversion());
+  ASSERT_TRUE(SendKey(";", session_.get(), &cmd_));
+  EXPECT_RESULT_AND_KEY("今日は！", "きょうは!", cmd_);
+  EXPECT_FALSE(cmd_.output().has_preedit());
+}
+
+TEST_F(RomanDirectCommitTest, UndoKeepsDeferredVisiblePrefixForPunctuation) {
+  ASSERT_NO_FATAL_FAILURE(StartDeferredCorrection());
+  ASSERT_NO_FATAL_FAILURE(ShowLive(
+      "deikimasen", {{"きしゃ", "記者"}, {"でいきません", "で行きません"}},
+      "汽車でいきませｎ"));
+  ASSERT_TRUE(SendKey("Enter", session_.get(), &cmd_));
+  EXPECT_RESULT("汽車でいきませｎ", cmd_);
+  cmd_.Clear();
+  ASSERT_TRUE(session_->Undo(&cmd_));
+  ASSERT_EQ(GetComposition(cmd_), "汽車でいきませｎ");
+  ASSERT_TRUE(SendKey(".", session_.get(), &cmd_));
+  EXPECT_RESULT_AND_KEY("汽車でいきません。", "きしゃでいきません。", cmd_);
+  EXPECT_FALSE(SessionTestPeer(*session_).pending_zenz_feedback_().pending);
+}
+
+TEST_F(RomanDirectCommitTest, DeferredUpdateKeepsCorrectedPrefix) {
+  ASSERT_NO_FATAL_FAILURE(StartDeferredCorrection());
+  ASSERT_NO_FATAL_FAILURE(ShowLive(
+      "deikimasen", {{"きしゃ", "記者"}, {"でいきません", "で行きません"}},
+      "汽車でいきませｎ"));
+  ASSERT_TRUE(cmd_.output().zenz_live_correction_pending());
+  ASSERT_TRUE(SendKey(".", session_.get(), &cmd_));
+  EXPECT_RESULT_AND_KEY("汽車でいきません。", "きしゃでいきません。", cmd_);
+  EXPECT_FALSE(SessionTestPeer(*session_).pending_zenz_feedback_().pending);
+}
+
+TEST_F(RomanDirectCommitTest, DeferredRuleChangesOnlyPunctuation) {
+  ASSERT_NO_FATAL_FAILURE(StartDeferredCorrection());
+  ASSERT_NO_FATAL_FAILURE(
+      ShowLive("q", {{"きしゃ", "記者"}, {"。", "。"}}, "汽車。"));
+  ASSERT_TRUE(cmd_.output().zenz_live_correction_pending());
+  ASSERT_TRUE(SendKey(";", session_.get(), &cmd_));
+  EXPECT_RESULT_AND_KEY("汽車！", "きしゃ!", cmd_);
+  EXPECT_FALSE(SessionTestPeer(*session_).pending_zenz_feedback_().pending);
+}
+
+TEST_F(RomanDirectCommitTest, CorrectedAgainKeepsProvenPrefix) {
+  ASSERT_NO_FATAL_FAILURE(StartDeferredCorrection());
+  ASSERT_NO_FATAL_FAILURE(
+      ShowLive("q", {{"きしゃ", "記者"}, {"。", "。"}}, "汽車。"));
+  ASSERT_NO_FATAL_FAILURE(ApplyCorrection("汽車。"));
+  ASSERT_EQ(cmd_.output().preedit().segment_size(), 1);
+  ASSERT_TRUE(SendKey(";", session_.get(), &cmd_));
+  EXPECT_RESULT_AND_KEY("汽車！", "きしゃ!", cmd_);
+  EXPECT_FALSE(SessionTestPeer(*session_).pending_zenz_feedback_().pending);
+}
+
+TEST_F(RomanDirectCommitTest, ChangedCorrectionCannotReviveOldPrefix) {
+  ASSERT_NO_FATAL_FAILURE(StartDeferredCorrection());
+  ASSERT_NO_FATAL_FAILURE(
+      ShowLive("q", {{"きしゃ", "記者"}, {"。", "。"}}, "汽車。"));
+  ASSERT_NO_FATAL_FAILURE(ApplyCorrection("貴社。"));
+  ASSERT_TRUE(SendKey(";", session_.get(), &cmd_));
+  ASSERT_TRUE(cmd_.output().has_result());
+  EXPECT_NE(cmd_.output().result().value(), "汽車！");
+  EXPECT_EQ(cmd_.output().result().key(), "きしゃ!");
+  EXPECT_FALSE(SessionTestPeer(*session_).pending_zenz_feedback_().pending);
+}
+
+TEST_F(RomanDirectCommitTest, RewrittenRuleLimitsMatchingClauses) {
+  ASSERT_NO_FATAL_FAILURE(ConfigureOverlappingOutput(false));
+  ASSERT_NO_FATAL_FAILURE(ShowLive(
+      "12:00karaq", {{"12", "１２"}, {":", "："}, {"00から", "００から"},
+                     {"ゆ", "湯"}, {"。", "。"}}));
+  ASSERT_EQ(GetComposition(cmd_), "１２：００から湯。");
+  ASSERT_TRUE(SendKey(";", session_.get(), &cmd_));
+  EXPECT_RESULT_AND_KEY("１２：００からゆっくり。", "12:00からゆっくり。",
+                        cmd_);
+}
+
+TEST_F(RomanDirectCommitTest, RewrittenRuleLimitsPendingPrefix) {
+  ASSERT_NO_FATAL_FAILURE(ConfigureOverlappingOutput(true));
+  ASSERT_NO_FATAL_FAILURE(ShowLive(
+      "12:00karaq", {{"12", "１２"}, {":", "："}, {"00から", "００から"},
+                     {"ゆ", "湯"}}));
+  ASSERT_TRUE(SendKey("j", session_.get(), &cmd_));
+  ASSERT_TRUE(cmd_.output().live_conversion_pending());
+  ASSERT_EQ(GetComposition(cmd_), "１２：００から湯う");
+  ASSERT_TRUE(SendKey(";", session_.get(), &cmd_));
+  EXPECT_RESULT_AND_KEY("１２：００からゆっくり。", "12:00からゆっくり。",
+                        cmd_);
+}
+
+TEST_F(RomanDirectCommitTest, RewrittenRuleKeepsLiteralClauseOverlap) {
+  ConfigurePendingSuffix(false);
+  auto table = std::make_shared<composer::Table>();
+  ASSERT_TRUE(table->InitializeWithRequestAndConfig(
+      commands::Request::default_instance(), session_->context().GetConfig()));
+  table->AddRuleWithAttributes("q", "です。", "",
+                               composer::DISPLAY_AMBIGUOUS_RESULT);
+  table->AddRule("q;", "です！", "");
+  table->AddRuleWithAttributes("w", "です", "",
+                               composer::DISPLAY_AMBIGUOUS_RESULT);
+  table->AddRuleWithAttributes("wj", "ですか", "",
+                               composer::DISPLAY_AMBIGUOUS_RESULT);
+  table->AddRule("wj;", "です！", "");
+  session_->SetTable(table);
+
+  // The boundary of the rewritten rule lies inside 日本です. The part
+  // covered by the rule already appears literally in that single clause.
+  ASSERT_NO_FATAL_FAILURE(
+      ShowLive("nihonnq", {{"にほんです", "日本です"}, {"。", "。"}}));
+  ASSERT_TRUE(SendKey(";", session_.get(), &cmd_));
+  EXPECT_RESULT_AND_KEY("日本です！", "にほんです!", cmd_);
+
+  ASSERT_NO_FATAL_FAILURE(ShowLive("nihonnw", {{"にほんです", "日本です"}}));
+  ASSERT_TRUE(SendKey("j", session_.get(), &cmd_));
+  ASSERT_TRUE(cmd_.output().live_conversion_pending());
+  ASSERT_EQ(GetComposition(cmd_), "日本ですか");
+  ASSERT_TRUE(SendKey(";", session_.get(), &cmd_));
+  EXPECT_RESULT_AND_KEY("日本です！", "にほんです!", cmd_);
+}
+
+TEST_F(RomanDirectCommitTest, PendingSuffixAfterTimeKeepsConvertedText) {
+  ConfigurePendingSuffix(false);
+  ASSERT_NO_FATAL_FAILURE(
+      ShowLive("12:00nitoucyaku", {{"12", "１２"},
+                                   {":", "："},
+                                   {"00に", "００に"},
+                                   {"とうちゃく", "到着"}}));
+  InsertCharacterChars("dekimasen", session_.get(), &cmd_);
+  ASSERT_TRUE(cmd_.output().live_conversion_pending());
+  ASSERT_EQ(GetComposition(cmd_), "１２：００に到着できませｎ");
+  ASSERT_TRUE(SendKey(".", session_.get(), &cmd_));
+  EXPECT_RESULT_AND_KEY("１２：００に到着できません。",
+                        "12:00にとうちゃくできません。", cmd_);
+}
+
+TEST_F(RomanDirectCommitTest, PendingSuffixAfterDecimalKeepsConvertedText) {
+  ConfigurePendingSuffix(false);
+  ASSERT_NO_FATAL_FAILURE(
+      ShowLive("3.5jikann", {{"3.5", "３．５"}, {"じかん", "時間"}}));
+  InsertCharacterChars("kakarimasen", session_.get(), &cmd_);
+  ASSERT_TRUE(cmd_.output().live_conversion_pending());
+  ASSERT_EQ(GetComposition(cmd_), "３．５時間かかりませｎ");
+  ASSERT_TRUE(SendKey(".", session_.get(), &cmd_));
+  EXPECT_RESULT_AND_KEY("３．５時間かかりません。", "3.5じかんかかりません。",
+                        cmd_);
+}
+
+TEST_F(RomanDirectCommitTest, PendingSuffixKeepsEntireZenzPrefix) {
+  ConfigurePendingSuffix(true);
+  ASSERT_NO_FATAL_FAILURE(
+      ShowLive("kyouhakisha", {{"きょうは", "今日は"}, {"きしゃ", "記者"}}));
+  ASSERT_TRUE(cmd_.output().zenz_live_correction_pending());
+  SessionTestPeer peer(*session_);
+  ZenzLiveResponse response;
+  response.ok = true;
+  response.value = "今日は汽車";
+  cmd_.Clear();
+  ASSERT_TRUE(peer.ApplyZenzLiveCorrectionResult(response, &cmd_));
+  ASSERT_EQ(GetComposition(cmd_), "今日は汽車");
+  InsertCharacterChars("deikimasen", session_.get(), &cmd_);
+  ASSERT_TRUE(cmd_.output().live_conversion_pending());
+  ASSERT_EQ(GetComposition(cmd_), "今日は汽車でいきませｎ");
+  ASSERT_TRUE(SendKey(".", session_.get(), &cmd_));
+  EXPECT_RESULT_AND_KEY("今日は汽車でいきません。",
+                        "きょうはきしゃでいきません。", cmd_);
+  EXPECT_FALSE(peer.pending_zenz_feedback_().pending);
+}
+
+TEST_F(RomanDirectCommitTest, PendingRuleReplacesOnlySuffixAfterZenz) {
+  ConfigurePendingSuffix(true);
+  auto table = std::make_shared<composer::Table>();
+  ASSERT_TRUE(table->InitializeWithRequestAndConfig(
+      commands::Request::default_instance(), session_->context().GetConfig()));
+  table->AddRuleWithAttributes("q", "。", "",
+                               composer::DISPLAY_AMBIGUOUS_RESULT);
+  table->AddRule("q;", "！", "");
+  session_->SetTable(table);
+  ASSERT_NO_FATAL_FAILURE(ShowLive("kisha", {{"きしゃ", "記者"}}));
+  ASSERT_TRUE(cmd_.output().zenz_live_correction_pending());
+  SessionTestPeer peer(*session_);
+  ZenzLiveResponse response;
+  response.ok = true;
+  response.value = "汽車";
+  cmd_.Clear();
+  ASSERT_TRUE(peer.ApplyZenzLiveCorrectionResult(response, &cmd_));
+  ASSERT_EQ(GetComposition(cmd_), "汽車");
+  ASSERT_TRUE(SendKey("q", session_.get(), &cmd_));
+  ASSERT_TRUE(cmd_.output().live_conversion_pending());
+  ASSERT_EQ(GetComposition(cmd_), "汽車。");
+  ASSERT_TRUE(SendKey(";", session_.get(), &cmd_));
+  EXPECT_RESULT_AND_KEY("汽車！", "きしゃ!", cmd_);
+  EXPECT_FALSE(peer.pending_zenz_feedback_().pending);
+}
+
+TEST_F(RomanDirectCommitTest, PendingRuleCanConsumePartOfRetainedPrefix) {
+  ASSERT_NO_FATAL_FAILURE(ConfigurePrefixRewrite());
+  ASSERT_NO_FATAL_FAILURE(
+      ShowLive("kissaq", {{"きっさ", "喫茶"}, {"あ", "亜"}}));
+  ASSERT_TRUE(SendKey("j", session_.get(), &cmd_));
+  ASSERT_TRUE(cmd_.output().live_conversion_pending());
+  ASSERT_EQ(GetComposition(cmd_), "喫茶亜い");
+  // The rule consumes both あ and い. Only the first clause survives.
+  ASSERT_TRUE(SendKey(";", session_.get(), &cmd_));
+  EXPECT_RESULT_AND_KEY("喫茶！", "きっさ!", cmd_);
+}
+
+TEST_F(RomanDirectCommitTest, PendingRuleKeepsClausesAfterDecimal) {
+  ASSERT_NO_FATAL_FAILURE(ConfigurePrefixRewrite());
+  ASSERT_NO_FATAL_FAILURE(ShowLive(
+      "3.5jikannq", {{"3.5", "３．５"}, {"じかん", "時間"}, {"あ", "あ"}}));
+  ASSERT_TRUE(SendKey("j", session_.get(), &cmd_));
+  ASSERT_TRUE(cmd_.output().live_conversion_pending());
+  ASSERT_EQ(GetComposition(cmd_), "３．５時間あい");
+  ASSERT_TRUE(SendKey(";", session_.get(), &cmd_));
+  EXPECT_RESULT_AND_KEY("３．５時間！", "3.5じかん!", cmd_);
+}
+
+TEST_F(RomanDirectCommitTest, PendingRewriteUsesOnlyLastDisplayedClauses) {
+  auto cfg = session_->context().GetConfig();
+  cfg.set_zenz_live_correction_min_key_length(2);
+  session_->SetConfigSnapshot(std::make_shared<const config::Config>(cfg));
+  for (const auto& [tail, next, shown, value, key] :
+       {std::tuple{"bun", ".", "３にんで１００えんぶｎ",
+                   "３にんで１００えんぶん。", "3にんで100えんぶん。"},
+        std::tuple{"bunn", ".", "３にんで１００えんぶん",
+                   "３にんで１００えんぶん。", "3にんで100えんぶん。"},
+        std::tuple{"z", "/", "３にんで１００えんｚ", "３にんで１００えん・",
+                   "3にんで100えん・"}}) {
+    SCOPED_TRACE(tail);
+    ASSERT_NO_FATAL_FAILURE(
+        ShowLive("3nin", {{"3", "３"}, {"にん", "人"}}, "３にｎ"));
+    ASSERT_TRUE(cmd_.output().zenz_live_correction_pending());
+    ASSERT_NO_FATAL_FAILURE(ShowLive(
+        "de100en",
+        {{"3", "３"}, {"にんで", "人で"}, {"100", "１００"}, {"えん", "円"}}));
+    ASSERT_TRUE(cmd_.output().zenz_live_correction_pending());
+    InsertCharacterChars(tail, session_.get(), &cmd_);
+    ASSERT_TRUE(cmd_.output().live_conversion_pending());
+    ASSERT_EQ(GetComposition(cmd_), shown);
+    ASSERT_TRUE(SendKey(next, session_.get(), &cmd_));
+    EXPECT_RESULT_AND_KEY(value, key, cmd_);
+  }
+}
+
+TEST_F(RomanDirectCommitTest, CompletionWithoutNewOutputKeepsVisibleBody) {
+  auto table = std::make_shared<composer::Table>();
+  ASSERT_TRUE(table->InitializeWithRequestAndConfig(
+      commands::Request::default_instance(), session_->context().GetConfig()));
+  table->AddRuleWithAttributes(";", "。", "",
+                               composer::DISPLAY_AMBIGUOUS_RESULT);
+  table->AddRule(";;", "。", "");
+  session_->SetTable(table);
+  ASSERT_NO_FATAL_FAILURE(
+      ShowLive("kyouha;", {{"きょうは", "今日は"}, {"。", "。"}}));
+  ASSERT_EQ(session_->context().composer().GetStringForPreedit(), "きょうは。");
+  ASSERT_TRUE(SendKey(";", session_.get(), &cmd_));
+  EXPECT_RESULT_AND_KEY("今日は。", "きょうは。", cmd_);
+  EXPECT_FALSE(cmd_.output().has_preedit());
+}
+
+TEST_F(RomanDirectCommitTest, JoinedRomanTailMatchesSeparateTail) {
+  // With a single n, typing z resolves the n and can force an immediate
+  // conversion. The converter can group the trailing Roman input with 本.
+  ASSERT_NO_FATAL_FAILURE(ShowLive("hon", {{"ほん", "本"}}));
+  Segments joined;
+  auto* segment = joined.add_segment();
+  segment->set_key("ほんz");
+  AddCandidate("ほんz", "本ｚ", segment);
+  EXPECT_CALL(*converter_, StartConversion(_, _))
+      .WillOnce(DoAll(SetArgPointee<1>(joined), Return(true)));
+  ASSERT_TRUE(SendKey("z", session_.get(), &cmd_));
+  ASSERT_EQ(GetComposition(cmd_), "本ｚ");
+  ASSERT_EQ(cmd_.output().preedit().segment_size(), 1);
+  ASSERT_TRUE(SendKey("/", session_.get(), &cmd_));
+  EXPECT_RESULT_AND_KEY("本・", "ほん・", cmd_);
+
+  ASSERT_NO_FATAL_FAILURE(ShowLive("honn", {{"ほん", "本"}}));
+  ASSERT_TRUE(SendKey("z", session_.get(), &cmd_));
+  ASSERT_EQ(GetComposition(cmd_), "本ｚ");
+  ASSERT_EQ(cmd_.output().preedit().segment_size(), 2);
+  ASSERT_TRUE(SendKey("/", session_.get(), &cmd_));
+  EXPECT_RESULT_AND_KEY("本・", "ほん・", cmd_);
+}
+
+TEST_F(RomanDirectCommitTest, PartialZenzRewriteRetainsOnlyProvenClauses) {
+  ASSERT_NO_FATAL_FAILURE(Configure(true, true));
+  auto table = std::make_shared<composer::Table>();
+  ASSERT_TRUE(table->InitializeWithRequestAndConfig(
+      commands::Request::default_instance(), session_->context().GetConfig()));
+  table->AddRule("n;", "です。", "");
+  session_->SetTable(table);
+  ASSERT_NO_FATAL_FAILURE(
+      ShowLive("kyouhanihon", {{"きょうは", "今日は"}, {"にほん", "日本"}}));
+  ASSERT_TRUE(cmd_.output().zenz_live_correction_pending());
+  SessionTestPeer peer(*session_);
+  ZenzLiveResponse response;
+  response.ok = true;
+  response.value = "今日は二本";
+  cmd_.Clear();
+  ASSERT_TRUE(peer.ApplyZenzLiveCorrectionResult(response, &cmd_));
+  ASSERT_EQ(GetComposition(cmd_), "今日は二本");
+  ASSERT_TRUE(SendKey(";", session_.get(), &cmd_));
+  EXPECT_RESULT_AND_KEY("今日はにほです。", "きょうはにほです。", cmd_);
+  EXPECT_FALSE(peer.pending_zenz_feedback_().pending);
+}
+
+TEST_F(RomanDirectCommitTest, JoinedTailMustMatchLiteralInput) {
+  ASSERT_NO_FATAL_FAILURE(Configure());
+  auto table = std::make_shared<composer::Table>();
+  ASSERT_TRUE(table->InitializeWithRequestAndConfig(
+      commands::Request::default_instance(), session_->context().GetConfig()));
+  table->AddRule("qj;", "です。", "");
+  session_->SetTable(table);
+  ASSERT_NO_FATAL_FAILURE(ShowLive("honnqj", {{"ほんqj", "本ｑｊ"}}));
+  ASSERT_TRUE(SendKey(";", session_.get(), &cmd_));
+  EXPECT_RESULT_AND_KEY("本です。", "ほんです。", cmd_);
+  ASSERT_NO_FATAL_FAILURE(ShowLive("honnqj", {{"ほんqj", "本ｘｊ"}}));
+  ASSERT_TRUE(SendKey(";", session_.get(), &cmd_));
+  EXPECT_RESULT_AND_KEY("ほんです。", "ほんです。", cmd_);
+}
+
+TEST_F(RomanDirectCommitTest, ResolvedReadingKeepsFullWidthNumberAndUnit) {
+  // Use the unmodified table. The conversion already covers the final n.
+  ASSERT_NO_FATAL_FAILURE(
+      ShowLive("100en", {{"100", "１００"}, {"えん", "円"}}));
+  ASSERT_EQ(session_->context().composer().GetStringForPreedit(), "１００えｎ");
+  ASSERT_TRUE(SendKey(".", session_.get(), &cmd_));
+  EXPECT_RESULT_AND_KEY("１００円。", "100えん。", cmd_);
+
+  // With Zenz display deferral, only the second callback presents a
+  // complete set of converted clauses. Never submit the hidden result.
+  auto cfg = session_->context().GetConfig();
+  cfg.set_zenz_live_correction_min_key_length(2);
+  session_->SetConfigSnapshot(std::make_shared<const config::Config>(cfg));
+  ASSERT_NO_FATAL_FAILURE(
+      ShowLive("100en", {{"100", "１００"}, {"えん", "円"}}, "１００えｎ"));
+  ASSERT_TRUE(cmd_.output().zenz_live_correction_pending());
+  ASSERT_NO_FATAL_FAILURE(ShowLive(
+      "3nin",
+      {{"100", "１００"}, {"えん", "円"}, {"3", "３"}, {"にん", "人"}}));
+  ASSERT_TRUE(cmd_.output().zenz_live_correction_pending());
+  ASSERT_TRUE(SendKey(".", session_.get(), &cmd_));
+  EXPECT_RESULT_AND_KEY("１００円３人。", "100えん3にん。", cmd_);
+}
+
+TEST_F(RomanDirectCommitTest, ClientSuppliedSuffixKeepsLiveBody) {
+  // An explicit key_string starts a new chunk. Its predecessor now contains
+  // a literal n in the composer query, but the n was not edited by a rule.
+  ASSERT_NO_FATAL_FAILURE(ShowLive("nihon", {{"にほん", "日本"}}));
+  cmd_.Clear();
+  InsertCharacterString("。", ".", session_.get(), &cmd_);
+  EXPECT_RESULT("日本．", cmd_);
+}
+
+TEST_F(RomanDirectCommitTest,
+       CustomAmbiguousRuleCanResolveToSeveralCharacters) {
+  for (bool replace : {false, true}) {
+    SCOPED_TRACE(replace);
+    auto table = std::make_shared<composer::Table>();
+    ASSERT_TRUE(table->InitializeWithRequestAndConfig(
+        commands::Request::default_instance(),
+        session_->context().GetConfig()));
+    table->AddRule("q", "えん", "");
+    table->AddRule("qa", "あ", "");
+    table->AddRule("w", "ｗあ", "");
+    table->AddRule("wa", "あ", "");
+    if (replace) {
+      table->AddRule("q;", "えんです。", "");
+      table->AddRule("w;", "ｗあ。", "");
+    } else {
+      table->AddRule(";", "です。", "");
+    }
+    session_->SetTable(table);
+    ASSERT_NO_FATAL_FAILURE(ShowLive("100q", {{"100えん", "百円"}}));
+    ASSERT_EQ(session_->context().composer().GetStringForPreedit(), "１００ｑ");
+    ASSERT_TRUE(SendKey(";", session_.get(), &cmd_));
+    EXPECT_RESULT_AND_KEY(replace ? "１００えんです。" : "百円です。",
+                          "100えんです。", cmd_);
+    if (!replace) table->AddRule(";", "。", "");
+    ASSERT_NO_FATAL_FAILURE(
+        ShowLive("100w", {{"100", "１００"}, {"wあ", "wあ"}}));
+    ASSERT_TRUE(SendKey(";", session_.get(), &cmd_));
+    EXPECT_RESULT_AND_KEY(replace ? "１００ｗあ。" : "１００wあ。", "100wあ。",
+                          cmd_);
+  }
+}
+
+TEST_F(RomanDirectCommitTest, ConsumedTailKeepsWholeNumericClauses) {
+  ASSERT_NO_FATAL_FAILURE(Configure());
+  for (const auto& [tail, next, suffix] :
+       {std::tuple{"z", "/", "・"}, std::tuple{"j", "v", "。」"}}) {
+    SCOPED_TRACE(next);
+    ASSERT_NO_FATAL_FAILURE(
+        ShowLive(absl::StrCat("3ninn", tail),
+                 {{"3", "３"}, {"にん", "人"}, {tail, tail}}));
+    ASSERT_TRUE(SendKey(next, session_.get(), &cmd_));
+    EXPECT_RESULT_AND_KEY(absl::StrCat("３人", suffix),
+                          absl::StrCat("3にん", suffix), cmd_);
+  }
+}
+
+TEST_F(RomanDirectCommitTest, KeepsEntireAppendedOutput) {
+  ASSERT_NO_FATAL_FAILURE(Configure());
+  for (const auto& [input, expected] :
+       {std::pair{";", "今日は！？"}, std::pair{":", "今日はです。"}}) {
+    ASSERT_NO_FATAL_FAILURE(ShowToday());
+    ASSERT_TRUE(SendKey(input, session_.get(), &cmd_));
+    EXPECT_RESULT(expected, cmd_);
+    EXPECT_FALSE(cmd_.output().has_preedit());
+  }
+}
+
+TEST_F(RomanDirectCommitTest, ConsumesRomanTailAcrossLiveCallback) {
+  ASSERT_NO_FATAL_FAILURE(Configure());
+  for (const auto& [suffix, input, expected] :
+       {std::tuple{"z", "x", "今日は。"}, std::tuple{"z", "/", "今日は・"},
+        std::tuple{"j", "v", "今日は。」"}}) {
+    SCOPED_TRACE(input);
+    ASSERT_NO_FATAL_FAILURE(ShowToday());
+    ASSERT_NO_FATAL_FAILURE(ShowToday(suffix));
+    ASSERT_TRUE(SendKey(input, session_.get(), &cmd_));
+    EXPECT_RESULT(expected, cmd_);
+    EXPECT_FALSE(cmd_.output().has_preedit());
+  }
+}
+
+TEST_F(RomanDirectCommitTest, SameRuleBeforeLiveCallback) {
+  ASSERT_NO_FATAL_FAILURE(Configure());
+  ASSERT_NO_FATAL_FAILURE(ShowToday());
+  InsertCharacterChars("z", session_.get(), &cmd_);
+  ASSERT_TRUE(cmd_.output().live_conversion_pending());
+  ASSERT_TRUE(SendKey("x", session_.get(), &cmd_));
+  EXPECT_RESULT_AND_KEY("今日は。", "きょうは。", cmd_);
+}
+
+TEST_F(RomanDirectCommitTest, EarlyDisplayIsNotRuleCompletion) {
+  ASSERT_NO_FATAL_FAILURE(Configure());
+  ASSERT_NO_FATAL_FAILURE(ShowToday());
+  ASSERT_TRUE(SendKey("q", session_.get(), &cmd_));
+  ASSERT_FALSE(cmd_.output().has_result());
+  EXPECT_EQ(GetComposition(cmd_), "今日は。");
+  ASSERT_TRUE(SendKey("a", session_.get(), &cmd_));
+  EXPECT_EQ(GetComposition(cmd_), "今日はあ");
+  EXPECT_FALSE(cmd_.output().has_result());
+}
+
+TEST_F(RomanDirectCommitTest, EarlyDisplayWithoutLiveConversion) {
+  ASSERT_NO_FATAL_FAILURE(Configure(false));
+  InsertCharacterChars("kaq", session_.get(), &cmd_);
+  ASSERT_FALSE(cmd_.output().has_result());
+  EXPECT_EQ(GetComposition(cmd_), "か。");
+  ASSERT_TRUE(SendKey("a", session_.get(), &cmd_));
+  EXPECT_EQ(GetComposition(cmd_), "かあ");
+}
+
+TEST_F(RomanDirectCommitTest, CarryOverRemainsEditable) {
+  ASSERT_NO_FATAL_FAILURE(Configure());
+  ASSERT_NO_FATAL_FAILURE(ShowToday());
+  ASSERT_TRUE(SendKey("=", session_.get(), &cmd_));
+  EXPECT_FALSE(cmd_.output().has_result());
+  EXPECT_EQ(GetComposition(cmd_), "今日は。ｋ");
+  ASSERT_TRUE(SendKey("a", session_.get(), &cmd_));
+  EXPECT_EQ(GetComposition(cmd_), "今日は。か");
+}
+
+TEST_F(RomanDirectCommitTest, AppendPreservesCandidateOnlySpelling) {
+  ASSERT_NO_FATAL_FAILURE(Configure());
+  InsertCharacterChars("chromeos", session_.get(), &cmd_);
+  ASSERT_EQ(GetComposition(cmd_), "chromeおｓ");
+  ASSERT_TRUE(SendKey(";", session_.get(), &cmd_));
+  EXPECT_RESULT("chromeおｓ！？", cmd_);
+  InsertCharacterChars("github", session_.get(), &cmd_);
+  ASSERT_EQ(GetComposition(cmd_), "GitHub");
+  ASSERT_TRUE(SendKey(";", session_.get(), &cmd_));
+  EXPECT_RESULT("GitHub！？", cmd_);
+}
+
+TEST_F(RomanDirectCommitTest, WithoutLiveUsesDisplayedEnglishSpelling) {
+  ASSERT_NO_FATAL_FAILURE(Configure(false));
+  InsertCharacterChars("github", session_.get(), &cmd_);
+  ASSERT_EQ(GetComposition(cmd_), "GitHub");
+  ASSERT_TRUE(SendKey(";", session_.get(), &cmd_));
+  EXPECT_RESULT("GitHub！？", cmd_);
+}
+
+TEST_F(RomanDirectCommitTest, VisibleZenzPreservesEntireSuffix) {
+  ASSERT_NO_FATAL_FAILURE(Configure(true, true));
+  ASSERT_NO_FATAL_FAILURE(ShowToday());
+  ASSERT_TRUE(cmd_.output().zenz_live_correction_pending());
+  ZenzLiveResponse response;
+  response.ok = true;
+  response.value = "きょうは";
+  SessionTestPeer peer(*session_);
+  cmd_.Clear();
+  ASSERT_TRUE(peer.ApplyZenzLiveCorrectionResult(response, &cmd_));
+  ASSERT_TRUE(cmd_.output().zenz_live_correction_applied());
+  ASSERT_EQ(GetComposition(cmd_), "きょうは");
+  ASSERT_TRUE(SendKey(";", session_.get(), &cmd_));
+  EXPECT_RESULT_AND_KEY("きょうは！？", "きょうは!?", cmd_);
+  EXPECT_FALSE(peer.pending_zenz_feedback_().pending);
+}
+
+TEST_F(RomanDirectCommitTest, EarlyDisplayAfterEnglishSurface) {
+  ASSERT_NO_FATAL_FAILURE(Configure());
+  InsertCharacterChars("githubq", session_.get(), &cmd_);
+  ASSERT_FALSE(cmd_.output().has_result());
+  EXPECT_EQ(GetComposition(cmd_), "GitHub．");
+  ASSERT_TRUE(SendKey("a", session_.get(), &cmd_));
+  EXPECT_EQ(GetComposition(cmd_), "GitHubあ");
+}
+
+TEST_F(RomanDirectCommitTest, RewriteKeepsOnlyDisplayedEnglishSpelling) {
+  for (bool live : {false, true}) {
+    SCOPED_TRACE(live);
+    ASSERT_NO_FATAL_FAILURE(Configure(live));
+    auto table = std::make_shared<composer::Table>();
+    ASSERT_TRUE(table->InitializeWithRequestAndConfig(
+        commands::Request::default_instance(),
+        session_->context().GetConfig()));
+    table->AddRuleWithAttributes("q", "ｑあ", "",
+                                 composer::DISPLAY_AMBIGUOUS_RESULT);
+    table->AddRule("q;", "ｑい。", "");
+    session_->SetTable(table);
+    for (const auto& [input, shown] :
+         std::vector<std::pair<std::string, std::string>>{
+             {"github", "GitHub"},
+             {"golang", "Go"},
+             {"githubactions", "GitHub Actions"}}) {
+      SCOPED_TRACE(input);
+      InsertCharacterChars(input + "q", session_.get(), &cmd_);
+      ASSERT_EQ(GetComposition(cmd_), shown + "ｑあ");
+      ASSERT_TRUE(SendKey(";", session_.get(), &cmd_));
+      EXPECT_RESULT(shown + "ｑい。", cmd_);
+    }
+    // No combined rule: n resolves separately before the punctuation.
+    InsertCharacterChars("github1n", session_.get(), &cmd_);
+    ASSERT_EQ(GetComposition(cmd_), "GitHub１ｎ");
+    ASSERT_TRUE(SendKey("?", session_.get(), &cmd_));
+    ASSERT_TRUE(EnsureResult("GitHub１ん？", cmd_));
+  }
+}
+
+TEST_F(RomanDirectCommitTest, LongerPeriodRuleWaitsForSecondKey) {
+  ASSERT_NO_FATAL_FAILURE(Configure());
+  ASSERT_NO_FATAL_FAILURE(ShowToday());
+  ASSERT_TRUE(SendKey(".", session_.get(), &cmd_));
+  ASSERT_FALSE(cmd_.output().has_result());
+  ASSERT_TRUE(SendKey(".", session_.get(), &cmd_));
+  EXPECT_RESULT("今日は。", cmd_);
+}
+
+TEST_F(RomanDirectCommitTest, CancelLearnsOnlyTheBodyOfAnAppend) {
+  ASSERT_NO_FATAL_FAILURE(Configure(false));
+  InsertCharacterChars("kyou", session_.get(), &cmd_);
+  Segments segments;
+  auto* segment = segments.add_segment();
+  segment->set_key("きょう");
+  AddCandidate("きょう", "今日", segment);
+  AddCandidate("きょう", "きょう", segment);
+  EXPECT_CALL(*converter_, StartConversion(_, _))
+      .WillOnce(DoAll(SetArgPointee<1>(segments), Return(true)));
+  cmd_.Clear();
+  ASSERT_TRUE(session_->Convert(&cmd_));
+  cmd_.Clear();
+  ASSERT_TRUE(session_->ConvertCancel(&cmd_));
+  EXPECT_CALL(*converter_, FinishConversion(_, _)).Times(1);
+  ASSERT_TRUE(SendKey(":", session_.get(), &cmd_));
+  EXPECT_RESULT("きょうです。", cmd_);
+  SessionTestPeer peer(*session_);
+  ASSERT_TRUE(peer.pending_direct_commit_learning_().pending);
+  EXPECT_EQ(peer.pending_direct_commit_learning_().key, "きょう");
+  EXPECT_EQ(peer.pending_direct_commit_learning_().value, "きょう");
+}
+
+// Record the actual external-learning calls without using a feedback database.
+TEST_F(SessionTest, RomanPunctuationLearnsOnlyAnAcceptedZenzBody) {
+  struct Case {
+    const char* input;
+    const char* reading;
+    const char* candidate;
+    const char* correction;
+    const char* rule;
+    const char* output;
+    const char* next;
+    const char* expected;
+    bool accepted;
+    bool preserve;
+    const char* early_input = "";
+  };
+  constexpr Case cases[] = {
+      {"nihonnq", "にほん。", "日本。", "二本。", "q;", "。", ";", "二本。",
+       true, false, "q"},
+      {"nihonnq", "にほん。", "日本。", "二本。", "q;", "。", ";", "二本。",
+       true, true, "q"},
+      {"kyouha", "きょうは", "今日は", "京は", ";", "です。", ";", "京はです。",
+       true, false},
+      {"kyouha", "きょうは", "今日は", "京は", ";", "です。", ";", "京はです。",
+       true, true},
+      {"kyouhan", "きょうはん", "共犯", "教範", "n;", "です。", ";",
+       "きょうはです。", false, false},
+      {"nihonn", "にほん", "日本", "二本", "", "", ".", "二本。", true, false},
+      {"nihon", "にほん", "日本", "二本", "", "", ".", "二本。", true, false},
+      {"nihon", "にほん", "日本", "二本", "n;", "んです。", ";", "にほんです。",
+       false, true},
+      {"nihon", "にほん", "日本", "二本", ";", "です。", ";", "二本です。",
+       true, true},
+      {"nihon", "にほん", "日本", "二本", "n;", "。", ";", "にほ。", false,
+       false},
+      // Looks like a raw append, but the reading now contains Latin n.
+      {"nihon", "にほん", "日本", "二本", "n;", "ｎ。", ";", "にほｎ．", false,
+       false},
+  };
+  const auto check = [&](const Case& test) {
+    SCOPED_TRACE(absl::StrCat(test.input, test.next, " ", test.output));
+    MockEngine engine;
+    auto converter = CreateRecordingExternalLearningConverter(&engine);
+    Session session(engine);
+    SessionTestPeer peer(session);
+    InitSessionToPrecomposition(&session);
+    auto cfg = config::ConfigHandler::GetProductDefaultConfig();
+    cfg.set_use_live_conversion(true);
+    cfg.set_live_conversion_delay_msec(228);
+    cfg.set_live_conversion_min_key_length(2);
+    cfg.set_use_zenz_live_correction(true);
+    cfg.set_zenz_live_correction_min_key_length(2);
+    cfg.set_defer_live_conversion_display_until_zenz_result(false);
+    cfg.set_use_zenz_feedback_reuse(false);
+    cfg.set_use_zenz_feedback_recording(false);
+    cfg.set_use_zenz_mozc_history_learning(true);
+    cfg.set_preserve_learning_on_commit_undo(test.preserve);
+    cfg.set_use_auto_conversion(false);
+    cfg.set_use_direct_commit(true);
+    cfg.set_direct_commit_key(config::Config::DIRECT_COMMIT_KUTEN);
+    session.SetConfigSnapshot(std::make_shared<const config::Config>(cfg));
+    auto table = std::make_shared<composer::Table>();
+    ASSERT_TRUE(table->InitializeWithRequestAndConfig(
+        commands::Request::default_instance(), cfg));
+    if (*test.early_input) {
+      table->AddRuleWithAttributes(test.early_input, "。", "",
+                                   composer::DISPLAY_AMBIGUOUS_RESULT);
+    }
+    if (*test.rule) table->AddRule(test.rule, test.output, "");
+    session.SetTable(table);
+
+    commands::Command command;
+    InsertCharacterChars(test.input, &session, &command);
+    auto timer = command.output().callback().session_command();
+    ASSERT_EQ(timer.type(), commands::SessionCommand::APPLY_LIVE_CONVERSION);
+    const std::string key = test.reading;
+    Segments segments;
+    auto* segment = segments.add_segment();
+    segment->set_key(key);
+    AddCandidate(key, test.candidate, segment);
+    EXPECT_CALL(*converter, StartConversion(_, _))
+        .WillOnce(DoAll(SetArgPointee<1>(segments), Return(true)));
+    EXPECT_CALL(*converter, FinishConversion(_, _)).Times(0);
+    command.Clear();
+    command.mutable_input()->set_type(commands::Input::SEND_COMMAND);
+    *command.mutable_input()->mutable_command() = std::move(timer);
+    ASSERT_TRUE(session.SendCommand(&command));
+    ASSERT_TRUE(command.output().zenz_live_correction_pending());
+    ZenzLiveResponse response;
+    response.ok = true;
+    response.value = test.correction;
+    command.Clear();
+    ASSERT_TRUE(peer.ApplyZenzLiveCorrectionResult(response, &command));
+    ASSERT_TRUE(command.output().zenz_live_correction_applied());
+    ASSERT_EQ(GetComposition(command), response.value);
+    ASSERT_TRUE(SendKey(test.next, &session, &command));
+    EXPECT_RESULT(test.expected, command);
+    const auto& feedback = peer.pending_zenz_feedback_();
+    if (!test.accepted) {
+      EXPECT_FALSE(feedback.pending);
+      EXPECT_TRUE(feedback.mozc_history_revert_ids.empty());
+      EXPECT_EQ(converter->learn_call_count, 0);
+      EXPECT_EQ(converter->learn_segments_call_count, 0);
+      return;
+    }
+    ASSERT_TRUE(feedback.pending);
+    EXPECT_EQ(feedback.key, key);
+    EXPECT_EQ(feedback.value, test.correction);
+    ASSERT_EQ(feedback.mozc_history_revert_ids.size(), 1);
+    const uint64_t revert_id = feedback.mozc_history_revert_ids.front();
+    ASSERT_NE(revert_id, 0);
+    EXPECT_EQ(converter->learn_call_count, 0);
+    ASSERT_EQ(converter->learn_segments_call_count, 1);
+    EXPECT_EQ(converter->learned_segment_keys.front(),
+              std::vector<std::string>{key});
+    EXPECT_EQ(converter->learned_segment_values.front(),
+              std::vector<std::string>{test.correction});
+    SendKey("Backspace", &session, &command);
+    EXPECT_FALSE(peer.pending_zenz_feedback_().pending);
+    // The ordinary Backspace path can also revert an empty context (id 0).
+    std::vector<uint64_t> external_reverts;
+    for (uint64_t id : converter->reverted_ids) {
+      if (id != 0) external_reverts.push_back(id);
+    }
+    if (test.preserve) {
+      EXPECT_TRUE(external_reverts.empty());
+    } else {
+      EXPECT_EQ(external_reverts, std::vector<uint64_t>{revert_id});
+    }
+  };
+  for (const auto& test : cases) {
+    check(test);
+  }
 }
 
 TEST_F(SessionTest,
@@ -17964,11 +19507,12 @@ TEST_F(SessionTest,
 // Japanese punctuation direct-commit triggers and the Mozc fallback.
 TEST_F(SessionTest,
        ManualZenzAfterConvertCancelDirectCommitUsesVisibleCorrection) {
-  for (int variant = 0; variant < 8; ++variant) {
+  for (int variant = 0; variant < 16; ++variant) {
     SCOPED_TRACE(variant);
     const bool macro = (variant & 1) != 0;
     const bool comma = (variant & 2) != 0;
     const bool zenz_failed = (variant & 4) != 0;
+    const bool custom_rule = (variant & 8) != 0;
 
     MockEngine engine;
     std::shared_ptr<MockConverter> converter = CreateEngineConverterMock(&engine);
@@ -17998,6 +19542,13 @@ TEST_F(SessionTest,
         "Conversion\tCtrl Enter\tCancel|ForceZenzLiveCorrection\n");
     session.SetConfig(config);
     session.SetKeyMapManager(std::make_shared<keymap::KeyMapManager>(config));
+    if (custom_rule) {
+      auto table = std::make_shared<composer::Table>();
+      ASSERT_TRUE(table->InitializeWithRequestAndConfig(
+          commands::Request::default_instance(), config));
+      table->AddRule(";", comma ? "です、" : "です。", "");
+      session.SetTable(table);
+    }
     SessionTestPeer peer(session);
 
     commands::Command command;
@@ -18041,12 +19592,16 @@ TEST_F(SessionTest,
     // Direct commit must not learn the cancelled hiragana as a selected result.
     EXPECT_CALL(*converter, FinishConversion(_, _)).Times(0);
     command.Clear();
-    InsertCharacterString(comma ? "、" : "。", comma ? "," : ".", &session,
-                          &command);
-    const char* expected = zenz_failed
-                               ? (comma ? "愛、" : "愛。")
-                               : (comma ? "亜衣、" : "亜衣。");
+    if (custom_rule) {
+      ASSERT_TRUE(SendKey(";", &session, &command));
+    } else {
+      InsertCharacterString(comma ? "、" : "。", comma ? "," : ".", &session,
+                            &command);
+    }
+    const std::string expected = absl::StrCat(
+        zenz_failed ? "愛" : "亜衣", custom_rule ? "です" : "", comma ? "、" : "。");
     EXPECT_RESULT(expected, command);
+    EXPECT_FALSE(command.output().has_preedit());
     EXPECT_EQ(session.context().state(), ImeContext::PRECOMPOSITION);
   }
 }

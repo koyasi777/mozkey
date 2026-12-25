@@ -482,10 +482,16 @@ class Session {
     commands::Preedit::Segment preedit_segment;
   };
 
-  struct PendingLiveConversionPresentation {
+  struct LivePreeditPrefix {
     std::string key;
     std::string raw_preedit;
     std::string value;
+  };
+
+  struct PendingLiveConversionPresentation : LivePreeditPrefix {
+    // One earlier, independently displayed boundary can survive inside
+    // a merged clause. It does not change the presentation or segmentation.
+    LivePreeditPrefix earlier;
     commands::Preedit preedit_output;
 
     // Leading reading/value spans whose correspondence was already proven by
@@ -663,6 +669,8 @@ class Session {
   // conversion may merge or split segments without invalidating an unchanged
   // leading reading/value correspondence.
   std::vector<StablePresentationSpan> zenz_live_stable_spans_;
+  // Previous visible basis, independent of the current segmentation.
+  LivePreeditPrefix previous_live_prefix_;
 
   ZenzContextAssembler zenz_context_assembler_;
   ZenzContextSanitizer zenz_context_sanitizer_;
@@ -671,10 +679,14 @@ class Session {
   ZenzFeedbackStore zenz_feedback_store_;
   std::unique_ptr<ZenzLiveCorrector> zenz_live_corrector_;
 
-  struct PendingLiveConversionUndoState {
+  struct LiveConversionUndoState {
+    LivePreeditPrefix previous_prefix;
+    bool mitsume_preview = false;
     std::string pending_key;
     commands::Input pending_input;
     std::optional<PendingLiveConversionPresentation> pending_presentation;
+    bool hold_pending_suggestion = false;
+    bool suppress_suggestions = false;
     commands::CandidateWindow pending_suggestion_candidate_window;
     std::unique_ptr<ImeContext> pending_suggestion_context;
     commands::CandidateWindow live_suggestion_candidate_window;
@@ -687,7 +699,7 @@ class Session {
 
   struct UndoEntry {
     std::unique_ptr<ImeContext> context;
-    std::optional<PendingLiveConversionUndoState> pending_live_conversion;
+    std::optional<LiveConversionUndoState> live_conversion;
     bool revert_converter_on_undo = true;
   };
 
@@ -698,6 +710,7 @@ class Session {
       const EngineInterface& engine) const;
 
   void PushUndoContext();
+  void OutputActiveLiveConversion(commands::Command* command);
   void PushUndoSnapshot(std::unique_ptr<ImeContext> snapshot);
   void PushDirectCommitUndoContext();
   void PopUndoContext();
@@ -761,10 +774,6 @@ class Session {
 
   // Commits without EngineConverter.
   void CommitCompositionDirectly(commands::Command* command);
-  std::pair<std::string, std::string>
-  GetDirectCommitStringsWithDirectCommitSuffixFallback(
-      const composer::Composer& composer_before_insert,
-      const commands::KeyEvent& key) const;
   void CommitSourceTextDirectly(commands::Command* command);
   void CommitRawTextDirectly(commands::Command* command);
   void CommitStringDirectly(absl::string_view key, absl::string_view preedit,
@@ -811,6 +820,7 @@ class Session {
       mozc::commands::Command* command,
       PassiveSuggestionSnapshot* held_suggestion = nullptr);
   bool ApplyDelayedLiveConversion(mozc::commands::Command* command);
+  bool RedisplayLiveConversion(commands::Command* command, bool rearm);
   bool IgnoreStaleDelayedLiveConversion(mozc::commands::Command* command);
   bool IsLiveBackspacePending() const;
   void CancelLiveBackspace();
@@ -837,19 +847,39 @@ class Session {
       mozc::commands::Output* output);
   // Focus the actual displayed passive-suggestion list, held or freshly made.
   bool FocusDisplayedPassiveSuggestion(mozc::commands::Command* command);
+  void ClearLiveSuggestions();
+  void SuppressLiveSuggestions();
+  const commands::CandidateWindow& LiveSuggestionWindow() const;
+  const ImeContext* VerifiedLiveSuggestion(
+      const commands::Input* event, std::optional<int> id = std::nullopt) const;
+  void PushLiveSuggestionUndoContext(const commands::Input& input, bool by_id);
   bool AttachLiveConversionSuggestionCandidateWindow(
       const mozc::commands::Input& input,
       mozc::commands::Output* output);
   bool AttachCachedLiveConversionSuggestionCandidateWindow(
       mozc::commands::Output* output,
       const mozc::commands::Input* event = nullptr);
-  bool CommitLiveConversionResult(mozc::commands::Command* command);
+  // Build a punctuation result only after the real Roman rule has run.
+  // The old body can survive even when the final Roman chunk was rewritten.
+  struct PunctuationCommit {
+    std::string key;
+    std::string value;
+    bool accepted_body = false;
+  };
+  PunctuationCommit BuildPunctuationCommit(
+      const composer::Composer& before, absl::string_view visible,
+      bool was_pending, std::optional<size_t> rewrite_from) const;
   std::pair<std::string, std::string>
   GetPendingLiveConversionDisplayCommitStrings() const;
-  bool CommitPendingLiveConversionDisplayDirectly(
-      mozc::commands::Command* command);
   bool CommitPendingLiveConversionDisplayForSubmit(
       mozc::commands::Command* command);
+  // Builds only the visible preedit, without changing any live or learning
+  // state. Punctuation may need the composer from just before insertion.
+  bool BuildPendingLivePreedit(
+      const composer::Composer& composer,
+      const PendingLiveConversionPresentation* presentation,
+      commands::Preedit* preedit,
+      PendingLiveConversionPresentation* stable_presentation) const;
   bool OutputPendingLiveConversion(mozc::commands::Command* command) const;
   bool OutputPendingLiveConversionWithPresentation(
       mozc::commands::Command* command,
@@ -873,6 +903,7 @@ class Session {
   void OverrideOutputWithDeferredZenzLivePresentation(
       mozc::commands::Command* command) const;
   void RestoreDeferredZenzLivePresentationForEditing();
+  void PrepareDeferredLiveUndo(const commands::Input& input);
   bool CommitDeferredZenzLivePresentationForSubmit(
       mozc::commands::Command* command);
   bool RevealDeferredZenzLiveConversion(
@@ -1047,16 +1078,6 @@ class Session {
   // return true if |key_event| is a triggering key_event of
   // AutoIMEConversion.
   bool CanStartAutoConversion(const mozc::commands::KeyEvent& key_event) const;
-
-  // return true if the pending live conversion display should be committed
-  // directly after inserting the configured punctuation/symbol key.
-  bool CanDirectCommitPendingLiveConversionBeforeInsert(
-      const mozc::commands::KeyEvent& key_event) const;
-
-  // return true if the current composition should be committed directly
-  // after typing the configured punctuation/symbol key.
-  bool CanDirectCommitAfterPunctuation(
-      const mozc::commands::KeyEvent& key_event) const;
 
   // Handles KeyEvent::activated to support indirect IME on/off.
   bool HandleIndirectImeOnOff(mozc::commands::Command* command);

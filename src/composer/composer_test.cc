@@ -33,6 +33,7 @@
 #include <cstdint>
 #include <iterator>
 #include <memory>
+#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -135,6 +136,51 @@ class ComposerTest : public ::testing::Test {
   std::shared_ptr<Request> request_;
   std::shared_ptr<Config> config_;
 };
+
+TEST_F(ComposerTest, RewriteBoundaryIsFromTheRuleThatConsumedOldInput) {
+  table_->AddRule("a", "あ", "");
+  table_->AddRule("n", "ん", "");
+  table_->AddRule("na", "な", "");
+  table_->AddRule(".", "。", "");
+  table_->AddRule("n;", "ん。", "");
+  table_->AddRule("q", "きょうは", "k");
+  table_->AddRuleWithAttributes("kj", "。", "", DISPLAY_AMBIGUOUS_RESULT);
+  table_->AddRule("kj;", "！", "");
+  table_->AddRuleWithAttributes("w", "えん", "k", DISPLAY_AMBIGUOUS_RESULT);
+  table_->AddRule("wa", "あ", "");
+  table_->AddRule("k;", "です。", "");
+  table_->AddRule("w:", "えんです。", "");
+
+  struct Case {
+    const char* input;
+    char last;
+    const char* expected;
+    std::optional<size_t> rewrite_from;
+  };
+  const Case cases[] = {
+      {"an", '.', "あん。", std::nullopt},
+      {"an", ';', "あん。", 1},
+      {"qj", ';', "きょうは！", 4},
+      {"aw", ';', "あえんです。", std::nullopt},
+      {"aw", ':', "あえんです。", 1},
+  };
+  for (const auto& test : cases) {
+    SCOPED_TRACE(std::string(test.input) + test.last);
+    composer_->Reset();
+    for (const char c : std::string(test.input)) {
+      ASSERT_TRUE(InsertKey(std::string(1, c), composer_.get()));
+    }
+    Composer control = *composer_;
+    commands::KeyEvent key;
+    key.set_key_code(test.last);
+    std::optional<size_t> rewrite_from = 999;
+    ASSERT_TRUE(composer_->InsertCharacterKeyEvent(key, '\0', &rewrite_from));
+    EXPECT_EQ(rewrite_from, test.rewrite_from);
+    EXPECT_EQ(composer_->GetStringForPreedit(), test.expected);
+    ASSERT_TRUE(control.InsertCharacterKeyEvent(key));
+    ExpectSameComposer(*composer_, control);
+  }
+}
 
 TEST_F(ComposerTest, DisplayedAmbiguousRomanResultIsSemanticState) {
   config_->set_preedit_method(Config::ROMAN);
