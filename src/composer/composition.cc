@@ -32,6 +32,7 @@
 #include <cstddef>
 #include <iterator>
 #include <memory>
+#include <optional>
 #include <string>
 #include <utility>
 
@@ -68,7 +69,9 @@ size_t Composition::InsertKeyAndPreeditAt(const size_t pos, std::string key,
   return InsertInput(pos, std::move(composition_input));
 }
 
-size_t Composition::InsertInput(size_t pos, CompositionInput input) {
+size_t Composition::InsertInput(size_t pos, CompositionInput input,
+                                std::optional<size_t>* rewrite_from) {
+  if (rewrite_from) rewrite_from->reset();
   if (input.Empty()) {
     return pos;
   }
@@ -84,7 +87,14 @@ size_t Composition::InsertInput(size_t pos, CompositionInput input) {
   CombinePendingChunks(left_chunk, input);
 
   while (true) {
-    left_chunk->AddCompositionInput(&input);
+    left_chunk->AddCompositionInput(&input, rewrite_from);
+    if (rewrite_from) {
+      if (rewrite_from->has_value()) {
+        **rewrite_from += GetPosition(Transliterators::LOCAL, left_chunk);
+      }
+      // All remaining input will go into new chunks.
+      rewrite_from = nullptr;
+    }
     if (input.Empty()) {
       break;
     }

@@ -32,6 +32,7 @@
 
 #include <cstddef>
 #include <memory>
+#include <optional>
 #include <string>
 #include <tuple>
 #include <utility>
@@ -127,8 +128,13 @@ class CharChunk final {
   bool ShouldCommit() const;
 
   bool ShouldInsertNewChunk(const CompositionInput& input) const;
-  void AddInput(std::string* input);
-  void AddCompositionInput(CompositionInput* input);
+  // If the first lookup consumes an earlier pending spelling along with
+  // this input, report its start in local preedit characters. Subsequent
+  // lookups may use a new pending spelling produced by the same event.
+  void AddInput(std::string* input,
+                std::optional<size_t>* rewrite_from = nullptr);
+  void AddCompositionInput(CompositionInput* input,
+                           std::optional<size_t>* rewrite_from = nullptr);
 
   void SetTransliterator(Transliterators::Transliterator transliterator);
 
@@ -227,10 +233,13 @@ class CharChunk final {
   // bool = should loop
   // string = rest of the input. This may include replayed input when a
   // DisplayAmbiguousResult fallback is applied.
-  std::pair<bool, std::string> AddInputInternal(absl::string_view input);
+  std::pair<bool, std::string> AddInputInternal(
+      absl::string_view input, std::optional<size_t>* rewrite_from = nullptr);
 
  private:
-  void AddInputAndConvertedChar(CompositionInput* composition_input);
+  size_t ResolvedLength() const;
+  void AddInputAndConvertedChar(CompositionInput* composition_input,
+                                std::optional<size_t>* rewrite_from);
   std::string GetDisplayConverted() const;
 
   void ClearDisplayAmbiguousResultFallback();

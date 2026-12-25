@@ -33,6 +33,7 @@
 #include <cstddef>
 #include <list>
 #include <memory>
+#include <optional>
 #include <string>
 #include <tuple>
 #include <utility>
@@ -110,7 +111,8 @@ class Composition final {
                                std::string preedit);
   // Insert the given |input| to the composition at the given |position|
   // and return the new position.
-  size_t InsertInput(size_t position, CompositionInput input);
+  size_t InsertInput(size_t position, CompositionInput input,
+                     std::optional<size_t>* rewrite_from = nullptr);
 
   // Clear all chunks.
   void Erase();

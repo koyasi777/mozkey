@@ -31,9 +31,11 @@
 
 #include "composer/composer.h"
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -56,8 +58,8 @@
 #include "base/vlog.h"
 #include "composer/composition.h"
 #include "composer/composition_input.h"
-#include "composer/key_event_util.h"
 #include "composer/english_input_exceptions.h"
+#include "composer/key_event_util.h"
 #include "composer/mode_switching_handler.h"
 #include "composer/table.h"
 #include "composer/transliterators.h"
@@ -844,13 +846,15 @@ void Composer::InvalidateShiftedAsciiRescueContextForEdit(size_t position) {
   }
 }
 
-bool Composer::ProcessCompositionInput(CompositionInput input) {
+bool Composer::ProcessCompositionInput(CompositionInput input,
+                                       std::optional<size_t>* rewrite_from) {
   if (!EnableInsert()) {
     return false;
   }
 
   InvalidateShiftedAsciiRescueContextForEdit(position_);
-  position_ = composition_.InsertInput(position_, std::move(input));
+  position_ =
+      composition_.InsertInput(position_, std::move(input), rewrite_from);
   is_new_input_ = false;
   return true;
 }
@@ -989,7 +993,9 @@ transliteration::TransliterationType Composer::GetInputModeForAsciiKeyEvent(
 }
 
 bool Composer::InsertCharacterKeyEvent(const commands::KeyEvent& key,
-                                       char mode_switch_character) {
+                                       char mode_switch_character,
+                                       std::optional<size_t>* rewrite_from) {
+  if (rewrite_from) rewrite_from->reset();
   if (!EnableInsert()) {
     return false;
   }
@@ -1040,12 +1046,12 @@ bool Composer::InsertCharacterKeyEvent(const commands::KeyEvent& key,
     if (input.is_asis()) {
       composition_.SetInputMode(Transliterators::CONVERSION_STRING);
       // Disable typing correction mainly for Android. b/258369101
-      ProcessCompositionInput(std::move(input));
+      ProcessCompositionInput(std::move(input), rewrite_from);
       SetInputMode(comeback_input_mode_);
     } else {
       // Kana input usually has conversion. Note that, the existence of
       // key_string never determine if the input mode is Kana or Romaji.
-      ProcessCompositionInput(std::move(input));
+      ProcessCompositionInput(std::move(input), rewrite_from);
     }
   } else {
     // Romaji input usually does not has conversion. Note that, the
@@ -1060,7 +1066,7 @@ bool Composer::InsertCharacterKeyEvent(const commands::KeyEvent& key,
             ? input.raw()
             : absl::string_view(&mode_switch_character, 1);
     ApplyTemporaryInputMode(mode_input, KeyEventUtil::HasCaps(modifiers));
-    ProcessCompositionInput(std::move(input));
+    ProcessCompositionInput(std::move(input), rewrite_from);
   }
 
   if (comeback_input_mode_ == input_mode_) {
@@ -1185,6 +1191,44 @@ size_t Composer::GetPendingRomanInputLength() const {
     return 0;
   }
   return composition_.GetTrailingPendingInputLength();
+}
+
+bool Composer::CanExtendTrailingInput() const {
+  const auto& chunks = composition_.chunks();
+  if (chunks.empty() || chunks.back().IsFixed()) {
+    return false;
+  }
+  // A client-supplied key_string (e.g. 。) can also occupy pending().
+  // Only a prefix in the table with a possible continuation blocks commit.
+  const absl::string_view pending = chunks.back().pending();
+  size_t length = 0;
+  bool fixed = false;
+  const Entry* entry = table_->LookUpPrefix(pending, &length, &fixed);
+  return length == pending.size() && (entry == nullptr || !fixed);
+}
+
+absl::string_view Composer::GetLiteralPendingRomanInput() const {
+  if (GetPendingRomanInputLength() == 0) return {};
+  const CharChunk& last = composition_.chunks().back();
+  if (!last.ambiguous().empty()) return {};
+  const absl::string_view pending = last.pending();
+  if (!std::all_of(pending.begin(), pending.end(), [](unsigned char ch) {
+        return absl::ascii_isgraph(ch);
+      })) {
+    return {};
+  }
+  return pending;
+}
+
+absl::string_view Composer::PreeditPrefixForKey(absl::string_view preedit,
+                                                absl::string_view key) {
+  if (preedit.starts_with(key)) return preedit.substr(0, key.size());
+  // GetQueryForConversion folds full-width ASCII one character at a time.
+  // Verify the reading before using the corresponding *display* boundary.
+  const absl::string_view prefix =
+      Util::Utf8SubString(preedit, 0, Util::CharsLen(key));
+  if (japanese_util::FullWidthAsciiToHalfWidthAscii(prefix) != key) return {};
+  return prefix;
 }
 
 bool Composer::IsPendingRomanInputAtCompositionStart() const {

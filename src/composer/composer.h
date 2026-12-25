@@ -35,6 +35,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -268,6 +269,19 @@ class Composer final {
   // input state and does not depend on the dim-pending-romaji UI setting.
   size_t GetPendingRomanInputLength() const;
 
+  // Whether another keystroke can extend the trailing table input. This is
+  // independent of the output mode and of how an ambiguous rule is displayed.
+  bool CanExtendTrailingInput() const;
+
+  // A pending Roman-table spelling that is still literal. A composition
+  // ending in a resolved reading or an early rule result has no such tail.
+  absl::string_view GetLiteralPendingRomanInput() const;
+
+  // Match a conversion key against a preedit, preserving the preedit's
+  // original character widths. Returns an empty view on mismatch.
+  static absl::string_view PreeditPrefixForKey(absl::string_view preedit,
+                                               absl::string_view key);
+
   // Returns true when the unresolved Roman-table input is the initial input of
   // the composition. Once any fixed reading exists before the pending suffix,
   // this returns false even if the suffix itself is only one character long.
@@ -358,8 +372,12 @@ class Composer final {
       const commands::KeyEvent& key) const;
   // A remapped ASCII key may supply its original character for temporary
   // mode switching. The default uses the inserted event's raw input.
+  // On success, rewrite_from identifies the first preedit character of
+  // the old spelling consumed by a combined rule. Independent appends and
+  // resolution of the old rule alone leave it unset.
   bool InsertCharacterKeyEvent(const commands::KeyEvent& key,
-                               char mode_switch_character = '\0');
+                               char mode_switch_character = '\0',
+                               std::optional<size_t>* rewrite_from = nullptr);
   void InsertCommandCharacter(InternalCommand internal_command);
   void Delete();
   void Backspace();
@@ -457,7 +475,8 @@ class Composer final {
 
   friend class ComposerTestPeer;
 
-  bool ProcessCompositionInput(CompositionInput input);
+  bool ProcessCompositionInput(CompositionInput input,
+                               std::optional<size_t>* rewrite_from = nullptr);
   void InvalidateShiftedAsciiRescueContextForEdit(size_t position);
 
   // Change input mode temporarily according to the current context and
