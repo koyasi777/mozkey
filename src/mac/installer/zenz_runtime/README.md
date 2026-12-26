@@ -1,6 +1,6 @@
-# macOS Zenz runtime assets
+# macOS nagamochi runtime assets
 
-The Zenz-enabled macOS package embeds the following runtime under
+The nagamochi-enabled macOS package embeds the following runtime under
 `Mozc.app/Contents/Resources/ZenzRuntime`:
 
 ```text
@@ -10,7 +10,7 @@ ZenzRuntime/
 ├── llama-server
 ├── BUILD-CONTRACT.txt
 ├── models/
-│   └── zenz-v3.2-small-Q5_K_M.gguf
+│   └── nagamochi-v1-stage2-Q5_K_M.gguf
 └── licenses/
 ```
 
@@ -24,7 +24,7 @@ are intentionally excluded from Git:
 ```text
 llama-server
 BUILD-CONTRACT.txt
-models/zenz-v3.2-small-Q5_K_M.gguf
+models/nagamochi-v1-stage2-Q5_K_M.gguf
 ```
 
 ## Source contract
@@ -59,23 +59,28 @@ The patched `src/llama-vocab.cpp` identity is:
 The patch classifies the model tokenizer pre-tokenizer
 `gpt2-small-japanese-char` as the llama.cpp GPT-2 vocabulary pre-type.
 
+The historical directory name, Bazel flag and scorer executable are kept
+for packaging compatibility. The model file, notice, startup options and
+scorer protocol are specific to nagamochi v1 Stage 2. Use a fresh output
+directory even when a Zenz build of llama.cpp already exists.
+
 The pinned model source is:
 
 ```text
 Repository:
-Miwa-Keita/zenz-v3.2-small-gguf
+Miwa-Keita/nagamochi-v1-stage2-gguf
 
 Revision:
-c67e03e07d215c869f591b274c1631170d3e11fe
+f8c94fb3efe4915b21dddf8bdeafd3a27682d8d4
 
 Remote filename:
-ggml-model-Q5_K_M.gguf
+model-Q5_K_M.gguf
 
 Packaged filename:
-zenz-v3.2-small-Q5_K_M.gguf
+nagamochi-v1-stage2-Q5_K_M.gguf
 
 SHA-256:
-29c223d4c23327b80fd13ebb5ab2555057a46317997d5da391584ffbef0db673
+bac5d6a0e9dd3a110c51b242eb9239f278e1bf8a5747a8611de8b0af9743c05c
 ```
 
 ## Formal Universal runtime builder
@@ -85,14 +90,14 @@ SHA-256:
 1. clones the exact llama.cpp tag and verifies the exact commit;
 2. configures both arm64 and x86_64 build directories while the source is
    still clean so generated build-info records the pinned commit;
-3. applies the tracked Zenz tokenizer patch;
+3. applies the tracked Japanese tokenizer and dual-liveness patches;
 4. builds arm64 natively and x86_64 through the validated cross-build path;
 5. validates architecture, macOS 12.0 deployment target, system-only dynamic
    libraries, and the tokenizer marker on each thin binary;
 6. combines the generated thin binaries with `lipo`;
 7. verifies that the Universal slices preserve the generated thin binaries;
 8. acquires or accepts the exact pinned GGUF model and verifies its hash;
-9. performs a native Apple Silicon model-load and completion smoke test on a
+9. performs a native Apple Silicon model-load and history completion smoke test on a
    temporary ad-hoc-signed copy; and
 10. writes `BUILD-CONTRACT.txt` containing the exact generated binary hashes,
     builder identity, source identity, patch identity, model identity, and
@@ -140,31 +145,31 @@ Create a fresh runtime output directory:
 
 ```bash
 src/mac/installer/zenz_runtime/build_universal_runtime.zsh \
-  "$HOME/Downloads/mozkey-macos-zenz-runtime"
+  "$HOME/Downloads/mozkey-macos-nagamochi-runtime"
 ```
 
 If the exact pinned model already exists locally, avoid downloading it again:
 
 ```bash
-MOZKEY_ZENZ_MODEL_SOURCE="$HOME/path/to/zenz-v3.2-small-Q5_K_M.gguf" \
+MOZKEY_ZENZ_MODEL_SOURCE="$HOME/path/to/nagamochi-v1-stage2-Q5_K_M.gguf" \
   src/mac/installer/zenz_runtime/build_universal_runtime.zsh \
-  "$HOME/Downloads/mozkey-macos-zenz-runtime"
+  "$HOME/Downloads/mozkey-macos-nagamochi-runtime"
 ```
 
 The output is:
 
 ```text
-mozkey-macos-zenz-runtime/
+mozkey-macos-nagamochi-runtime/
 ├── llama-server
 ├── BUILD-CONTRACT.txt
 ├── logs/
 └── models/
-    └── zenz-v3.2-small-Q5_K_M.gguf
+    └── nagamochi-v1-stage2-Q5_K_M.gguf
 ```
 
 The release output `llama-server` is intentionally left unsigned. Signing is
 performed later by the Mozkey package pipeline after `lipo`, first on the raw
-Zenz helpers and then on their parent app.
+inference helpers and then on their parent app.
 
 ## BUILD-CONTRACT semantics
 
@@ -178,29 +183,13 @@ tracked builder and verifies the generated hashes recorded in its own
 This avoids treating a one-machine prototype hash as the permanent release
 definition while retaining byte-level validation within each concrete build.
 
-For reference only, the implementation proof completed on 2026-08-14 used:
-
-```text
-Validated reference arm64 thin:
-e24e6b0928bd06fdefe68ea7c013acff1e5067a9318cf619c8b50e4712f7f931
-
-Validated reference x86_64 thin:
-f18d5e851c5cfa11c5d3b07925a22d12a6e5e1279f6d9b894d9b8100b732802a
-
-Validated reference unsigned Universal:
-657f80a977cb6784fb6eab859e85d4ed51f523e3092c383075c8c0a48eb603e8
-```
-
-Those reference hashes are evidence from the validated prototype, not
-mandatory hashes for future source builds.
-
 ## Stage the formal runtime
 
 From the repository root:
 
 ```bash
 src/mac/installer/zenz_runtime/stage_runtime_assets.zsh \
-  "$HOME/Downloads/mozkey-macos-zenz-runtime"
+  "$HOME/Downloads/mozkey-macos-nagamochi-runtime"
 ```
 
 The staging script verifies:
@@ -217,7 +206,7 @@ generated arm64 and x86_64 slice SHA-256 values
 arm64 + x86_64 architecture presence
 macOS 12.0 deployment target on both slices
 system-only dynamic-library dependencies
-Zenz tokenizer compatibility marker on both slices
+Japanese tokenizer compatibility marker on both slices
 dual-liveness patch identity and worker marker on both slices
 Git-ignore state of llama-server, model, and BUILD-CONTRACT.txt
 ```
@@ -226,11 +215,19 @@ It then stages all three generated release inputs:
 
 ```text
 llama-server
-models/zenz-v3.2-small-Q5_K_M.gguf
+models/nagamochi-v1-stage2-Q5_K_M.gguf
 BUILD-CONTRACT.txt
 ```
 
-## Build a Zenz-enabled Universal macOS package
+If those files are already staged, verify them in place from the repository
+root. This reuses the same build-contract and slice checks without installing
+files, clearing extended attributes, or starting the runtime.
+
+```bash
+zsh -f src/mac/installer/zenz_runtime/stage_runtime_assets.zsh --check-staged
+```
+
+## Build a nagamochi-enabled Universal macOS package
 
 After staging:
 
@@ -243,22 +240,41 @@ bazelisk \
   --config=oss_macos \
   --config=release_build \
   --macos_cpus=x86_64,arm64 \
+  --define=MOZKEY_INSTALLABLE=0 \
   --define=macos_zenz_runtime=1 \
   //mac:package \
   --verbose_failures
 ```
 
-`--define=macos_zenz_runtime=1` is required for a distributable Zenz-enabled
+`--define=macos_zenz_runtime=1` is required for a distributable nagamochi-enabled
 package. Without it, the generic clean-checkout package build intentionally
 does not refer to the Git-excluded runtime/model/build-contract assets.
 
-**This example is intentionally a guarded, non-installable PKG build.** For an audited package explicitly intended for installation, add `--define=MOZKEY_INSTALLABLE=1` alongside `--config=oss_macos`; the runtime flag alone does not permit installation. Verify the extracted preinstall and receipt version before use. See [macOS installer regression tests](../../MOZKEY_MACOS_INSTALL_TESTING.md) for safety conditions, orphan-receipt recovery, and known input-source visibility limitations.
+**This example is intentionally a guarded, non-installable PKG build.** For an audited package explicitly intended for installation, replace `--define=MOZKEY_INSTALLABLE=0` with `--define=MOZKEY_INSTALLABLE=1` alongside `--config=oss_macos`. The runtime flag alone does not permit installation. Verify the extracted preinstall and receipt version before use. See [macOS installer regression tests](../../MOZKEY_MACOS_INSTALL_TESTING.md) for safety conditions, orphan-receipt recovery, and known input-source visibility limitations.
 
 A successful Bazel build alone is not a release gate. The final `.pkg` must
 still be expanded and validated for the actual packaged Universal executables,
 deployment targets, model and license identities, embedded build contract,
 nested code signatures, Distribution constraints, and native runtime
 behavior on Apple Silicon and Intel.
+
+## Inspect a guarded package while using an installed IME
+
+Run from `src` after the guarded build. The audit directory must be new.
+
+```bash
+runtime="$PWD/mac/installer/zenz_runtime"
+MOZKEY_ZENZ_EXPECTED_CONTRACT="$runtime/BUILD-CONTRACT.txt" \
+  zsh -f "$runtime/verify_release_package.zsh" \
+  bazel-bin/mac/Mozc.pkg "$HOME/Downloads/mozkey-nagamochi-payload" --payload-only
+```
+
+This checks that the extracted preinstall matches the non-installable stage-1
+script, that the runtime contains only the pinned nagamochi model in `models/`,
+and that the static checks through nested code signatures pass. It writes
+`payload-audit.txt` and exits before the native probe build, scorer launch and
+socket checks. The outer package signature is reported for information only.
+Full native verification on both architectures remains a separate step.
 
 ## Verify the final package
 
@@ -281,7 +297,7 @@ Unix-domain wire protocol
 sampled IPv4 / IPv6 socket audit for the packaged scorer and descendants
 ```
 
-The verifier refuses the native runtime test if another Zenz scorer is already
+The verifier refuses the native runtime test if another scorer is already
 accepting connections on the production socket. This prevents a false pass
 against an installed or unrelated scorer process.
 
@@ -309,7 +325,7 @@ Example:
 MOZKEY_ZENZ_EXPECTED_CONTRACT="$PWD/mac/installer/zenz_runtime/BUILD-CONTRACT.txt" \
   mac/installer/zenz_runtime/verify_release_package.zsh \
   bazel-bin/mac/Mozc.pkg \
-  "$HOME/Downloads/mozkey-zenz-package-audit"
+  "$HOME/Downloads/mozkey-nagamochi-package-audit"
 ```
 
 The same verifier is intended to run against the exact same package artifact
@@ -320,7 +336,7 @@ on both an Apple Silicon runner and a native Intel runner.
 `.github/workflows/macos_zenz_formal_package_dual_native.yml` is the retained
 formal architecture/runtime package gate. It builds the runtime through the
 tracked builder, stages it through the tracked staging contract, builds one
-Universal Zenz-enabled `.pkg`, verifies that package on Apple Silicon, records
+Universal nagamochi-enabled `.pkg`, verifies that package on Apple Silicon, records
 the package / BUILD-CONTRACT / source-commit identities, and then verifies the
 exact same package artifact on a native Intel runner.
 
@@ -331,8 +347,8 @@ the formal release boundary is validated as a whole.
 
 The generic `.github/workflows/macos.yaml` package jobs remain intentionally
 separate. They verify normal macOS buildability without requiring the
-Git-excluded Zenz runtime assets and must not be treated as the distributable
-Zenz release gate.
+Git-excluded nagamochi runtime assets and must not be treated as the distributable
+nagamochi release gate.
 
 The formal CI package gate validates nested executable signatures, but it does
 not by itself establish the final Developer ID package-signing or notarization

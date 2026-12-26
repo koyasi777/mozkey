@@ -1,0 +1,19 @@
+nagamochi v1 Stage 2 Q5_K_M, Miwa-Keita
+https://huggingface.co/Miwa-Keita/nagamochi-v1-stage2-gguf/tree/f8c94fb3efe4915b21dddf8bdeafd3a27682d8d4
+https://huggingface.co/Miwa-Keita/nagamochi-v1-stage2-gguf/blob/f8c94fb3efe4915b21dddf8bdeafd3a27682d8d4/LICENSE
+
+This package includes model-Q5_K_M.gguf as models/nagamochi-v1-stage2-Q5_K_M.gguf.
+Mozkey changes only the filename and packaging. The model bytes are unchanged.
+SHA-256  bac5d6a0e9dd3a110c51b242eb9239f278e1bf8a5747a8611de8b0af9743c05c
+
+Model weights by Miwa-Keita
+Apache License 2.0 (see Apache-2.0.txt)
+
+Embedded tokenizer
+Japanese character-level GPT-2 Small, Kyoto University NLP group (ku-nlp)
+https://huggingface.co/ku-nlp/gpt2-small-japanese-char/tree/f1623eb5e26cee239d8fc5a661c48482811b3dbb
+The nagamochi authors exported the tokenizer to Transformers JSON and
+embedded its vocabulary and merges in GGUF, preserving the token IDs.
+The embedded tokenizer remains under Creative Commons Attribution-ShareAlike
+4.0 International (CC BY-SA 4.0).
+https://creativecommons.org/licenses/by-sa/4.0/legalcode

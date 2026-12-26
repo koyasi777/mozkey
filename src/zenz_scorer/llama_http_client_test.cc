@@ -245,6 +245,25 @@ TEST(LlamaHttpClientTest, PostsCompletionAndParsesPartialResponse) {
   EXPECT_EQ(response.debug, "ok");
 }
 
+#if defined(__APPLE__) || defined(MOZC_TEST_NAGAMOCHI)
+TEST(LlamaHttpClientTest, DoesNotReturnPartialNagamochiText) {
+  FakeHttpServer server;
+  ASSERT_TRUE(server.Start([](int fd, const std::string&) {
+    const std::string body =
+        R"({"content":"途中","stop_type":"limit","truncated":false})";
+    const std::string response = "HTTP/1.1 200 OK\r\nContent-Length: " +
+                                 std::to_string(body.size()) + "\r\n\r\n" + body;
+    return SendAll(fd, response, true);
+  }));
+  const auto response = PostLlamaHttpCompletion(MakeRequest(server.port()));
+  server.Join();
+  EXPECT_TRUE(server.ok());
+  EXPECT_EQ(response.status, LlamaHttpCompletionStatus::kError);
+  EXPECT_TRUE(response.value.empty());
+  EXPECT_EQ(response.debug, "incomplete_completion");
+}
+#endif
+
 TEST(LlamaHttpClientTest, ParsesChunkedUnicodeResponse) {
   FakeHttpServer server;
   ASSERT_TRUE(server.Start([](int fd, const std::string&) {

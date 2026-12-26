@@ -195,6 +195,30 @@ mozc_cc_library(
 )
 
 mozc_cc_library(
+    name = "nagamochi_history",
+    srcs = ["nagamochi_history.cc"],
+    hdrs = ["nagamochi_history.h"],
+    visibility = ["//gui/config_dialog:__pkg__"],
+    deps = [
+        ":zenz_prompt_builder",
+        ":zenz_text_privacy_analyzer",
+        "//base:util",
+        "//zenz:nagamochi",
+    ],
+)
+
+mozc_cc_test(
+    name = "nagamochi_history_test",
+    size = "small",
+    srcs = ["nagamochi_history_test.cc"],
+    deps = [
+        ":nagamochi_history",
+        "//testing:gunit_main",
+        "//zenz:nagamochi",
+    ],
+)
+
+mozc_cc_library(
     name = "session",
     srcs = [
         "session.cc",
@@ -220,6 +244,7 @@ mozc_cc_library(
         ":ime_context",
         ":key_event_transformer",
         ":keymap",
+        ":nagamochi_history",
         ":vertical_writing_key_transform",
         ":zenz_adoption_policy",
         ":zenz_client_context",
@@ -247,6 +272,7 @@ mozc_cc_library(
         "//protocol:commands_cc_proto",
         "//protocol:config_cc_proto",
         "//transliteration",
+        "//zenz:nagamochi",
         "//zenz:unix_socket_path",
         "//zenz:wire_protocol",
         "@com_google_absl//absl/log",

@@ -15,11 +15,11 @@ EXPECTED_PATCHED_SOURCE_SHA256="3a65249edbcaf4a21742e44f89a2be810a75e53c892bb590
 EXPECTED_DUAL_LIVENESS_PATCH_SHA256="3267e978f61456c32dfb83b15bf0f3a75393c5f98c946ee7a2846f7121b36dda"
 EXPECTED_PATCHED_LLAMA_MAIN_SHA256="2197ffc83775b865b97b35528a99f1daa692cf25eb4e952509e46e2cfebbf976"
 
-EXPECTED_MODEL_REPOSITORY="Miwa-Keita/zenz-v3.2-small-gguf"
-EXPECTED_MODEL_REVISION="c67e03e07d215c869f591b274c1631170d3e11fe"
-EXPECTED_MODEL_REMOTE_FILE="ggml-model-Q5_K_M.gguf"
-EXPECTED_MODEL_OUTPUT_FILE="zenz-v3.2-small-Q5_K_M.gguf"
-EXPECTED_MODEL_SHA256="29c223d4c23327b80fd13ebb5ab2555057a46317997d5da391584ffbef0db673"
+EXPECTED_MODEL_REPOSITORY="Miwa-Keita/nagamochi-v1-stage2-gguf"
+EXPECTED_MODEL_REVISION="f8c94fb3efe4915b21dddf8bdeafd3a27682d8d4"
+EXPECTED_MODEL_REMOTE_FILE="model-Q5_K_M.gguf"
+EXPECTED_MODEL_OUTPUT_FILE="nagamochi-v1-stage2-Q5_K_M.gguf"
+EXPECTED_MODEL_SHA256="bac5d6a0e9dd3a110c51b242eb9239f278e1bf8a5747a8611de8b0af9743c05c"
 
 EXPECTED_MINIMUM_MACOS="12.0"
 EXPECTED_ARCHITECTURES="x86_64,arm64"
@@ -70,7 +70,7 @@ extract_minos() {
 
       found && $1 == "minos" {
         print $2
-        exit
+        found = 0
       }
     '
 }
@@ -81,10 +81,8 @@ check_system_only() {
 
   unexpected="$(
     /usr/bin/otool -L "$binary" |
-      /usr/bin/awk 'NR > 1 {print $1}' |
-      /usr/bin/grep -Ev '^(/System/Library/|/usr/lib/)' ||
-      true
-  )"
+      /usr/bin/awk 'NR > 1 && $1 !~ /^\/(System\/Library|usr\/lib)\// {print $1}'
+  )" || die "Cannot inspect dynamic libraries: $binary"
 
   [[ -z "$unexpected" ]] || {
     print -u2 -- "Unexpected non-system dynamic libraries in $binary:"
@@ -115,9 +113,14 @@ builder="$script_dir/build_universal_runtime.zsh"
 
 source_root="${1:-${MOZKEY_ZENZ_RUNTIME_SOURCE:-}}"
 
-if [[ -z "$source_root" ]]; then
+check_staged=0
+if (( $# == 1 )) && [[ "$1" == "--check-staged" ]]; then
+  source_root="$script_dir"
+  check_staged=1
+elif (( $# > 1 )) || [[ -z "$source_root" || "$source_root" == --* ]]; then
   print -u2 -- "Usage:"
   print -u2 -- "  $0 /path/to/formal-runtime-output"
+  print -u2 -- "  $0 --check-staged"
   print -u2 -- ""
   print -u2 -- "Alternatively set MOZKEY_ZENZ_RUNTIME_SOURCE."
   exit 2
@@ -190,7 +193,7 @@ signing="$(contract_value "$source_contract" signing)"
   die "Unexpected llama.cpp commit"
 
 [[ "$patch_sha" == "$EXPECTED_PATCH_SHA256" ]] ||
-  die "Unexpected Zenz patch identity"
+  die "Unexpected tokenizer patch identity"
 
 [[ "$patched_source_sha" == "$EXPECTED_PATCHED_SOURCE_SHA256" ]] ||
   die "Unexpected patched llama-vocab.cpp identity"
@@ -304,41 +307,43 @@ echo "Source runtime identity = EXACT"
 echo "Source model identity   = EXACT"
 echo "Source runtime structure = PASS"
 
-echo
-echo "===== STAGE FORMAL RUNTIME ASSETS ====="
+if (( ! check_staged )); then
+  echo
+  echo "===== STAGE FORMAL RUNTIME ASSETS ====="
 
-/bin/mkdir -p "$script_dir/models"
+  /bin/mkdir -p "$script_dir/models"
 
-/usr/bin/install \
-  -m 0755 \
-  "$source_llama" \
-  "$destination_llama"
+  /usr/bin/install \
+    -m 0755 \
+    "$source_llama" \
+    "$destination_llama"
 
-/usr/bin/install \
-  -m 0644 \
-  "$source_model" \
-  "$destination_model"
+  /usr/bin/install \
+    -m 0644 \
+    "$source_model" \
+    "$destination_model"
 
-/usr/bin/install \
-  -m 0644 \
-  "$source_contract" \
-  "$destination_contract"
+  /usr/bin/install \
+    -m 0644 \
+    "$source_contract" \
+    "$destination_contract"
 
-/usr/bin/xattr -c "$destination_llama" 2>/dev/null || true
-/usr/bin/xattr -c "$destination_model" 2>/dev/null || true
-/usr/bin/xattr -c "$destination_contract" 2>/dev/null || true
+  /usr/bin/xattr -c "$destination_llama" 2>/dev/null || true
+  /usr/bin/xattr -c "$destination_model" 2>/dev/null || true
+  /usr/bin/xattr -c "$destination_contract" 2>/dev/null || true
 
-echo
-echo "===== VERIFY STAGED IDENTITIES ====="
+  echo
+  echo "===== VERIFY STAGED IDENTITIES ====="
 
-[[ "$(sha256_file "$destination_llama")" == "$universal_sha" ]] ||
-  die "Staged Universal binary mismatch"
+  [[ "$(sha256_file "$destination_llama")" == "$universal_sha" ]] ||
+    die "Staged Universal binary mismatch"
 
-[[ "$(sha256_file "$destination_model")" == "$EXPECTED_MODEL_SHA256" ]] ||
-  die "Staged model mismatch"
+  [[ "$(sha256_file "$destination_model")" == "$EXPECTED_MODEL_SHA256" ]] ||
+    die "Staged model mismatch"
 
-[[ "$(sha256_file "$destination_contract")" == "$(sha256_file "$source_contract")" ]] ||
-  die "Staged BUILD-CONTRACT mismatch"
+  [[ "$(sha256_file "$destination_contract")" == "$(sha256_file "$source_contract")" ]] ||
+    die "Staged BUILD-CONTRACT mismatch"
+fi
 
 repo_root="$(
   /usr/bin/git \
@@ -382,6 +387,9 @@ echo "Minimum macOS          = $EXPECTED_MINIMUM_MACOS"
 echo "Dynamic libraries      = SYSTEM ONLY"
 echo "Tokenizer marker       = PRESENT BOTH SLICES"
 echo "Dual-liveness marker   = PRESENT BOTH SLICES"
-echo "BUILD-CONTRACT staged  = YES"
-echo
-echo "Formal macOS Zenz Universal runtime assets staged successfully."
+if (( check_staged )); then
+  echo "MOZKEY_NAGAMOCHI_MAC_ASSETS=PASS Mode=CHECK_STAGED"
+else
+  echo "BUILD-CONTRACT staged  = YES"
+  echo "Formal macOS nagamochi Universal runtime assets staged successfully."
+fi

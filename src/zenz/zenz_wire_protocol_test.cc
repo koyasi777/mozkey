@@ -11,7 +11,7 @@ namespace {
 
 TEST(ZenzWireProtocolTest, ConstantsRemainStable) {
   EXPECT_EQ(kZenzWireMagic, 0x315A4E5A);
-  EXPECT_EQ(kZenzWireVersion, 1);
+  EXPECT_EQ(kZenzWireVersion, nagamochi::kDesktop ? 2 : 1);
   EXPECT_EQ(kZenzWireKindRequest, 1);
   EXPECT_EQ(kZenzWireKindResponse, 2);
   EXPECT_EQ(kZenzWireStatusOk, 0);

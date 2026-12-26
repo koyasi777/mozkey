@@ -53,8 +53,13 @@ def read_lock(root: pathlib.Path) -> dict:
                 "patch path outside allowlist")
     model = data["model"]
     require(bool(SHA.fullmatch(model["sha256"])), "model hash invalid")
-    require(model["windows_file"].startswith("src/win32/installer/zenz_runtime/models/"),
-            "model path outside allowlist")
+    require(model["repository"] == "Miwa-Keita/nagamochi-v1-stage2-gguf" and
+            model["remote_file"] == "model-Q5_K_M.gguf" and
+            model["file"] == "nagamochi-v1-stage2-Q5_K_M.gguf" and
+            model["windows_file"] == "src/win32/installer/zenz_runtime/models/" + model["file"],
+            "unexpected model identity or path")
+    require(type(model["size_bytes"]) is int and 0 < model["size_bytes"] <= 128 * 1024 * 1024,
+            "invalid model length")
     require(bool(COMMIT.fullmatch(model["revision"])), "model revision invalid")
     for arch, machine in (("x64", "0x8664"), ("arm64", "0xAA64")):
         asset = data["windows"][arch]
@@ -168,6 +173,9 @@ def rules(data: dict) -> list[Rule]:
     mt, mc = m["upstream"]["tag"], m["upstream"]["commit"]
     mp, mv, md, mm = (p["tokenizer"]["sha256"], m["patched_vocab_sha256"],
                       p["dual_liveness"]["sha256"], m["patched_main_sha256"])
+    r.append(assignment(mac + "checked/BUILD.bazel", "_MODEL_SHA256", model["sha256"].lower()))
+    r.append(assignment(mac + "verify_dual_liveness_sigkill_ci.py", "MODEL_SHA", model["sha256"].lower()))
+    r.append(assignment(mac + "verify_dual_liveness_sigkill_ci.py", "MODEL_NAME", model["file"]))
     build = mac + "build_universal_runtime.zsh"
     stage = mac + "stage_runtime_assets.zsh"
     verify = mac + "verify_release_package.zsh"

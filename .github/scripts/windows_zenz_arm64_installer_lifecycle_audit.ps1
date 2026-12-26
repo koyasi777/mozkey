@@ -12,7 +12,7 @@ $ProgressPreference = "SilentlyContinue"
 $ExpectedBaselineCommit = "c986db2c611c7255ba92b1d44fc6ac3fb6b098bf"
 $ExpectedBaselineLlamaSha = "A826D6BC47645A9E9907FEEA49109C0FF25D49CFD268D3349AC5F9BD6DBAAEC0"
 $ExpectedCurrentLlamaSha = "6BDE0FAF466261C8233298ECB2BDF01A78AAEBE9729C03BA4EA95F045F772737"
-$ExpectedModelSha = "29C223D4C23327B80FD13EBB5AB2555057A46317997D5DA391584FFBEF0DB673"
+$ExpectedModelSha = "BAC5D6A0E9DD3A110C51B242EB9239F278E1BF8A5747A8611DE8B0AF9743C05C"
 $ExpectedUpgradeCode = "{DD94B570-B5E2-4100-9D42-61930C611D8A}"
 
 $LegacyDllHashes = [ordered]@{
@@ -164,6 +164,8 @@ function Invoke-Msi {
 }
 
 function Resolve-MozcInstallDir {
+  param([switch]$Historical)
+  $modelName = if ($Historical) { "zenz-v3.2-small-Q5_K_M.gguf" } else { "nagamochi-v1-stage2-Q5_K_M.gguf" }
   $roots = @(
     [Environment]::GetEnvironmentVariable("ProgramFiles")
     [Environment]::GetEnvironmentVariable("ProgramFiles(x86)")
@@ -178,7 +180,7 @@ function Resolve-MozcInstallDir {
     $candidate = Join-Path $root "Mozc"
     if ((Test-Path (Join-Path $candidate "mozc_zenz_scorer.exe") -PathType Leaf) -and
         (Test-Path (Join-Path $candidate "llama-server.exe") -PathType Leaf) -and
-        (Test-Path (Join-Path $candidate "models\zenz-v3.2-small-Q5_K_M.gguf") -PathType Leaf)) {
+        (Test-Path (Join-Path $candidate "models\$modelName") -PathType Leaf)) {
       $matches += $candidate
     }
   }
@@ -246,7 +248,7 @@ function Invoke-ZenzPipeRequest {
     $writer = [IO.BinaryWriter]::new($headerStream, [Text.Encoding]::UTF8, $true)
     try {
       $writer.Write([uint32]0x315A4E5A)
-      $writer.Write([uint16]1)
+      $writer.Write([uint16]2)
       $writer.Write([uint16]1)
       $writer.Write([uint32]$Generation)
       $writer.Write([uint32]$TimeoutMsec)
@@ -286,7 +288,7 @@ function Invoke-ZenzPipeRequest {
       $responseStream.Dispose()
     }
 
-    if ($magic -ne 0x315A4E5A -or $version -ne 1 -or $kind -ne 2) {
+    if ($magic -ne 0x315A4E5A -or $version -ne 2 -or $kind -ne 2) {
       throw "Invalid Zenz response header."
     }
     if ($responseGeneration -ne $Generation) {
@@ -347,7 +349,7 @@ function Assert-CurrentPayload {
 
   $llama = Join-Path $InstallDir "llama-server.exe"
   $scorer = Join-Path $InstallDir "mozc_zenz_scorer.exe"
-  $model = Join-Path $InstallDir "models\zenz-v3.2-small-Q5_K_M.gguf"
+  $model = Join-Path $InstallDir "models\nagamochi-v1-stage2-Q5_K_M.gguf"
 
   if ((Get-PEMachine $llama) -ne "ARM64") {
     throw "Current llama-server is not ARM64."
@@ -360,6 +362,15 @@ function Assert-CurrentPayload {
   }
   if ((Get-FileHash $model -Algorithm SHA256).Hash -ne $ExpectedModelSha) {
     throw "Current model hash mismatch."
+  }
+
+  if (-not (Test-Path -LiteralPath (Join-Path $InstallDir "licenses\nagamochi-v1-stage2-gguf.txt") -PathType Leaf)) {
+    throw "Current nagamochi model notice missing."
+  }
+  foreach ($legacy in @("models\zenz-v3.2-small-Q5_K_M.gguf", "licenses\zenz-v3.2-small-gguf.txt")) {
+    if (Test-Path -LiteralPath (Join-Path $InstallDir $legacy)) {
+      throw "Legacy Zenz payload remains after upgrade: $legacy"
+    }
   }
 
   foreach ($legacy in $LegacyDllHashes.Keys) {
@@ -560,7 +571,7 @@ try {
     throw "Current ProductCode unexpectedly registered during baseline install."
   }
 
-  $installDir = Resolve-MozcInstallDir
+  $installDir = Resolve-MozcInstallDir -Historical
   Write-Host "Baseline install directory = $installDir"
 
   $baselineLlama = Join-Path $installDir "llama-server.exe"
@@ -643,7 +654,10 @@ try {
   foreach ($path in @(
     (Join-Path $installDir "llama-server.exe"),
     (Join-Path $installDir "mozc_zenz_scorer.exe"),
-    (Join-Path $installDir "models\zenz-v3.2-small-Q5_K_M.gguf")
+    (Join-Path $installDir "models\nagamochi-v1-stage2-Q5_K_M.gguf"),
+    (Join-Path $installDir "licenses\nagamochi-v1-stage2-gguf.txt"),
+    (Join-Path $installDir "models\zenz-v3.2-small-Q5_K_M.gguf"),
+    (Join-Path $installDir "licenses\zenz-v3.2-small-gguf.txt")
   )) {
     if (Test-Path $path) {
       throw "Zenz payload remains after uninstall: $path"
@@ -670,6 +684,7 @@ try {
     "upgrade_product_code_replaced=true"
     "upgrade_current_llama_arm64=true"
     "upgrade_legacy_dlls_removed=true"
+    "upgrade_legacy_model_and_notice_absent=true"
     "upgrade_firewall_rules=7"
     "upgrade_scorer_context_e2e=2/2"
     "same_package_second_install=true"

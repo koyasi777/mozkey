@@ -129,8 +129,8 @@ def check_contract(repo: pathlib.Path, requested_version: str) -> dict:
             "Installer output contract changed")
     require('"//win32/installer/zenz_runtime:llama-server.exe"' in build,
             "Installer no longer declares llama-server input")
-    require('"//win32/installer/zenz_runtime:models/zenz-v3.2-small-Q5_K_M.gguf"' in build,
-            "Installer no longer declares Zenz model input")
+    require('"//win32/installer/zenz_runtime:models/nagamochi-v1-stage2-Q5_K_M.gguf"' in build,
+            "Installer no longer declares nagamochi model input")
 
     wxs = (repo / "src/win32/installer/installer_oss_64bit.wxs").read_text(encoding="utf-8-sig")
     require('<Package Name="Mozkey"' in wxs and 'Manufacturer="koyasi777"' in wxs,
@@ -147,7 +147,7 @@ def check_contract(repo: pathlib.Path, requested_version: str) -> dict:
         require(bool(re.fullmatch(r"[0-9a-fA-F]{64}", lock["windows"][arch]["sha256"])),
                 f"Missing pinned Windows {arch} llama-server hash")
     require(lock["model"]["windows_file"] ==
-            "src/win32/installer/zenz_runtime/models/zenz-v3.2-small-Q5_K_M.gguf",
+            "src/win32/installer/zenz_runtime/models/nagamochi-v1-stage2-Q5_K_M.gguf",
             "Pinned model path changed")
     for arch in ("x64", "arm64"):
         require(lock["windows"][arch]["path"] ==

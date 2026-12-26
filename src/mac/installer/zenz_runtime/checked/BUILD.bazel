@@ -6,16 +6,26 @@ package(default_visibility = ["//visibility:private"])
 #
 # This lives in its own package so that the output keeps the bundle-relative
 # path "llama-server", which is where mozc_zenz_scorer looks for the worker.
+_SERVER = "//mac/installer/zenz_runtime:llama-server"
+
+_MODEL = "//mac/installer/zenz_runtime:models/nagamochi-v1-stage2-Q5_K_M.gguf"
+
+_MODEL_SHA256 = "bac5d6a0e9dd3a110c51b242eb9239f278e1bf8a5747a8611de8b0af9743c05c"
+
 genrule(
     name = "llama_server_checked",
-    srcs = ["//mac/installer/zenz_runtime:llama-server"],
+    srcs = [
+        _MODEL,
+        _SERVER,
+    ],
     outs = ["llama-server"],
     cmd = " ".join([
-        "if ! /usr/bin/grep -a -q -F -- '--mozkey-zenz-dual-liveness-v1' $<;",
+        "echo '" + _MODEL_SHA256 + "  $(location " + _MODEL + ")' | /usr/bin/shasum -a 256 -c - || exit 1;",
+        "if ! /usr/bin/grep -a -q -F -- '--mozkey-zenz-dual-liveness-v1' $(location " + _SERVER + ");",
         "then echo 'ERROR: staged llama-server lacks the dual-liveness patch;'",
         "'rebuild it with build_universal_runtime.zsh and re-stage it' >&2;",
         "exit 1; fi;",
-        "/bin/cp $< $@ && /bin/chmod 0755 $@",
+        "/bin/cp $(location " + _SERVER + ") $@ && /bin/chmod 0755 $@",
     ]),
     tags = ["manual"],
     target_compatible_with = ["@platforms//os:macos"],

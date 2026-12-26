@@ -1,4 +1,4 @@
-# Windows Zenz Runtime Contract
+# Windows nagamochi runtime contract
 
 ## Source identity
 
@@ -10,8 +10,14 @@
 
 ## Model identity
 
-- file: `models/zenz-v3.2-small-Q5_K_M.gguf`
-- SHA256: `29C223D4C23327B80FD13EBB5AB2555057A46317997D5DA391584FFBEF0DB673`
+- file: `models/nagamochi-v1-stage2-Q5_K_M.gguf`
+- SHA256: `BAC5D6A0E9DD3A110C51B242EB9239F278E1BF8A5747A8611DE8B0AF9743C05C`
+
+The new model is staged separately with
+`python tools/zenz_runtime/stage_nagamochi.py --download` or
+`--source PATH`. The earlier Zenz GGUF is excluded from these packages.
+Legacy executable, WiX component and IPC names remain stable.
+Run the runtime lock check and verify installed payloads on both architectures.
 
 ## Runtime assets
 
@@ -58,7 +64,7 @@
 
 - x64 MSI: x64 Mozkey + x64 scorer + x64 llama-server + x64 CRT
 - ARM64 MSI: ARM64 Mozkey + ARM64 scorer + ARM64 llama-server + ARM64 CRT
-- the Zenz model is architecture-independent and has one fixed SHA256.
+- the nagamochi model is architecture-independent and has one fixed SHA256.
 - universal MSI is not treated as a dual-native whole-product package in this phase.
 
 ## Installed security gate
@@ -69,7 +75,7 @@ Before promoting a Windows runtime, test the **installed MSI payload**, not only
 - The installed scorer-to-llama inference path must work with these rules enabled.
 - `llama-server.exe` must listen on loopback only; scorer and llama must have no non-loopback TCP connections in the audit. Never expose generated API keys in evidence.
 - Native architecture, file hashes, model loading, access control and installed scorer context must be verified for each supported MSI architecture.
-- Final uninstall must remove Zenz payload and Mozc firewall rules.
+- Final uninstall must remove the entire inference payload and Mozc firewall rules.
 
 ## Installer lifecycle gate
 
@@ -81,7 +87,7 @@ Verify normal Windows Installer behavior **without first uninstalling the predec
 - Final uninstall must clean product registration, payload and firewall rules.
 - Development CI artifacts may have the same `ProductVersion` when testing upgrade mechanics; do not treat that as meeting the public release versioning requirement.
 - Forced `REINSTALL=ALL REINSTALLMODE=amus` is not part of the normal upgrade contract.
-- Include a Windows x64 installed-IME / Zenz ON/OFF smoke test and ARM64 native installed-MSI and lifecycle tests where supported; preserve any untested limitations in evidence.
+- Include a Windows x64 installed-IME / nagamochi ON/OFF smoke test and ARM64 native installed-MSI and lifecycle tests where supported; preserve any untested limitations in evidence.
 
 ## Quality and release validation gate
 

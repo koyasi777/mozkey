@@ -5,13 +5,17 @@ dictionary data.
 
 ## Bundled runtime and model notices
 
-Platform-specific notices for bundled Zenz runtime and model files are maintained at:
+Platform-specific notices for bundled nagamochi runtime and model files are maintained at:
 
 - Windows: `src/win32/installer/zenz_runtime/licenses/THIRD_PARTY_NOTICES.md`
 - macOS: `src/mac/installer/zenz_runtime/licenses/THIRD_PARTY_NOTICES.md`
 
-These notices cover the bundled Zenz GGUF model, llama.cpp / ggml runtime
-components, and the local inference privacy note.
+The nagamochi v1 Stage 2 GGUF contains model weights under Apache 2.0 and a
+tokenizer from the Kyoto University NLP group under CC BY-SA 4.0.
+The platform notices include the tokenizer attribution and license links,
+the llama.cpp / ggml runtime terms and the local inference privacy note.
+The existing Zenz GGUF and its original notice remain in the source checkout
+for legacy builds. The Windows and macOS nagamochi packages exclude them.
 
 ### Mitsume development builds
 

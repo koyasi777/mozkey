@@ -57,8 +57,8 @@ constexpr char kDisableAllSuggestionOn[] = "サジェスト機能の一時停止
 constexpr char kDisableAllSuggestionOff[] = "サジェスト機能を元に戻す";
 constexpr char kLiveConversionOn[] = "ライブ変換をオン";
 constexpr char kLiveConversionOff[] = "ライブ変換をオフ";
-constexpr char kZenzLiveCorrectionOn[] = "Zenzライブ補正をオン";
-constexpr char kZenzLiveCorrectionOff[] = "Zenzライブ補正をオフ";
+constexpr char kZenzLiveCorrectionOn[] = "AIライブ補正をオン";
+constexpr char kZenzLiveCorrectionOff[] = "AIライブ補正をオフ";
 
 // Trigger CommandRewriter if and only if the Segment::key is one of
 // kTriggerKeys[]

@@ -86,8 +86,6 @@ class ConfigDialog : public QDialog, private Ui::ConfigDialog {
   virtual void SelectZenzLiveCorrectionSetting(int state);
   virtual void SelectZenzDeferredPresentationSetting(int state);
   virtual void SelectZenzRightContextSetting(int state);
-  virtual void SelectZenzFeedbackReuseSetting(int state);
-  virtual void SelectZenzFeedbackAutoBlockSetting(int state);
   virtual void SelectAutoConversionSetting(int state);
   virtual void SelectDirectCommitSetting(int state);
   virtual void SelectSuggestionSetting(int state);
@@ -141,6 +139,7 @@ class ConfigDialog : public QDialog, private Ui::ConfigDialog {
   std::string custom_keymap_table_;
   std::string custom_roman_table_;
   std::string roman_table_preset_id_;
+  void UpdateZenzFeedbackControls();
   void RefreshLogicalLayoutUi();
   void SelectLogicalLayoutPreset(int index);
   void EditLogicalLayout();

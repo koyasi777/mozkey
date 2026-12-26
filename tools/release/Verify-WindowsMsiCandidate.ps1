@@ -117,10 +117,14 @@ Assert-Condition ($props.UpgradeCode.Trim('{}') -ieq 'DD94B570-B5E2-4100-9D42-61
 Assert-Condition ([bool]($props.ProductCode -match '^\{?[A-Fa-f0-9]{8}-(?:[A-Fa-f0-9]{4}-){3}[A-Fa-f0-9]{12}\}?$')) 'Invalid ProductCode'
 Assert-Condition ($props.ProductCode -ine $props.UpgradeCode) 'ProductCode equals UpgradeCode'
 
-$mustContain = @('mozc_server.exe','mozc_tool.exe','mozc_renderer.exe','mozc_tip64.dll','mozc_zenz_scorer.exe','llama-server.exe','zenz-v3.2-small-Q5_K_M.gguf','credits_en.html','DICTIONARY_NOTICES.md','SudachiDict-LEGAL.txt','THIRD_PARTY_NOTICES.md','Apache-2.0.txt','llama.cpp-MIT.txt','zenz-v3.2-small-gguf.txt')
+$mustContain = @('mozc_server.exe','mozc_tool.exe','mozc_renderer.exe','mozc_tip64.dll','mozc_zenz_scorer.exe','llama-server.exe','nagamochi-v1-stage2-Q5_K_M.gguf','credits_en.html','DICTIONARY_NOTICES.md','SudachiDict-LEGAL.txt','THIRD_PARTY_NOTICES.md','Apache-2.0.txt','llama.cpp-MIT.txt','nagamochi-v1-stage2-gguf.txt')
 foreach ($name in $mustContain) {
   $n = @($metadata.Files | Where-Object { $_ -ieq $name }).Count
   Assert-Condition ($n -eq 1) "MSI File table expected one $name; found $n"
+}
+
+foreach ($name in @('zenz-v3.2-small-Q5_K_M.gguf', 'zenz-v3.2-small-gguf.txt')) {
+  Assert-Condition ($metadata.Files -notcontains $name) "MSI still contains legacy Zenz payload: $name"
 }
 
 # This rehearsal is UNSIGNED by design; a future signer is a separate adapter.
@@ -137,7 +141,7 @@ try {
   $process = Start-Process -FilePath "$env:WINDIR\System32\msiexec.exe" -ArgumentList $arguments -Wait -PassThru
   Assert-Condition ($process.ExitCode -eq 0) "Administrative MSI extraction failed: $($process.ExitCode)"
   $llama = Find-UniqueExtracted $extract 'llama-server.exe'
-  $model = Find-UniqueExtracted $extract 'zenz-v3.2-small-Q5_K_M.gguf'
+  $model = Find-UniqueExtracted $extract 'nagamochi-v1-stage2-Q5_K_M.gguf'
   $scorer = Find-UniqueExtracted $extract 'mozc_zenz_scorer.exe'
   $documentSources = @{
     'credits_en.html' = 'src\data\installer\credits_en.html'
@@ -146,7 +150,7 @@ try {
     'THIRD_PARTY_NOTICES.md' = 'src\win32\installer\zenz_runtime\licenses\THIRD_PARTY_NOTICES.md'
     'Apache-2.0.txt' = 'src\win32\installer\zenz_runtime\licenses\Apache-2.0.txt'
     'llama.cpp-MIT.txt' = 'src\win32\installer\zenz_runtime\licenses\llama.cpp-MIT.txt'
-    'zenz-v3.2-small-gguf.txt' = 'src\win32\installer\zenz_runtime\licenses\zenz-v3.2-small-gguf.txt'
+    'nagamochi-v1-stage2-gguf.txt' = 'src\win32\installer\zenz_runtime\licenses\nagamochi-v1-stage2-gguf.txt'
   }
   foreach ($name in $documentSources.Keys) {
     $installedFile = Find-UniqueExtracted $extract $name

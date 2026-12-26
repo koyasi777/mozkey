@@ -200,7 +200,7 @@ TEST_F(CommandRewriterTest, LiveCommandCandidates) {
                     live ? Candidate::DISABLE_LIVE_CONVERSION
                          : Candidate::ENABLE_LIVE_CONVERSION);
           EXPECT_EQ(zenz_candidate.value,
-                    zenz ? "Zenzライブ補正をオフ" : "Zenzライブ補正をオン");
+                    zenz ? "AIライブ補正をオフ" : "AIライブ補正をオン");
           EXPECT_EQ(zenz_candidate.command,
                     zenz ? Candidate::DISABLE_ZENZ_LIVE_CORRECTION
                          : Candidate::ENABLE_ZENZ_LIVE_CORRECTION);

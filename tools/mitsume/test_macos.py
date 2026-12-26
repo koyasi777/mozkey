@@ -18,6 +18,43 @@ sys.path.insert(0, str(SRC))
 from mac import tweak_installer_files as installer
 
 
+class AiRuntimeTest(unittest.TestCase):
+    def test_combined_runtime_requires_one_pinned_model_and_notice(self):
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(
+                verify, "STAGE", Path(tmp) / "mitsume_runtime"), mock.patch.object(
+                    verify, "signature") as signed:
+            root = Path(tmp) / "ZenzRuntime"
+            for name in (verify.AI_MODEL, verify.AI_NOTICE, "BUILD-CONTRACT.txt"):
+                for folder in (root, Path(tmp) / "zenz_runtime"):
+                    path = folder / name
+                    path.parent.mkdir(parents=True, exist_ok=True)
+                    path.write_bytes(b"fixture")
+            (root / "llama-server").touch()
+            verify.verify_ai_runtime(root, True)
+            self.assertEqual(signed.call_count, 3)
+            for stale in ("models/old.gguf", "licenses/zenz-v3.2-small-gguf.txt"):
+                with self.subTest(stale=stale):
+                    (root / stale).touch()
+                    with self.assertRaises(ValueError):
+                        verify.verify_ai_runtime(root, True)
+                    (root / stale).unlink()
+            for name in (verify.AI_MODEL, verify.AI_NOTICE, "BUILD-CONTRACT.txt"):
+                with self.subTest(name=name):
+                    (root / name).write_bytes(b"different")
+                    with self.assertRaises(ValueError):
+                        verify.verify_ai_runtime(root, True)
+                    (root / name).write_bytes(b"fixture")
+
+    def test_mitsume_only_rejects_leftover_model(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            verify.verify_ai_runtime(root, False)
+            (root / "models").mkdir()
+            (root / "models/old.gguf").touch()
+            with self.assertRaises(ValueError):
+                verify.verify_ai_runtime(root, False)
+
+
 class PackageTest(unittest.TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory()

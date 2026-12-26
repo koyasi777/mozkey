@@ -1,4 +1,5 @@
 #include "zenz_scorer/llama_http_client.h"
+#include "zenz_scorer/nagamochi_prompt.h"
 
 #if defined(_WIN32)
 #error "llama_http_client.cc must not be built on Windows"
@@ -710,15 +711,19 @@ std::string BuildJsonBody(const LlamaHttpCompletionRequest& request,
   std::string body;
   body.reserve(request.prompt.size() + 512);
   body += "{";
-  body += "\"prompt\":\"";
-  body += JsonEscapeUtf8(request.prompt);
-  body += "\",";
+  if constexpr (nagamochi::kDesktop) {
+    const auto json = NagamochiPromptJson(request.prompt, JsonEscapeUtf8);
+    if (json.empty()) return {};
+    body += "\"prompt\":" + json + ",";
+  } else {
+    body += "\"prompt\":\"" + JsonEscapeUtf8(request.prompt) + "\",";
+  }
   body += "\"n_predict\":" + std::to_string(n_predict) + ",";
   body += "\"temperature\":0.0,";
   body += "\"top_k\":1,";
   body += "\"top_p\":1.0,";
   body += "\"stream\":false,";
-  body += "\"cache_prompt\":true,";
+  body += nagamochi::kDesktop ? "\"cache_prompt\":false," : "\"cache_prompt\":true,";
   body += "\"stop\":["
           "\"\\uee00\",\"\\uee01\",\"\\uee02\",\"\\uee03\","
           "\"\\uee04\",\"\\uee05\",\"\\uee06\",\"\\uee07\","
@@ -732,6 +737,7 @@ std::string BuildJsonBody(const LlamaHttpCompletionRequest& request,
 std::string BuildHttpRequest(const LlamaHttpCompletionRequest& request,
                              int n_predict) {
   const std::string body = BuildJsonBody(request, n_predict);
+  if (body.empty()) return {};
   std::string output;
   output.reserve(body.size() + request.api_key.size() + 256);
   output += "POST /completion HTTP/1.1\r\n";
@@ -823,6 +829,10 @@ LlamaHttpCompletionResponse PostLlamaHttpCompletion(
   }
 
   const std::string http_request = BuildHttpRequest(request, n_predict);
+  if (http_request.empty()) {
+    close_fd();
+    return Error("invalid_prompt");
+  }
   const IoResult write_result = WriteAll(fd, http_request, deadline, request.cancellation_fd);
   if (write_result == IoResult::kCancelled) {
     close_fd();
@@ -952,6 +962,9 @@ LlamaHttpCompletionResponse PostLlamaHttpCompletion(
 
   const std::string& response_body = parts.chunked ? chunked_body
                                                     : parts.body_prefix;
+  if (nagamochi::kDesktop && !NagamochiCompletionIsComplete(response_body)) {
+    return Error("incomplete_completion");
+  }
   std::string content;
   if (!ExtractJsonStringField(response_body, "content", &content)) {
     return Error("content_field_not_found");

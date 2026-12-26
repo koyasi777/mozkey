@@ -15,7 +15,8 @@ import xml.etree.ElementTree as ET
 
 from stage_macos import STAGE, digest, mw, require, validate_assets
 
-ZENZ_MODEL = "models/zenz-v3.2-small-Q5_K_M.gguf"
+AI_MODEL = "models/nagamochi-v1-stage2-Q5_K_M.gguf"
+AI_NOTICE = "licenses/nagamochi-v1-stage2-gguf.txt"
 
 
 def one(root, pattern):
@@ -40,6 +41,27 @@ def identity(binary):
 def signature(path):
     subprocess.run(["/usr/bin/codesign", "--verify", "--strict", "--deep", str(path)],
                    check=True)
+
+
+def verify_ai_runtime(root, enabled):
+    # The existing --zenz switch and bundle directory remain compatible.
+    models = root / "models"
+    expected = [root / AI_MODEL] if enabled else []
+    require((list(models.iterdir()) if models.is_dir() else []) == expected,
+            "Unexpected AI model inventory")
+    require(not any((root / "licenses").glob("zenz-v*-gguf.txt")),
+            "Legacy Zenz model notice")
+    for name in ("llama-server", "BUILD-CONTRACT.txt"):
+        require((root / name).is_file() == enabled, f"Unexpected AI payload: {name}")
+    if not enabled:
+        return
+    for name in (AI_MODEL, AI_NOTICE, "BUILD-CONTRACT.txt"):
+        path = root / name
+        require(path.is_file() and not path.is_symlink() and
+                digest(path) == digest(STAGE.parent / "zenz_runtime" / name),
+                f"Unexpected nagamochi asset: {name}")
+    for name in ("llama-server", "mozc_zenz_scorer", "mozc_zenz_guard"):
+        signature(root / name)
 
 
 def inspect_package(expanded, probe, zenz, medium=False):
@@ -85,15 +107,7 @@ def inspect_package(expanded, probe, zenz, medium=False):
         require(arch in architectures(binary), f"Missing native slice: {binary}")
     signature(worker)
     signature(app)
-    zroot = resources / "ZenzRuntime"
-    for name in ("llama-server", "BUILD-CONTRACT.txt", ZENZ_MODEL):
-        require((zroot / name).is_file() == zenz, f"Unexpected Zenz payload: {name}")
-    if zenz:
-        for name in (ZENZ_MODEL, "BUILD-CONTRACT.txt"):
-            require(digest(zroot / name) == digest(STAGE.parent / "zenz_runtime" / name),
-                    f"Unexpected Zenz asset: {name}")
-        for name in ("llama-server", "mozc_zenz_scorer", "mozc_zenz_guard"):
-            signature(zroot / name)
+    verify_ai_runtime(resources / "ZenzRuntime", zenz)
     # The test binary calls the same C++ spawn, framing and request validator
     # as MozcConverter. No connection to a running input method is needed.
     subprocess.run([str(probe), str(worker), str(runtime / "nano")], timeout=15, check=True)

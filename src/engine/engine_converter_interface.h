@@ -54,6 +54,12 @@ namespace engine {
 
 class MitsumeRanking;
 
+// Evidence from the same selected, aligned conversion as the AI request.
+struct SelectedHistoryReadings {
+  std::vector<std::string> conjugating;
+  std::vector<std::string> nouns;
+};
+
 struct ConversionPreferences {
   bool use_history;
 
@@ -407,6 +413,14 @@ class EngineConverterInterface {
     return false;
   }
 
+  // Only the visible selection contributes contextual learning constraints.
+  virtual bool HasSelectedContextualHistory() const { return false; }
+
+  virtual SelectedHistoryReadings GetSelectedHistoryReadings(
+      absl::string_view /*reading*/) const {
+    return {};
+  }
+
   // Check the exact visible regular candidate before persisting a pin. IDs
   // are ephemeral and may also refer to meta or command candidates.
   virtual bool CanPinCandidate(int candidate_id, absl::string_view reading,
@@ -587,6 +601,11 @@ class EngineConverterInterface {
   // A group header and a command must never be submitted as text.
   virtual bool CanCommitShortcutSelection(size_t app_owned_page_size) const {
     return false;
+  }
+
+  // A single unambiguous person in the actual commit, if identifiable.
+  virtual std::string CommittedPersonalName(const commands::Result&) const {
+    return {};
   }
 };
 

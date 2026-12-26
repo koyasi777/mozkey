@@ -21,10 +21,13 @@
 #include <mutex>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <thread>
 #include <vector>
 
 #include "zenz/zenz_wire_protocol.h"
+#include "zenz_scorer/nagamochi_prompt.h"
+#include "zenz_scorer/nagamochi_runtime.h"
 #include "zenz_scorer/synchronous_io_deadline.h"
 
 #pragma comment(lib, "Advapi32.lib")
@@ -60,7 +63,7 @@ constexpr wchar_t kSingleInstanceMutexName[] =
 
 constexpr wchar_t kDefaultHost[] = L"127.0.0.1";
 constexpr int kApiKeyBytes = 32;
-constexpr int kDefaultCtx = 256;
+constexpr int kDefaultCtx = mozc::zenz_scorer::kNagamochiContextSize;
 constexpr int kDefaultThreads = 4;
 constexpr int kDefaultNPredict = 64;
 constexpr int kMaxLlamaLaunchAttempts = 3;
@@ -293,8 +296,9 @@ Options LoadOptions() {
 #endif  // !defined(NDEBUG)
 
   if (options.model_path.empty()) {
-    options.model_path =
-        JoinPath(JoinPath(exe_dir, L"models"), L"zenz-v3.2-small-Q5_K_M.gguf");
+    options.model_path = JoinPath(
+        JoinPath(exe_dir, L"models"),
+        Utf8ToWide(mozc::zenz_scorer::kNagamochiModel));
   }
 
   options.api_key = GenerateApiKey();
@@ -341,7 +345,7 @@ int HexValue(char c) {
   return -1;
 }
 
-std::string JsonEscapeUtf8(const std::string& input) {
+std::string JsonEscapeUtf8(std::string_view input) {
   std::string output;
   output.reserve(input.size() + 32);
 
@@ -1075,10 +1079,7 @@ bool LaunchLlamaServer(const Options& options,
   // versions.  Mozkey has one local scorer client and does not need multiple
   // parallel server slots.
   cmd += L" --parallel 1";
-  // Disable llama-server's global RAM prompt cache. Mozkey uses one local
-  // scorer client, and retaining historical prompt states causes private-memory
-  // growth during continuous IME use. Request-level cache_prompt remains
-  // enabled, so the current slot can still reuse common prompt prefixes.
+  // Never retain a second history in the global server prompt cache.
   cmd += L" --cache-ram 0";
   cmd += L" --host 127.0.0.1 --port ";
   cmd += std::to_wstring(port);
@@ -1195,9 +1196,15 @@ bool HttpPostCompletion(
 
   std::string body;
   body += "{";
-  body += "\"prompt\":\"";
-  body += JsonEscapeUtf8(prompt);
-  body += "\",";
+  const auto json = mozc::zenz_scorer::NagamochiPromptJson(prompt, JsonEscapeUtf8);
+  if (json.empty()) {
+    WinHttpCloseHandle(request);
+    WinHttpCloseHandle(connect);
+    WinHttpCloseHandle(session);
+    *debug = "invalid_prompt";
+    return false;
+  }
+  body += "\"prompt\":" + json + ",";
   body += "\"n_predict\":";
   body += std::to_string(n_predict);
   body += ",";
@@ -1205,7 +1212,7 @@ bool HttpPostCompletion(
   body += "\"top_k\":1,";
   body += "\"top_p\":1.0,";
   body += "\"stream\":false,";
-  body += "\"cache_prompt\":true,";
+  body += "\"cache_prompt\":false,";
   body += "\"stop\":["
           "\"\\uee00\","
           "\"\\uee01\","
@@ -1306,6 +1313,10 @@ bool HttpPostCompletion(
   WinHttpCloseHandle(connect);
   WinHttpCloseHandle(session);
 
+  if (!mozc::zenz_scorer::NagamochiCompletionIsComplete(response_body)) {
+    *debug = "incomplete_completion";
+    return false;
+  }
   std::string content;
   if (!ExtractJsonStringField(response_body, "content", &content)) {
     *debug = "content_field_not_found";
@@ -1430,7 +1441,7 @@ void StartLlamaServerInBackground(const Options& options) {
         if (HttpPostCompletion(
                 options,
                 port,
-                "\xEE\xB8\x82\xEE\xB8\x80テスト\xEE\xB8\x81",
+                "\xEE\xB8\x80テスト\xEE\xB8\x81",
                 kLlamaReadyProbeHttpTimeoutMsec,
                 8,
                 &value,

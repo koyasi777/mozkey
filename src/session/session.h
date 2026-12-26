@@ -52,6 +52,7 @@
 #include "protocol/config.pb.h"
 #include "session/ime_context.h"
 #include "session/keymap.h"
+#include "session/nagamochi_history.h"
 #include "session/zenz_adoption_policy.h"
 #include "session/zenz_context_assembler.h"
 #include "session/zenz_context_sanitizer.h"
@@ -93,6 +94,7 @@ class Session {
   Session& operator=(const Session&) = delete;
 
   bool SendKey(mozc::commands::Command* command);
+  void ClearNagamochiHistory();
 
   // Check if the input key event will be consumed by the session.
   bool TestSendKey(mozc::commands::Command* command);
@@ -325,6 +327,29 @@ class Session {
 
  private:
   friend class SessionTestPeer;
+
+  void PrepareNagamochi(const commands::Input& input);
+  void ObserveNagamochi(commands::Command* command);
+  void RevertNagamochi(bool force = false);
+  bool NagamochiContextAllowed(const commands::Input& input) const;
+  bool MayUseNagamochi(const commands::Input& input) const;
+  bool MayUseReferenceText(const commands::Input& input) const;
+  bool PendingPersonalizationAllowed(const commands::Input& input) const;
+  bool CanPersistZenzLearningFromInput() const;
+  bool CanRecordZenzFeedback() const;
+  bool CanLearnZenzToMozcHistory() const;
+  NagamochiHistory nagamochi_history_;
+  bool nagamochi_suppressed_ = false;
+  bool reference_text_suppressed_ = false;
+  bool nagamochi_password_ = false;
+  // A private event vetoes new AI learning for this composition, including
+  // later callbacks that do not repeat the input scope.
+  bool zenz_learning_suppressed_ = false;
+  // Compare only an explicit rejection with a final, same-reading commit.
+  std::string nagamochi_rejected_key_;
+  std::string nagamochi_rejected_value_;
+  uint64_t nagamochi_last_commit_ = 0;
+  bool pushed_undo_this_event_ = false;
 
   void SetConfigInternal(std::shared_ptr<const mozc::config::Config> config,
                          bool immutable_snapshot);
@@ -579,6 +604,10 @@ class Session {
     bool submitted = false;
     // Snapshot manual invocation policy for asynchronous responses.
     bool forced = false;
+    bool uses_nagamochi_history = false;
+    bool uses_reference_text = false;
+    bool used_history_proxy = false;
+    engine::SelectedHistoryReadings history_readings;
     bool bypass_automatic_feedback = false;
     uint32_t poll_count = 0;
   };
@@ -681,7 +710,6 @@ class Session {
 
   struct LiveConversionUndoState {
     LivePreeditPrefix previous_prefix;
-    bool mitsume_preview = false;
     std::string pending_key;
     commands::Input pending_input;
     std::optional<PendingLiveConversionPresentation> pending_presentation;
@@ -698,6 +726,7 @@ class Session {
   };
 
   struct UndoEntry {
+    uint64_t nagamochi_commit = 0;
     std::unique_ptr<ImeContext> context;
     std::optional<LiveConversionUndoState> live_conversion;
     bool revert_converter_on_undo = true;
@@ -1003,7 +1032,7 @@ class Session {
   void HandlePendingZenzFeedbackForSessionCommand(
       mozc::commands::SessionCommand::CommandType type);
 
-  void CancelPendingZenzLiveCorrection();
+  void CancelPendingZenzLiveCorrection(bool preserve_presentation = false);
   void ClearZenzLiveCorrectionState();
 
   // Fill command's output according to the current state.

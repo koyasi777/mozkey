@@ -2,17 +2,16 @@
 
 This product includes third-party software and model files.
 
-## Zenz v3.2 small GGUF
+## nagamochi v1 Stage 2 GGUF
 
-- Repository: Miwa-Keita/zenz-v3.2-small-gguf
-- Source: Hugging Face
-- Original model file: ggml-model-Q5_K_M.gguf
-- Included file: models/zenz-v3.2-small-Q5_K_M.gguf
-- License: Apache License 2.0
-- Source repository URL: https://huggingface.co/Miwa-Keita/zenz-v3.2-small-gguf
-- Source file URL: https://huggingface.co/Miwa-Keita/zenz-v3.2-small-gguf/blob/main/ggml-model-Q5_K_M.gguf
-- Source commit observed for the model upload: c67e03e
-- Notes: Distributed without modification except for file placement, file naming, and packaging into the MSI installer.
+- Repository: Miwa-Keita/nagamochi-v1-stage2-gguf
+- Revision: f8c94fb3efe4915b21dddf8bdeafd3a27682d8d4
+- Original model file: model-Q5_K_M.gguf
+- Included file: models/nagamochi-v1-stage2-Q5_K_M.gguf
+- Weights by Miwa-Keita: Apache License 2.0
+- Embedded tokenizer derived from Kyoto University NLP group (ku-nlp), Japanese character-level GPT-2 Small: CC BY-SA 4.0
+- Source: https://huggingface.co/Miwa-Keita/nagamochi-v1-stage2-gguf/tree/f8c94fb3efe4915b21dddf8bdeafd3a27682d8d4
+- Attribution, license links and packaging changes: nagamochi-v1-stage2-gguf.txt
 
 ## llama.cpp / ggml runtime
 
@@ -32,5 +31,5 @@ This product includes third-party software and model files.
 
 ## Privacy note
 
-Zenz live correction is designed to run locally. The bundled runtime is started as a local process and the HTTP inference endpoint is expected to bind to 127.0.0.1 only. User input is not intentionally sent to external servers by this feature.
-Zenz feedback learning can be disabled in the settings UI. Left context is sanitized before being included in prompts; sensitive-looking context such as URLs, email addresses, file paths, tokens, and long numeric identifiers is rejected before prompt construction.
+Nagamochi conversion runs on the local machine. The scorer uses the
+bundled llama-server on 127.0.0.1. Model staging is a build step.

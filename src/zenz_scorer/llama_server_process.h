@@ -33,10 +33,8 @@ struct LlamaServerProcessOptions {
   int readiness_probe_interval_msec = 250;
   int readiness_probe_timeout_msec = 30000;
 
-  // Appended after the normal llama-server arguments.  Production callers
-  // should normally leave this empty.  It exists so process behavior can be
-  // exercised by a controlled test helper without changing the production
-  // command line.
+  // Fixed, model-specific launch options and controlled test-helper flags.
+  // Never pass values from an application or user configuration here.
   std::vector<std::string> additional_args;
 };
 

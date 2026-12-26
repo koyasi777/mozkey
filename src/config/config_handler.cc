@@ -347,11 +347,6 @@ bool MaybeMigrateMozkeyCustomKeymap(Config* config) {
   return changed;
 }
 
-// Applies Mozkey-specific product defaults only to fields that have not been
-// explicitly stored.  Keep this shared by normalization and the user-facing
-// product-default accessor so that a fresh profile, an older profile missing
-// newer fields, and "Reset to defaults" all resolve to the same values without
-// overwriting explicit user choices.
 // Reconcile only untouched system-managed rows. Custom rows always win.
 // This is deterministic and idempotent; the catalog is embedded and offline.
 void SyncEnglishPresetCatalog(Config* config) {
@@ -395,6 +390,16 @@ void SyncEnglishPresetCatalog(Config* config) {
   }
 }
 
+// Only startup without a valid profile and an explicit reset opt out of
+// promotion. An old config without field 1073 keeps the original reuse policy,
+// even if it predates all feedback settings.
+void SetFreshFeedbackDefaults(Config* config) {
+  if constexpr (port::IsWindows() || port::IsMacos()) {
+    config->set_use_zenz_feedback_promotion(false);
+  }
+}
+
+// Shared by normalization and the user-facing product-default accessor.
 void ApplyMozkeyProductDefaults(Config* config) {
   if (!config->has_use_live_conversion()) {
     config->set_use_live_conversion(true);
@@ -793,7 +798,9 @@ void ConfigHandlerImpl::ReloadLocked() {
     }
   }
 
-  // We set the default config when the file is missing or broken.
+  if (!loaded_from_file) {
+    SetFreshFeedbackDefaults(input_config.get());
+  }
   NormalizeConfig(input_config.get());
 
   // Keep SetConfig()'s deduplication fingerprints synchronized with the config
@@ -864,6 +871,7 @@ void ConfigHandler::GetDefaultConfig(Config* config) {
 
 Config ConfigHandler::GetProductDefaultConfig() {
   Config config = DefaultConfig();
+  SetFreshFeedbackDefaults(&config);
   ApplyMozkeyProductDefaults(&config);
   return config;
 }

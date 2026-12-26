@@ -758,6 +758,139 @@ TEST_F(EngineConverterTest,
   EXPECT_FALSE(output.has_result());
 }
 
+TEST_F(EngineConverterTest, NagamochiSelectedHistoryUsesVisibleSegments) {
+  using RC = converter::RankingConstraint;
+  auto mock = std::make_shared<MockConverter>();
+  EngineConverter engine(mock, request_, config_);
+  Segments segments;
+  AddSegmentWithSingleCandidate(&segments, "きのう", "昨日");
+  AddSegmentWithSingleCandidate(&segments, "かなえ", "佳苗");
+  auto* first = segments.mutable_conversion_segment(0)->mutable_candidate(0);
+  first->ranking_constraints = RC::GENERAL_HISTORY;
+  auto* second = segments.mutable_conversion_segment(1)->mutable_candidate(0);
+  second->ranking_constraints = RC::HISTORY_PLACEMENT;
+  SetSegments(segments, &engine);
+  EXPECT_FALSE(engine.HasSelectedContextualHistory());
+  SetState(EngineConverterInterface::CONVERSION, &engine);
+  EXPECT_TRUE(engine.HasSelectedContextualHistory());
+  first->converted_segment_count = 2;
+  SetSegments(segments, &engine);
+  EXPECT_FALSE(engine.HasSelectedContextualHistory());
+  EXPECT_TRUE(engine.GetSelectedHistoryReadings("きのうかなえ").conjugating.empty());
+}
+
+TEST_F(EngineConverterTest, NagamochiConjugationNeedsAlignedSelection) {
+  auto mock = std::make_shared<MockConverter>();
+  const testing::MockDataManager data;
+  const dictionary::PosMatcher pos(data.GetPosMatcherData());
+  EngineConverter engine(mock, pos);
+  Segments segments;
+  AddSegmentWithSingleCandidate(&segments, "ゆめを", "夢を");
+  AddSegmentWithSingleCandidate(&segments, "かなえたい", "叶えたい");
+  auto* c = segments.mutable_conversion_segment(1)->mutable_candidate(0);
+  c->content_key = "かなえ";
+  c->lid = pos.GetContentWordWithConjugationId();
+  SetSegments(segments, &engine);
+  SetState(EngineConverterInterface::CONVERSION, &engine);
+  EXPECT_THAT(engine.GetSelectedHistoryReadings("ゆめをかなえたい").conjugating,
+              ::testing::ElementsAre("かなえ"));
+  EXPECT_TRUE(engine.GetSelectedHistoryReadings("ゆめをかなえ").conjugating.empty());
+  EXPECT_TRUE(engine.GetSelectedHistoryReadings("ゆめをかなえたいな").conjugating.empty());
+  EXPECT_TRUE(engine.GetSelectedHistoryReadings("ゆめがかなえたい").conjugating.empty());
+  c->content_key = "かなえる";
+  SetSegments(segments, &engine);
+  EXPECT_TRUE(engine.GetSelectedHistoryReadings("ゆめをかなえたい").conjugating.empty());
+}
+
+TEST_F(EngineConverterTest, NagamochiCommittedNameUsesOnlyAlignedTokens) {
+  auto mock = std::make_shared<MockConverter>();
+  const testing::MockDataManager data;
+  const dictionary::PosMatcher pos(data.GetPosMatcherData());
+  EngineConverter engine(mock, pos);
+  commands::Result result;
+  result.set_type(commands::Result::STRING);
+  const auto append = [&](const char* key, const char* value, int lid, int rid) {
+    auto* token = result.add_tokens();
+    token->set_key(key);
+    token->set_value(value);
+    token->set_lid(lid);
+    token->set_rid(rid);
+    result.mutable_key()->append(key);
+    result.mutable_value()->append(value);
+  };
+  const int first = pos.GetFirstNameId();
+  const int last = pos.GetLastNameId();
+  const int noun = pos.GetGeneralNounId();
+  append("かなえ", "佳苗", first, first);
+  EXPECT_EQ(engine.CommittedPersonalName(result), "佳苗");
+  EXPECT_TRUE(EngineConverter(mock, request_, config_)
+                  .CommittedPersonalName(result).empty());
+  result.mutable_tokens(0)->set_lid(noun);
+  result.mutable_tokens(0)->set_rid(noun);
+  EXPECT_TRUE(engine.CommittedPersonalName(result).empty());
+  result.Clear();
+  result.set_type(commands::Result::STRING);
+  append("きのう", "昨日", noun, noun);
+  append("やまだ", "山田", last, last);
+  append("かなえ", "佳苗", first, -1);
+  EXPECT_TRUE(engine.CommittedPersonalName(result).empty());
+  append("さんと", "さんと", -1, pos.GetFunctionalId());
+  EXPECT_EQ(engine.CommittedPersonalName(result), "山田佳苗");
+  append("はなこ", "花子", first, first);
+  EXPECT_TRUE(engine.CommittedPersonalName(result).empty());
+  result.Clear();
+  result.set_type(commands::Result::STRING);
+  append("すずきさん", "鈴木さん", last, -1);
+  append("と", "と", -1, pos.GetFunctionalId());
+  EXPECT_TRUE(engine.CommittedPersonalName(result).empty());
+  result.Clear();
+  result.set_type(commands::Result::STRING);
+  append("さくら", "咲良", first, first);
+  result.set_value("桜");
+  EXPECT_TRUE(engine.CommittedPersonalName(result).empty());
+  result.set_value("咲良");
+  result.set_key("さくらさん");
+  EXPECT_TRUE(engine.CommittedPersonalName(result).empty());
+  result.set_key("さくら");
+  append("さくら", "咲良", noun, noun);
+  EXPECT_TRUE(engine.CommittedPersonalName(result).empty());
+}
+
+
+TEST_F(EngineConverterTest, NagamochiNameEvidenceNeedsAWordBoundary) {
+  auto mock = std::make_shared<MockConverter>();
+  const testing::MockDataManager data;
+  const dictionary::PosMatcher pos(data.GetPosMatcherData());
+  EngineConverter engine(mock, pos);
+  Segments segments;
+  AddSegmentWithSingleCandidate(&segments, "けいさん", "計算");
+  auto* c = segments.mutable_conversion_segment(0)->mutable_candidate(0);
+  c->lid = pos.GetGeneralNounId();
+  c->content_key = "けいさん";
+  SetState(EngineConverterInterface::CONVERSION, &engine);
+  SetSegments(segments, &engine);
+  EXPECT_THAT(engine.GetSelectedHistoryReadings("けいさん").nouns,
+              ::testing::ElementsAre("けいさん"));
+  c->content_key = "けい";
+  c->value = "圭さん";
+  c->content_value = "圭";
+  SetSegments(segments, &engine);
+  EXPECT_THAT(engine.GetSelectedHistoryReadings("けいさん").nouns,
+              ::testing::ElementsAre("けい"));
+  EXPECT_TRUE(engine.GetSelectedHistoryReadings("けいさんが").nouns.empty());
+  c->content_value = "圭さ";
+  SetSegments(segments, &engine);
+  EXPECT_TRUE(engine.GetSelectedHistoryReadings("けいさん").nouns.empty());
+  c->content_value = "圭";
+  c->lid = pos.GetFirstNameId();
+  c->key = "けい";
+  segments.mutable_conversion_segment(0)->set_key("けい");
+  c->value = "圭";
+  SetSegments(segments, &engine);
+  EXPECT_THAT(engine.GetSelectedHistoryReadings("けい").nouns,
+              ::testing::ElementsAre("けい"));
+}
+
 TEST_F(EngineConverterTest, SelectedUserDictionarySpansUseAbsoluteOffsets) {
   auto mock_converter = std::make_shared<MockConverter>();
   EngineConverter converter(mock_converter, request_, config_);
@@ -2258,6 +2391,48 @@ TEST_F(EngineConverterTest, ResizeSegmentsFailedInSwitchKanaType) {
 
   // Calling SwitchKanaType() with the above set up doesn't crash.
   EXPECT_TRUE(converter.SwitchKanaType(*composer_));
+}
+
+TEST_F(EngineConverterTest, NagamochiChecksEverySelectedSegmentBeforeLearning) {
+  using A = converter::Attribute;
+  struct TestCase {
+    uint32_t first;
+    uint32_t second;
+    bool learnable;
+  };
+  constexpr TestCase cases[] = {
+      {A::NO_HISTORY_LEARNING, A::DEFAULT_ATTRIBUTE, false},
+      {A::DEFAULT_ATTRIBUTE, A::NO_LEARNING, false},
+      {A::NO_SUGGEST_LEARNING, A::DEFAULT_ATTRIBUTE, true},
+  };
+  config_->set_use_nagamochi_history(true);
+  composer_->InsertCharacterPreedit("かまぼこのいんぼう");
+  for (const auto& test : cases) {
+    SCOPED_TRACE(test.first);
+    auto mock = std::make_shared<MockConverter>();
+    EngineConverter converter(mock, request_, config_);
+    Segments segments;
+    SetKamaboko(&segments);
+    // The unselected candidate must have no effect on eligibility.
+    auto* first = segments.mutable_conversion_segment(0);
+    first->mutable_candidate(0)->attributes |= A::NO_LEARNING;
+    first->mutable_candidate(1)->attributes |= test.first;
+    segments.mutable_conversion_segment(1)->mutable_candidate(0)->attributes |=
+        test.second;
+    EXPECT_CALL(*mock, StartConversion(_, _))
+        .WillOnce(DoAll(SetArgPointee<1>(segments), Return(true)));
+    ASSERT_TRUE(converter.Convert(*composer_));
+    EXPECT_CALL(*mock, FocusSegmentValue(_, 0, 1)).WillOnce(Return(true));
+    converter.CandidateNext(*composer_);
+    EXPECT_CALL(*mock, CommitSegmentValue(_, 0, 1)).WillOnce(Return(true));
+    EXPECT_CALL(*mock, CommitSegmentValue(_, 1, 0)).WillOnce(Return(true));
+    EXPECT_CALL(*mock, FinishConversion(_, _));
+    converter.Commit(*composer_, Context::default_instance());
+    const auto& result = GetResult(converter);
+    EXPECT_EQ(result.value(), "カマボコの陰謀");
+    EXPECT_EQ(result.has_selected_alternative(), test.learnable);
+    if (test.learnable) EXPECT_TRUE(result.selected_alternative());
+  }
 }
 
 TEST_F(EngineConverterTest, CommitFirstSegment) {

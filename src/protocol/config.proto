@@ -475,7 +475,20 @@ message Config {
   }
   optional MitsumeModel mitsume_model = 1415 [default = MITSUME_NANO];
 
-  // Use asynchronous zenz live correction after normal live conversion.
+  // Windows and macOS use nagamochi for local AI correction. Keep the
+  // existing zenz_* field and keymap names for configuration compatibility.
+  // Session history is opt-in. Never inherit this setting from field 1011.
+  // Session history is independent of feedback recording, automatic reuse
+  // and Mozc learning. Only this switch is persisted here. The temporary
+  // history itself is never serialized into Config.
+  optional bool use_nagamochi_history = 1057 [default = false];
+
+  // Separate opt-in for a fixed writing sample. Do not import the legacy
+  // Zenz topic. Disabling the sample preserves the user's text in Config.
+  optional bool use_nagamochi_reference_text = 1058 [default = false];
+  optional string nagamochi_reference_text = 1059 [default = ""];
+
+  // Use asynchronous AI correction after normal live conversion.
   // Mozkey enables this by default in ConfigHandler.
   optional bool use_zenz_live_correction = 1003 [default = false];
 
@@ -525,7 +538,6 @@ message Config {
   // Zenz-to-Mozc history learning). Keep field 1011 for configuration backward
   // compatibility. The three independent fields below inherit this value
   // when absent; do not reuse or renumber this field.
-  // The legacy runtime and settings dialog continue to use 1011 in Phase 1.
   optional bool use_zenz_feedback_learning = 1011 [default = false];
 
   // Independent learning permissions. ConfigHandler applies the legacy setting
@@ -534,9 +546,14 @@ message Config {
   // Automatic recording of accepted and rejected Zenz observations.
   optional bool use_zenz_feedback_recording = 1041 [default = false];
 
-  // Automatic use of saved feedback for ranking, fast reuse and auto-block.
-  // Explicit user hard blocks are outside this switch.
+  // Master permission for automatic use of saved feedback. Preserve the
+  // legacy OFF veto for both actions. Manual blocks are independent.
   optional bool use_zenz_feedback_reuse = 1042 [default = false];
+
+  // Within 1042, allow candidate promotion and direct reuse of past results.
+  // An absent field preserves existing profiles. New desktop profiles
+  // explicitly opt out. Automatic blocking remains controlled by 1018.
+  optional bool use_zenz_feedback_promotion = 1073 [default = true];
 
   // Additional Mozc user-history learning from explicitly accepted Zenz
   // corrections. The Mozc history and input-privacy policies still apply.
@@ -577,7 +594,8 @@ message Config {
   optional uint32 zenz_auto_block_minimum_reject_percentage = 1027
       [default = 50];
 
-  // Zenzai v3/v3.2 condition fields. Empty values are omitted from the prompt.
+  // Legacy Zenzai v3/v3.2 conditions. Retain for Linux and downgrade.
+  // Never send them to nagamochi.
   // These are not chat prompts; they are mapped to zenz special-token fields:
   // U+EE03 profile, U+EE04 topic, U+EE05 style, U+EE06 settings.
   optional string zenz_live_correction_profile = 1012 [default = ""];
@@ -585,7 +603,7 @@ message Config {
   optional string zenz_live_correction_style = 1014 [default = ""];
   optional string zenz_live_correction_settings = 1015 [default = ""];
 
-  // Zenzai v3.2 right-context support. The actual text is taken from
+  // Right-context support. The actual text is taken from
   // commands::Context::following_text when the client supplies it. Mozkey keeps
   // this enabled in its product defaults.
   optional bool use_zenz_live_correction_right_context = 1016

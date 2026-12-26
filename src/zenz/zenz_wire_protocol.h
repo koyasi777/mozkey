@@ -4,6 +4,8 @@
 #include <cstdint>
 #include <type_traits>
 
+#include "zenz/nagamochi.h"
+
 namespace mozc {
 namespace zenz {
 
@@ -14,7 +16,7 @@ namespace zenz {
 // Keep the constants and field layout stable unless both endpoints are updated
 // together with a protocol version change.
 inline constexpr uint32_t kZenzWireMagic = 0x315A4E5A;  // "ZNZ1"
-inline constexpr uint16_t kZenzWireVersion = 1;
+inline constexpr uint16_t kZenzWireVersion = nagamochi::kDesktop ? 2 : 1;
 inline constexpr uint16_t kZenzWireKindRequest = 1;
 inline constexpr uint16_t kZenzWireKindResponse = 2;
 

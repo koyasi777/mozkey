@@ -1,3 +1,9 @@
+"""Legacy Zenz v1 development bridge for old Windows builds only.
+
+Current Windows and macOS builds use the bundled nagamochi v2 scorer.
+This bridge does not implement its history framing.
+"""
+
 import argparse
 import json
 import struct
@@ -290,13 +296,15 @@ def serve_forever(args) -> None:
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser()
+    parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--pipe", default=PIPE_NAME_DEFAULT)
     parser.add_argument("--url", default=LLAMA_URL_DEFAULT)
     parser.add_argument("--n-predict", type=int, default=16)
     parser.add_argument("--verbose", action="store_true")
     args = parser.parse_args()
 
+    print("Legacy Zenz IPC v1 only. Incompatible with nagamochi IPC v2.",
+          file=sys.stderr, flush=True)
     serve_forever(args)
     return 0
 

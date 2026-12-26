@@ -505,7 +505,7 @@
             <item row="3" column="0" colspan="2">
              <widget class="QCheckBox" name="deleteLearningOnCommitUndoCheckBox">
               <property name="toolTip">
-               <string>When Revert, Undo, or an equivalent cancellation occurs immediately after a conversion is confirmed, delete the Mozc and Zenz learning recorded by that confirmation. The standard Backspace key invokes Revert; custom key assignments are respected. CancelLastLearning always cancels the most recent reversible learning, regardless of this setting. Deleting text and restoring preedit are unaffected. On by default.</string>
+               <string>When Revert, Undo, or an equivalent cancellation occurs immediately after a conversion is confirmed, delete the Mozc and AI learning recorded by that confirmation. The standard Backspace key invokes Revert; custom key assignments are respected. CancelLastLearning always cancels the most recent reversible learning, regardless of this setting. Deleting text and restoring preedit are unaffected. On by default.</string>
               </property>
               <property name="text">
                <string>Learning deletion after immediate cancellation of a committed conversion</string>
@@ -515,7 +515,7 @@
             <item row="4" column="0" colspan="2">
              <widget class="QLabel" name="zenzLearningIndependenceNoticeLabel">
               <property name="text">
-               <string>Configure and manage Zenz learning under [Advanced] -&gt; [Zenz Learning].</string>
+               <string>Manage AI correction learning and saved feedback under Advanced.</string>
               </property>
               <property name="wordWrap">
                <bool>true</bool>
@@ -1263,7 +1263,7 @@
                    <item>
                     <widget class="QLabel" name="zenzLiveCorrectionSectionLabel">
                      <property name="text">
-                      <string>Zenz ライブ補正</string>
+                      <string>AI live correction</string>
                      </property>
                     </widget>
                    </item>
@@ -1304,10 +1304,10 @@
                    <item>
                     <widget class="QLabel" name="zenzConditionFieldsSectionLabel">
                      <property name="toolTip">
-                      <string>自動ライブ補正とコマンドによる未確定文字の手動 Zenz 補正で共通して使う設定です。Zenz ライブ補正がオフでも編集できます。</string>
+                      <string>These settings apply to both manual and live correction.</string>
                      </property>
                      <property name="text">
-                      <string>Zenz 条件フィールド</string>
+                      <string>Context for AI correction</string>
                      </property>
                     </widget>
                    </item>
@@ -1327,7 +1327,7 @@
                   </layout>
                  </widget>
                 </item>
-                <item row="31" column="0" colspan="8">
+                <item row="32" column="0" colspan="8">
                  <widget class="QWidget" name="zenzFeedbackLearningSectionWidget">
                   <layout class="QHBoxLayout" name="horizontalLayout_zenzFeedbackLearningSection">
                    <property name="spacing">
@@ -1348,7 +1348,7 @@
                    <item>
                     <widget class="QLabel" name="zenzFeedbackLearningSectionLabel">
                      <property name="text">
-                      <string>Zenz 学習（Mozc変換履歴）</string>
+                      <string>AI correction learning</string>
                      </property>
                     </widget>
                    </item>
@@ -1391,7 +1391,7 @@
                   <item>
                    <widget class="QCheckBox" name="mitsumeRankingCheckBox">
                     <property name="toolTip">
-                     <string>Use the local model to choose spellings and segment boundaries based on what you are typing and the preceding text. Works with or without live conversion and can be combined with Zenz live correction. Unavailable with automatic conversion.</string>
+                     <string>Use the local model to choose spellings and segment boundaries based on what you are typing and the preceding text. Works with or without live conversion and can be combined with AI live correction. Unavailable with automatic conversion.</string>
                     </property>
                     <property name="text">
                      <string>Use Mitsume to improve how Mozc interprets context</string>
@@ -1850,27 +1850,27 @@ Default: 700 ms (0.7 seconds).</string>
                 <item row="17" column="0" colspan="8">
                  <widget class="QCheckBox" name="zenzLiveCorrectionCheckBox">
                   <property name="toolTip">
-                   <string>ライブ変換結果に対して、ローカルの Zenz モデルで文脈補正を行います。</string>
+                   <string>The local model checks the result of live conversion. You can also run a manual correction with an assigned key when this is off.</string>
                   </property>
                   <property name="text">
-                   <string>Zenz ライブ補正を有効にする</string>
+                   <string>Correct live conversions with AI</string>
                   </property>
                  </widget>
                 </item>
                 <item row="18" column="0" colspan="3">
                  <widget class="QLabel" name="zenzLiveCorrectionDelayLabel">
                   <property name="toolTip">
-                   <string>ライブ変換後、Zenz 補正を開始するまでの待ち時間です。</string>
+                   <string>Set the delay between live conversion and AI correction. Set to 0 ms to start immediately.</string>
                   </property>
                   <property name="text">
-                   <string>Zenz 補正開始の遅延</string>
+                   <string>Correction delay</string>
                   </property>
                  </widget>
                 </item>
                 <item row="18" column="3" colspan="5">
                  <widget class="QSpinBox" name="zenzLiveCorrectionDelaySpinBox">
                   <property name="toolTip">
-                   <string>ライブ変換後、Zenz 補正を開始するまでの待ち時間です。0 ms にすると即時補正します。</string>
+                   <string>Set the delay between live conversion and AI correction. Set to 0 ms to start immediately.</string>
                   </property>
                   <property name="minimum">
                    <number>0</number>
@@ -1895,17 +1895,17 @@ Default: 700 ms (0.7 seconds).</string>
                 <item row="19" column="0" colspan="3">
                  <widget class="QLabel" name="zenzLiveCorrectionMinKeyLengthLabel">
                   <property name="toolTip">
-                   <string>Zenz 補正を開始する最小文字数です。短くすると補正機会は増えますが、誤補正も増える可能性があります。</string>
+                   <string>A shorter reading length allows more corrections but may increase mistakes.</string>
                   </property>
                   <property name="text">
-                   <string>Zenz 補正開始の最小文字数</string>
+                   <string>Minimum reading length</string>
                   </property>
                  </widget>
                 </item>
                 <item row="19" column="3" colspan="5">
                  <widget class="QSpinBox" name="zenzLiveCorrectionMinKeyLengthSpinBox">
                   <property name="toolTip">
-                   <string>Zenz 補正を開始する最小文字数です。</string>
+                   <string>A shorter reading length allows more corrections but may increase mistakes.</string>
                   </property>
                   <property name="minimum">
                    <number>2</number>
@@ -1927,27 +1927,27 @@ Default: 700 ms (0.7 seconds).</string>
                 <item row="20" column="0" colspan="8">
                  <widget class="QCheckBox" name="zenzDeferLiveConversionDisplayCheckBox">
                   <property name="toolTip">
-                   <string>Zenz 補正が実行される場合、補正結果が確定するまで通常の Mozc ライブ変換結果を表示しません。Zenz が採用されなかった場合は Mozc 結果を表示します。</string>
+                   <string>Keep the current text visible during correction. If the correction is skipped or rejected, show the Mozc result.</string>
                   </property>
                   <property name="text">
-                   <string>Zenz 補正結果が返るまでライブ変換結果（Mozc）を表示しない</string>
+                   <string>Wait for AI correction before showing the Mozc result</string>
                   </property>
                  </widget>
                 </item>
                 <item row="21" column="0" colspan="3">
                  <widget class="QLabel" name="zenzDeferredPresentationTimeoutLabel">
                   <property name="toolTip">
-                   <string>「通常のライブ変換結果を表示しない」が有効な場合、Zenz 補正要求の送信後、この時間以内に結果が返らなければ、その回の Zenz 補正を中止して通常の Mozc ライブ変換結果を表示します。</string>
+                   <string>If the model takes longer than this, stop waiting and show the Mozc result.</string>
                   </property>
                   <property name="text">
-                   <string>Zenz 補正開始後の最大待機時間</string>
+                   <string>Maximum wait</string>
                   </property>
                  </widget>
                 </item>
                 <item row="21" column="3" colspan="5">
                  <widget class="QSpinBox" name="zenzDeferredPresentationTimeoutSpinBox">
                   <property name="toolTip">
-                   <string>「通常のライブ変換結果を表示しない」が有効な場合、Zenz 補正要求の送信後、この時間以内に結果が返らなければ、その回の Zenz 補正を中止して通常の Mozc ライブ変換結果を表示します。</string>
+                   <string>If the model takes longer than this, stop waiting and show the Mozc result.</string>
                   </property>
                   <property name="minimum">
                    <number>50</number>
@@ -1987,7 +1987,7 @@ Default: 700 ms (0.7 seconds).</string>
                    <item>
                     <widget class="QLabel" name="zenzAdoptionCriteriaSectionLabel">
                      <property name="text">
-                      <string>Zenz 補正結果の採用条件</string>
+                      <string>When to accept AI corrections</string>
                      </property>
                     </widget>
                    </item>
@@ -2015,20 +2015,20 @@ Default: 700 ms (0.7 seconds).</string>
                   <item>
                    <widget class="QCheckBox" name="zenzStrictReadingPreservationCheckBox">
                     <property name="toolTip">
-                     <string>Zenz の最終候補を逆変換し、入力した読み全体との一致を検証します。読みが一致しない場合や確認できない場合は、通常の Mozc 変換結果に戻します。正しい候補や保存済みフィードバックによる補正が採用されない場合があり、処理時間が増えることがあります。初期値はオフです。</string>
+                     <string>Check the reading by reverse conversion. If a match cannot be confirmed, use the Mozc result. This may exclude valid corrections or increase latency.</string>
                     </property>
                     <property name="text">
-                     <string>厳密な読み保持（実験的）</string>
+                     <string>Require an exact reading match (experimental)</string>
                     </property>
                    </widget>
                   </item>
                   <item>
                    <widget class="QCheckBox" name="zenzSuppressEmojiChangesCheckBox">
                     <property name="toolTip">
-                     <string>Zenz は入力した読みや文脈に応じて絵文字を生成することがあります。有効にすると、絵文字の追加・変更・削除を伴う Zenz の変換結果を採用せず、通常の Mozc 変換結果を使用します。通常の Mozc の絵文字候補の表示や手動選択には影響しません。初期値はオンです。</string>
+                     <string>Keep the Mozc result when AI changes emoji. You can still select emoji from the normal candidate list.</string>
                     </property>
                     <property name="text">
-                     <string>Zenz による絵文字変換を抑制する</string>
+                     <string>Prevent AI corrections from adding, changing or removing emoji</string>
                     </property>
                    </widget>
                   </item>
@@ -2129,20 +2129,20 @@ Default: 700 ms (0.7 seconds).</string>
                 <item row="29" column="0" colspan="8">
                  <widget class="QCheckBox" name="zenzLiveCorrectionRightContextCheckBox">
                   <property name="toolTip">
-                   <string>クライアントからカーソル右側テキストが渡された場合、U+EE07 right context として Zenzai v3.2 のプロンプトに含めます。</string>
+                   <string>Include text to the right of the cursor when the application makes it available.</string>
                   </property>
                   <property name="text">
-                   <string>Zenz 右文脈を使用する</string>
+                   <string>Use text after the cursor</string>
                   </property>
                  </widget>
                 </item>
                 <item row="30" column="0" colspan="3">
                  <widget class="QLabel" name="zenzLiveCorrectionRightContextLengthLabel">
                   <property name="toolTip">
-                   <string>Zenz 右文脈として使う最大文字数です。</string>
+                   <string>Limit the amount of text used from the right of the cursor.</string>
                   </property>
                   <property name="text">
-                   <string>Zenz 右文脈長</string>
+                   <string>Maximum characters after the cursor</string>
                   </property>
                  </widget>
                 </item>
@@ -2171,17 +2171,90 @@ Default: 700 ms (0.7 seconds).</string>
                   </property>
                  </widget>
                 </item>
-                <item row="32" column="0" colspan="8">
-                 <widget class="QCheckBox" name="zenzMozcHistoryLearningCheckBox">
-                  <property name="toolTip">
-                   <string>Zenz 補正を明示的に確定した場合、Mozc の通常変換履歴へ追加学習します。Zenz feedback の記録設定とは独立しています。Mozc 履歴学習が読み取り専用・無効の場合や、シークレット・保護入力では書き込みません。</string>
-                  </property>
-                  <property name="text">
-                   <string>確定した Zenz 補正を Mozc の変換履歴に追加学習する</string>
-                  </property>
+                <item row="31" column="0" colspan="8">
+                 <widget class="QWidget" name="nagamochiReferenceWidget">
+                  <layout class="QVBoxLayout" name="nagamochiReferenceLayout">
+                   <property name="spacing"><number>5</number></property>
+                   <property name="leftMargin"><number>0</number></property>
+                   <property name="topMargin"><number>0</number></property>
+                   <property name="rightMargin"><number>0</number></property>
+                   <property name="bottomMargin"><number>0</number></property>
+                   <item>
+                    <layout class="QHBoxLayout" name="nagamochiPersonalizationHeader">
+                     <property name="spacing"><number>6</number></property>
+                     <property name="topMargin"><number>14</number></property>
+                     <property name="bottomMargin"><number>9</number></property>
+                     <item>
+                      <widget class="QLabel" name="nagamochiPersonalizationLabel">
+                       <property name="text"><string>AI correction personalization</string></property>
+                      </widget>
+                     </item>
+                     <item>
+                      <widget class="Line" name="nagamochiPersonalizationLine">
+                       <property name="sizePolicy">
+                        <sizepolicy hsizetype="MinimumExpanding" vsizetype="Fixed">
+                         <horstretch>0</horstretch>
+                         <verstretch>0</verstretch>
+                        </sizepolicy>
+                       </property>
+                       <property name="orientation"><enum>Qt::Orientation::Horizontal</enum></property>
+                      </widget>
+                     </item>
+                    </layout>
+                   </item>
+                   <item>
+                    <widget class="QCheckBox" name="nagamochiReferenceCheckBox">
+                     <property name="text"><string>Use reference text for AI corrections</string></property>
+                     <property name="toolTip"><string>Use this example for manual and live AI corrections.</string></property>
+                    </widget>
+                   </item>
+                   <item>
+                    <layout class="QHBoxLayout" name="nagamochiReferenceEditLayout">
+                     <property name="leftMargin"><number>20</number></property>
+                     <item>
+                      <widget class="QPlainTextEdit" name="nagamochiReferenceEdit">
+                       <property name="accessibleName"><string>Reference text for AI corrections</string></property>
+                       <property name="placeholderText"><string>Example: ご確認いただき、ありがとうございます。</string></property>
+                       <property name="tabChangesFocus"><bool>true</bool></property>
+                       <property name="horizontalScrollBarPolicy"><enum>Qt::ScrollBarAlwaysOff</enum></property>
+                       <property name="verticalScrollBarPolicy"><enum>Qt::ScrollBarAlwaysOff</enum></property>
+                       <property name="toolTip"><string>Enter a short example with your preferred spellings. Avoid sensitive information.</string></property>
+                      </widget>
+                     </item>
+                     <item>
+                      <widget class="QLabel" name="nagamochiReferenceCount"/>
+                     </item>
+                    </layout>
+                   </item>
+                  </layout>
                  </widget>
                 </item>
                 <item row="33" column="0" colspan="8">
+                 <layout class="QVBoxLayout" name="aiCorrectionLearningLayout">
+                  <property name="spacing"><number>5</number></property>
+                  <item>
+                   <widget class="QCheckBox" name="nagamochiHistoryCheckBox">
+                    <property name="text">
+                     <string>Use recent choices in nagamochi corrections</string>
+                    </property>
+                    <property name="toolTip">
+                     <string>Requires conversion learning in Dictionary. Recent choices stay in memory for this input session. Turn off and apply to clear them.</string>
+                    </property>
+                   </widget>
+                  </item>
+                  <item>
+                   <widget class="QCheckBox" name="zenzMozcHistoryLearningCheckBox">
+                    <property name="toolTip">
+                     <string>Mozc learns explicitly accepted corrections. No entries are saved during private, protected or incognito input, or when conversion learning is read-only or off.</string>
+                    </property>
+                    <property name="text">
+                     <string>Also save accepted AI corrections in Mozc conversion history</string>
+                    </property>
+                   </widget>
+                  </item>
+                 </layout>
+                </item>
+                <item row="34" column="0" colspan="8">
                  <widget class="QWidget" name="zenzFeedbackLearningSubsectionWidget">
                   <layout class="QHBoxLayout" name="horizontalLayout_zenzFeedbackLearningSubsection">
                    <property name="spacing"><number>6</number></property>
@@ -2191,8 +2264,8 @@ Default: 700 ms (0.7 seconds).</string>
                    <property name="bottomMargin"><number>6</number></property>
                    <item>
                     <widget class="QLabel" name="zenzFeedbackLearningSubsectionLabel">
-                     <property name="text"><string>Zenz 学習（補正フィードバック）</string></property>
-                     <property name="toolTip"><string>Zenz 補正の採用・却下を記録し、保存済みの評価を候補順位や自動ブロックの判定に利用します。Mozc の通常変換履歴とは別に管理されます。</string></property>
+                     <property name="text"><string>Saved feedback and manual blocks</string></property>
+                     <property name="toolTip"><string>Acceptances, rejections and manual blocks are stored separately from Mozc conversion history.</string></property>
                     </widget>
                    </item>
                    <item>
@@ -2208,47 +2281,80 @@ Default: 700 ms (0.7 seconds).</string>
                   </layout>
                  </widget>
                 </item>
-                <item row="34" column="0" colspan="8">
+                <item row="35" column="0" colspan="8">
                  <widget class="QCheckBox" name="zenzFeedbackRecordingCheckBox">
                   <property name="toolTip">
-                   <string>Zenz 補正の採用・却下をローカルの feedback データに記録します。保存済みデータを変換へ自動適用するかどうか、および Mozc 履歴へ追加学習するかどうかとは独立しています。</string>
+                   <string>Save decisions independently of reuse, automatic blocking and Mozc learning. Existing records remain available when saving is off.</string>
                   </property>
                   <property name="text">
-                   <string>Zenz 補正の採用・却下を記録する</string>
-                  </property>
-                 </widget>
-                </item>
-                <item row="35" column="0" colspan="8">
-                 <widget class="QCheckBox" name="zenzFeedbackReuseCheckBox">
-                  <property name="toolTip">
-                   <string>保存された採用・却下データに基づく候補順位の補正、保存済み補正の再利用、自動ブロックを有効にします。記録を停止しても既存データを利用できます。明示的な手動ブロックはこの設定がオフでも有効です。</string>
-                  </property>
-                  <property name="text">
-                   <string>記録したフィードバックを変換に自動利用する</string>
+                   <string>Save accepted and rejected corrections on this device</string>
                   </property>
                  </widget>
                 </item>
                 <item row="36" column="0" colspan="8">
-                 <widget class="QCheckBox" name="zenzFeedbackAutoBlockCheckBox">
-                  <property name="toolTip">
-                   <string>同じ読み・同じ文脈クラス・同じ Zenz 補正について、拒否回数と拒否割合の両方が設定値以上になった場合に表示を抑制します。自動ブロック中も Zenz の内部生成と最終確定との比較を続け、一致が増えて拒否割合が下がれば自動解除します。通常の Mozc 候補から削除する機能ではありません。</string>
-                  </property>
-                  <property name="text">
-                   <string>Zenz 補正と異なる結果で確定した場合、その補正を自動ブロックする</string>
-                  </property>
+                 <widget class="QLabel" name="zenzFeedbackUseLabel">
+                  <property name="text"><string>How to use saved feedback</string></property>
                  </widget>
                 </item>
-                <item row="37" column="0" colspan="3">
+                <item row="37" column="0" colspan="8">
+                 <layout class="QVBoxLayout" name="zenzFeedbackReuseLayout">
+                  <property name="spacing"><number>2</number></property>
+                  <property name="bottomMargin"><number>4</number></property>
+                  <item>
+                   <widget class="QCheckBox" name="zenzFeedbackReuseCheckBox">
+                    <property name="toolTip">
+                     <string>Prioritize accepted corrections in the candidate list or apply them without running AI again.</string>
+                    </property>
+                    <property name="text">
+                     <string>Automatically reuse accepted AI corrections</string>
+                    </property>
+                   </widget>
+                  </item>
+                  <item>
+                   <widget class="QLabel" name="zenzFeedbackReuseHelpLabel">
+                    <property name="text">
+                     <string>A previous correction may favor the wrong spelling when words sound alike.</string>
+                    </property>
+                    <property name="wordWrap"><bool>true</bool></property>
+                   </widget>
+                  </item>
+                 </layout>
+                </item>
+                <item row="38" column="0" colspan="8">
+                 <layout class="QVBoxLayout" name="zenzFeedbackAutoBlockLayout">
+                  <property name="spacing"><number>2</number></property>
+                  <property name="bottomMargin"><number>4</number></property>
+                  <item>
+                   <widget class="QCheckBox" name="zenzFeedbackAutoBlockCheckBox">
+                    <property name="toolTip">
+                     <string>Hide a correction when both rejection thresholds are met for its reading, context class and result. It can reappear if the rejection rate drops. Ordinary candidates are kept.</string>
+                    </property>
+                    <property name="text">
+                     <string>Automatically block rejected AI corrections</string>
+                    </property>
+                   </widget>
+                  </item>
+                  <item>
+                   <widget class="QLabel" name="zenzFeedbackAutoBlockHelpLabel">
+                    <property name="text">
+                     <string>If you commit a different result, the AI correction counts as rejected.</string>
+                    </property>
+                    <property name="wordWrap"><bool>true</bool></property>
+                   </widget>
+                  </item>
+                 </layout>
+                </item>
+                <item row="39" column="0" colspan="3">
                  <widget class="QLabel" name="zenzFeedbackAutoBlockRejectThresholdLabel">
                   <property name="toolTip">
-                   <string>自動ブロック判定に必要な最低拒否回数です。拒否割合の条件も同時に満たした場合だけ自動ブロックします。設定変更は既存のフィードバック学習データにも動的に反映されます。</string>
+                   <string>Both thresholds must be met. Changes apply to existing feedback as well.</string>
                   </property>
                   <property name="text">
                    <string>自動ブロックの最低拒否回数</string>
                   </property>
                  </widget>
                 </item>
-                <item row="37" column="3" colspan="5">
+                <item row="39" column="3" colspan="5">
                  <widget class="QSpinBox" name="zenzFeedbackAutoBlockRejectThresholdSpinBox">
                   <property name="toolTip">
                    <string>自動ブロック判定に必要な最低拒否回数です。</string>
@@ -2270,7 +2376,7 @@ Default: 700 ms (0.7 seconds).</string>
                   </property>
                  </widget>
                 </item>
-                <item row="38" column="0" colspan="3">
+                <item row="40" column="0" colspan="3">
                  <widget class="QLabel" name="zenzFeedbackAutoBlockMinimumRejectPercentageLabel">
                   <property name="toolTip">
                    <string>採用回数と通常拒否回数の合計に占める拒否の最低割合です。最低拒否回数の条件も同時に満たした場合だけ自動ブロックします。</string>
@@ -2280,7 +2386,7 @@ Default: 700 ms (0.7 seconds).</string>
                   </property>
                  </widget>
                 </item>
-                <item row="38" column="3" colspan="5">
+                <item row="40" column="3" colspan="5">
                  <widget class="QSpinBox" name="zenzFeedbackAutoBlockMinimumRejectPercentageSpinBox">
                   <property name="toolTip">
                    <string>自動ブロック判定に必要な最低拒否割合です。拒否割合は「通常拒否 ÷ (採用 + 通常拒否)」で計算します。</string>
@@ -2302,18 +2408,18 @@ Default: 700 ms (0.7 seconds).</string>
                   </property>
                  </widget>
                 </item>
-                <item row="39" column="0" colspan="8">
+                <item row="41" column="0" colspan="8">
                  <widget class="QCheckBox" name="zenzFeedbackMinKeyLengthCheckBox">
-                  <property name="text"><string>短い読みでは Zenz feedback を自動適用しない</string></property>
-                  <property name="toolTip"><string>読み全体が設定文字数未満の場合、採用・却下は記録しますが、候補順位の補正・保存済み補正の再利用・自動ブロックを行いません。明示的な手動ブロックは有効です。</string></property>
+                  <property name="text"><string>Skip reuse and automatic blocking for short readings</string></property>
+                  <property name="toolTip"><string>Skip ranking changes, reuse and automatic blocking below this length. Recording settings and manual blocks still apply.</string></property>
                  </widget>
                 </item>
-                <item row="40" column="0" colspan="3">
+                <item row="42" column="0" colspan="3">
                  <widget class="QLabel" name="zenzFeedbackMinKeyLengthLabel">
-                  <property name="text"><string>フィードバックを適用する最小読み文字数</string></property>
+                  <property name="text"><string>Minimum length for feedback</string></property>
                  </widget>
                 </item>
-                <item row="40" column="3" colspan="5">
+                <item row="42" column="3" colspan="5">
                  <widget class="QSpinBox" name="zenzFeedbackMinKeyLengthSpinBox">
                   <property name="minimum"><number>1</number></property>
                   <property name="maximum"><number>20</number></property>
@@ -2321,17 +2427,17 @@ Default: 700 ms (0.7 seconds).</string>
                   <property name="suffix"><string> 文字以上</string></property>
                  </widget>
                 </item>
-                <item row="41" column="0" colspan="3">
+                <item row="43" column="0" colspan="3">
                  <widget class="QLabel" name="zenzFeedbackDataLabel">
                   <property name="text">
-                   <string>フィードバック学習データ</string>
+                   <string>Saved data</string>
                   </property>
                  </widget>
                 </item>
-                <item row="41" column="3" colspan="5">
+                <item row="43" column="3" colspan="5">
                  <widget class="QPushButton" name="editZenzFeedbackButton">
                   <property name="toolTip">
-                   <string>Zenz 補正の採用・却下・手動ブロックの履歴を確認、検索、インポート、エクスポート、削除します。Mozc の通常変換履歴に追加学習した内容は管理対象外です。</string>
+                   <string>Review, search, import, export or delete saved decisions and manual blocks. This does not manage temporary model history or Mozc conversion history.</string>
                   </property>
                   <property name="text">
                    <string>管理...</string>
@@ -2768,7 +2874,7 @@ Default: 700 ms (0.7 seconds).</string>
                    <item row="13" column="0" colspan="3">
                     <widget class="QLabel" name="zenzPreeditColorLabel">
                      <property name="text">
-                      <string>Zenz 補正中の文字</string>
+                      <string>Text corrected by AI</string>
                      </property>
                     </widget>
                    </item>
@@ -3330,7 +3436,7 @@ Default: 700 ms (0.7 seconds).</string>
                </sizepolicy>
               </property>
               <property name="text">
-               <string>Temporarily disable conversion personalization (including Zenz learning), history-based suggestions and user dictionary</string>
+               <string>Temporarily disable conversion personalization (including AI learning), history-based suggestions and user dictionary</string>
               </property>
               <property name="wordWrap">
                <bool>true</bool>
@@ -4140,6 +4246,9 @@ Default: 700 ms (0.7 seconds).</string>
   <tabstop>zenzLiveCorrectionSettingsLineEdit</tabstop>
   <tabstop>zenzLiveCorrectionRightContextCheckBox</tabstop>
   <tabstop>zenzLiveCorrectionRightContextLengthSpinBox</tabstop>
+  <tabstop>nagamochiReferenceCheckBox</tabstop>
+  <tabstop>nagamochiReferenceEdit</tabstop>
+  <tabstop>nagamochiHistoryCheckBox</tabstop>
   <tabstop>zenzMozcHistoryLearningCheckBox</tabstop>
   <tabstop>zenzFeedbackRecordingCheckBox</tabstop>
   <tabstop>zenzFeedbackReuseCheckBox</tabstop>

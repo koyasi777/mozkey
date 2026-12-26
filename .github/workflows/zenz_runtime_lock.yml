@@ -24,5 +24,7 @@ jobs:
           persist-credentials: false
       - name: Validate verifier unit tests
         run: python3 -m unittest discover -s tools/zenz_runtime -p 'test_*.py' -v
+      - name: Stage verified nagamochi Stage 2 model
+        run: python3 -I -B tools/zenz_runtime/stage_nagamochi.py --download
       - name: Validate exact runtime pins (read only)
         run: python3 tools/zenz_runtime/runtime_lock.py check

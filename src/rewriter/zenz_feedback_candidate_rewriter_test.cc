@@ -17,7 +17,7 @@
 
 namespace mozc {
 namespace {
-#if defined(_WIN32)
+#if defined(_WIN32) || defined(__APPLE__)
 
 // Redirect the same profile API that ZenzFeedbackStore uses. Each test owns a
 // unique directory; restore the previous profile before deleting that directory.
@@ -79,6 +79,87 @@ ConversionRequest CreateZenzFeedbackConversionRequest(
       .SetRequestType(ConversionRequest::CONVERSION)
       .SetKey(reading)
       .Build();
+}
+
+TEST(ZenzFeedbackCandidateRewriterTest, FeedbackReuseWithNagamochiHistory) {
+  ScopedUserProfileForZenzFeedbackCandidateRewriterTest profile;
+  ASSERT_TRUE(profile.ok());
+  session::ZenzFeedbackStore store;
+  constexpr char kKey[] = "かれはてんてきです";
+  constexpr char kValue[] = "彼は天敵です";
+  store.RecordAccepted(kKey, "empty", kValue);
+
+  config::Config config;
+  config.set_use_nagamochi_history(true);
+  config.set_use_zenz_feedback_reuse(true);
+  ConversionRequest::Options options;
+  options.enable_user_history_for_conversion = true;
+  ZenzFeedbackCandidateRewriter rewriter;
+  const auto reuse = [&] {
+    const ConversionRequest request =
+        ConversionRequestBuilder()
+            .SetConfig(config)
+            .SetOptions(options)
+            .SetRequestType(ConversionRequest::CONVERSION)
+            .SetKey(kKey)
+            .Build();
+    Segments segments;
+    AddSegment(kKey, "彼は点滴です", &segments);
+    return rewriter.Rewrite(request, &segments);
+  };
+
+  // Reusing existing feedback never requires recording new observations.
+  config.set_use_zenz_feedback_recording(false);
+  EXPECT_TRUE(reuse());
+  config.set_use_zenz_feedback_recording(true);
+  EXPECT_TRUE(reuse());
+  config.set_use_zenz_feedback_reuse(false);
+  EXPECT_FALSE(reuse());
+  config.set_use_zenz_feedback_reuse(true);
+  options.incognito_mode = true;
+  EXPECT_FALSE(reuse());
+  options.incognito_mode = false;
+  options.enable_user_history_for_conversion = false;
+  EXPECT_FALSE(reuse());
+  options.enable_user_history_for_conversion = true;
+  EXPECT_TRUE(reuse());
+  store.RecordRejected(kKey, "empty", kValue, "hard_reject");
+  EXPECT_FALSE(reuse());
+}
+
+TEST(ZenzFeedbackCandidateRewriterTest, BlockOnlyNeverPromotesSavedFeedback) {
+  ScopedUserProfileForZenzFeedbackCandidateRewriterTest profile;
+  ASSERT_TRUE(profile.ok());
+  constexpr char kKey[] = "かれはてんてきです";
+  session::ZenzFeedbackStore store;
+  store.RecordAccepted(kKey, "empty", "彼は天敵です");
+
+  config::Config config;
+  config.set_use_zenz_feedback_reuse(true);
+  config.set_use_zenz_auto_block_rejected_correction(true);
+  ConversionRequest::Options options;
+  options.enable_user_history_for_conversion = true;
+  ZenzFeedbackCandidateRewriter rewriter;
+  for (bool promote : {false, true, false}) {
+    SCOPED_TRACE(promote);
+    config.set_use_zenz_feedback_promotion(promote);
+    const ConversionRequest request = ConversionRequestBuilder()
+        .SetConfig(config)
+        .SetOptions(options)
+        .SetRequestType(ConversionRequest::CONVERSION)
+        .SetKey(kKey)
+        .Build();
+    Segments segments;
+    AddSegment(kKey, "彼は点滴です", &segments);
+    EXPECT_EQ(rewriter.capability(request),
+              promote ? RewriterInterface::CONVERSION
+                      : RewriterInterface::NOT_AVAILABLE);
+    EXPECT_EQ(rewriter.Rewrite(request, &segments), promote);
+    if (!promote) {
+      EXPECT_EQ(segments.conversion_segment(0).candidates_size(), 1);
+      EXPECT_EQ(segments.conversion_segment(0).candidate(0).value, "彼は点滴です");
+    }
+  }
 }
 
 TEST(ZenzFeedbackCandidateRewriterTest,
@@ -1391,13 +1472,13 @@ TEST(ZenzFeedbackCandidateRewriterTest,
   EXPECT_EQ(segments.conversion_segment(2).candidate(0).value, "下さい");
 }
 
-#else  // defined(_WIN32)
+#else
 
-TEST(ZenzFeedbackCandidateRewriterTest, SkippedOnNonWindows) {
-  GTEST_SKIP() << "This test suite is currently enabled only on Windows.";
+TEST(ZenzFeedbackCandidateRewriterTest, UnsupportedFeedbackStore) {
+  GTEST_SKIP() << "Persistent feedback requires Windows or Apple platforms.";
 }
 
-#endif  // defined(_WIN32)
+#endif  // defined(_WIN32) || defined(__APPLE__)
 
 }  // namespace
 }  // namespace mozc

@@ -18,16 +18,23 @@
 #include "zenz/zenz_unix_socket_path.h"
 #include "zenz_scorer/posix_runtime.h"
 
-#if defined(__linux__) && !defined(__ANDROID__)
+#if defined(__APPLE__)
+#include "zenz_scorer/nagamochi_runtime.h"
+#elif defined(__linux__) && !defined(__ANDROID__)
 #include "zenz_scorer/linux_inference_threads.h"
 #endif
 
 namespace {
 
-constexpr int kDefaultContextSize = 256;
 constexpr int kDefaultThreads = 4;
 constexpr int kDefaultNPredict = 64;
+#if defined(__APPLE__)
+constexpr auto kDefaultContextSize = mozc::zenz_scorer::kNagamochiContextSize;
+constexpr auto kModelFileName = mozc::zenz_scorer::kNagamochiModel;
+#else
+constexpr int kDefaultContextSize = 256;
 constexpr char kModelFileName[] = "zenz-v3.2-small-Q5_K_M.gguf";
+#endif
 
 volatile std::sig_atomic_t g_shutdown_requested = 0;
 
@@ -104,10 +111,9 @@ mozc::zenz_scorer::PosixScorerRuntimeOptions LoadRuntimeOptions(
       mozc::zenz_scorer::GetLinuxInferenceThreads(kDefaultThreads);
 #else
   options.llama_server.threads = kDefaultThreads;
+  options.llama_server.additional_args = {"--parallel", "1"};
 #endif
-  // Mozkey uses one local scorer client. Retaining historical prompt states in
-  // llama-server's global RAM cache causes memory growth during continuous IME
-  // use. Request-level cache_prompt remains enabled for current-prefix reuse.
+  // Disable the global RAM cache independently from per-request settings.
   options.llama_server.disable_global_prompt_cache = true;
   options.n_predict = kDefaultNPredict;
   return options;

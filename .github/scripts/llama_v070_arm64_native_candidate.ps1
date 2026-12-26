@@ -13,9 +13,9 @@ $ProgressPreference = 'SilentlyContinue'
 $UpstreamCommit = '620d2225cc436ab0b001e3200e590e3b286ef9ab'
 $PatchHash = '6DB5C11B2DA8415D6B37200EC6AA4F3FDCDDE8EFB1E7A71375FE331A7B0E829A'
 $PatchedVocabHash = '2CEF3BDD758D9F2EB4CB80C1FC149C75461E9E32AF06E03D67D99E36FF69BBED'
-$ModelRevision = 'c67e03e07d215c869f591b274c1631170d3e11fe'
-$ModelHash = '29C223D4C23327B80FD13EBB5AB2555057A46317997D5DA391584FFBEF0DB673'
-$ModelUrl = "https://huggingface.co/Miwa-Keita/zenz-v3.2-small-gguf/resolve/$ModelRevision/ggml-model-Q5_K_M.gguf?download=true"
+$ModelRevision = 'f8c94fb3efe4915b21dddf8bdeafd3a27682d8d4'
+$ModelHash = 'BAC5D6A0E9DD3A110C51B242EB9239F278E1BF8A5747A8611DE8B0AF9743C05C'
+$ModelUrl = "https://huggingface.co/Miwa-Keita/nagamochi-v1-stage2-gguf/resolve/$ModelRevision/model-Q5_K_M.gguf?download=true"
 
 function SHA256([string]$Path) {
     $stream = [IO.File]::OpenRead($Path)
@@ -158,14 +158,14 @@ try {
     Invoke-Checked 'RUN NATIVE ARM64 LLAMA-SERVER VERSION' { & $binary --version }
 
     Write-Host '===== DOWNLOAD EXACT MODEL FOR NATIVE SMOKE (NOT PACKAGED) ====='
-    $model=Join-Path $OutputRoot 'zenz-v3.2-small-Q5_K_M.gguf'
+    $model=Join-Path $OutputRoot 'nagamochi-v1-stage2-Q5_K_M.gguf'
     Invoke-WebRequest -Uri $ModelUrl -OutFile $model -MaximumRedirection 10 -TimeoutSec 900
     $lines.Add('ModelSHA256='+(Assert-Hash $model $ModelHash))
     $port=LocalPort
     $apiKey='mozkey-ci-'+[guid]::NewGuid().ToString('N')
     $stdout=Join-Path $evidence 'llama-stdout.log'
     $stderr=Join-Path $evidence 'llama-stderr.log'
-    $serverArgs=@('-m',('"'+$model+'"'),'-c','256','-t','4','--parallel','1','--cache-ram','0',
+    $serverArgs=@('-m',('"'+$model+'"'),'-c','1024','-t','4','--parallel','1','--cache-ram','0',
         '--host','127.0.0.1','--port',"$port",'--api-key',$apiKey)
     $server=Start-Process -FilePath $binary -ArgumentList $serverArgs -PassThru -RedirectStandardOutput $stdout -RedirectStandardError $stderr
     $baseUrl="http://127.0.0.1:$port"
@@ -196,8 +196,9 @@ try {
     $review=[Collections.Generic.List[string]]::new()
     $semanticFailureCount=0
     foreach($v in $vectors) {
-        $prompt=[string][char]0xEE02+$v.Context+[string][char]0xEE00+$v.Kana+[string][char]0xEE01
-        $body=[ordered]@{prompt=$prompt;n_predict=64;temperature=0.0;top_k=1;top_p=1.0;stream=$false;cache_prompt=$true;stop=$stop} | ConvertTo-Json -Depth 6 -Compress
+        $prompt=[string][char]0xEE00+$v.Kana+[string][char]0xEE01
+        if ($v.Context) { $prompt=[string][char]0xEE02+$v.Context+$prompt }
+        $body=[ordered]@{prompt=$prompt;n_predict=64;temperature=0.0;top_k=1;top_p=1.0;stream=$false;cache_prompt=$false;stop=$stop} | ConvertTo-Json -Depth 6 -Compress
         $resp=Invoke-RestMethod -Method POST -Uri "$baseUrl/completion" -Body $body -ContentType 'application/json' -Headers @{Authorization=('Bearer '+$apiKey)} -TimeoutSec 120
         $text=[string]$resp.content
         $ok=($text -ceq [string]$v.Expected)

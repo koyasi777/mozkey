@@ -20,6 +20,22 @@ mozc_cc_test(
 )
 
 mozc_cc_library(
+    name = "nagamochi_prompt",
+    hdrs = ["nagamochi_prompt.h"],
+    deps = ["//zenz:nagamochi"],
+)
+
+mozc_cc_test(
+    name = "nagamochi_prompt_test",
+    size = "small",
+    srcs = ["nagamochi_prompt_test.cc"],
+    deps = [
+        ":nagamochi_prompt",
+        "//testing:gunit_main",
+    ],
+)
+
+mozc_cc_library(
     name = "llama_http_client",
     srcs = ["llama_http_client.cc"],
     hdrs = ["llama_http_client.h"],
@@ -28,6 +44,7 @@ mozc_cc_library(
         "@platforms//os:macos": [],
         "//conditions:default": ["@platforms//:incompatible"],
     }),
+    deps = [":nagamochi_prompt"],
 )
 
 mozc_cc_test(
@@ -223,6 +240,11 @@ mozc_cc_test(
     ],
 )
 
+mozc_cc_library(
+    name = "nagamochi_runtime",
+    hdrs = ["nagamochi_runtime.h"],
+)
+
 mozc_cc_binary(
     name = "mozc_zenz_scorer",
     srcs = select({
@@ -257,10 +279,15 @@ mozc_cc_binary(
             "//zenz:unix_socket_path",
         ],
         "@platforms//os:macos": [
+            ":nagamochi_runtime",
             ":posix_runtime",
             "//zenz:unix_socket_path",
         ],
-        "@platforms//os:windows": [":mozc_zenz_scorer_resources"],
+        "@platforms//os:windows": [
+            ":mozc_zenz_scorer_resources",
+            ":nagamochi_prompt",
+            ":nagamochi_runtime",
+        ],
         "//conditions:default": [],
     }),
 )

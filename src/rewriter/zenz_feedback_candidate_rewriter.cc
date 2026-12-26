@@ -354,7 +354,7 @@ void FillSyntheticCandidate(const converter::Candidate& base_candidate,
       converter::Attribute::RERANKED |
       converter::Attribute::USER_SEGMENT_HISTORY_REWRITER;
 
-  candidate->description = "Zenz 学習";
+  candidate->description = "AI 補正履歴";
   candidate->a11y_description.clear();
   candidate->display_value.clear();
 }
@@ -383,7 +383,8 @@ int ZenzFeedbackCandidateRewriter::capability(
     return RewriterInterface::NOT_AVAILABLE;
   }
 
-  if (!request.config().use_zenz_feedback_reuse()) {
+  if (!request.config().use_zenz_feedback_reuse() ||
+      !request.config().use_zenz_feedback_promotion()) {
     return RewriterInterface::NOT_AVAILABLE;
   }
 
