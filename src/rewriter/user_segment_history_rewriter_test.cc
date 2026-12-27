@@ -33,6 +33,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <limits>
 #include <memory>
 #include <string>
 #include <utility>
@@ -80,6 +81,7 @@ class UserSegmentHistoryRewriterTestPeer
 
   PEER_STATIC_METHOD(MakeLearningSegmentsFromInnerSegments);
   PEER_VARIABLE(storage_);
+  PEER_VARIABLE(revert_cache_);
 };
 
 namespace {
@@ -2492,6 +2494,243 @@ TEST_F(UserSegmentHistoryRewriterTest,
   rewriter->Revert(segments);
 
   EXPECT_EQ(snapshot_storage(), learned);
+}
+
+TEST_F(UserSegmentHistoryRewriterTest,
+       ClearHistoryEntryContentFeatureAndUnlearnedIndex) {
+  std::unique_ptr<UserSegmentHistoryRewriter> rewriter(
+      CreateUserSegmentHistoryRewriter());
+  rewriter->Clear();
+  const ConversionRequest convreq = CreateConversionRequest();
+
+  // Learn candidate2 on segment0.
+  {
+    Segments segments;
+    InitSegments(&segments, 1);
+    segments.mutable_segment(0)->move_candidate(2, 0);
+    segments.mutable_segment(0)->mutable_candidate(0)->attributes |=
+        converter::Attribute::RERANKED;
+    segments.mutable_segment(0)->set_segment_type(Segment::FIXED_VALUE);
+    rewriter->Finish(convreq, segments);
+  }
+
+  // Verify candidate2 is reranked to top.
+  {
+    Segments segments;
+    InitSegments(&segments, 1);
+    EXPECT_TRUE(rewriter->Rewrite(convreq, &segments));
+    EXPECT_EQ(segments.segment(0).candidate(0).value, "candidate2");
+  }
+
+  // Clearing an unlearned non-zero candidate_index (1) must not delete
+  // candidate2's history.
+  {
+    Segments segments;
+    InitSegments(&segments, 1);
+    EXPECT_FALSE(rewriter->ClearHistoryEntry(segments, 0, 1));
+  }
+  {
+    Segments segments;
+    InitSegments(&segments, 1);
+    EXPECT_TRUE(rewriter->Rewrite(convreq, &segments));
+    EXPECT_EQ(segments.segment(0).candidate(0).value, "candidate2");
+  }
+
+  // Clearing candidate_index 2 on un-reranked segments deletes candidate2's
+  // history entry.
+  {
+    Segments segments;
+    InitSegments(&segments, 1);
+    EXPECT_TRUE(rewriter->ClearHistoryEntry(segments, 0, 2));
+  }
+  {
+    Segments segments;
+    InitSegments(&segments, 1);
+    EXPECT_FALSE(rewriter->Rewrite(convreq, &segments));
+    EXPECT_EQ(segments.segment(0).candidate(0).value, "candidate0");
+  }
+
+  // When candidate.key == candidate.content_key != segment.key() and
+  // candidate.value != candidate.content_value, ClearHistoryEntry must also
+  // delete the (content_key, content_value) feature entry.
+  {
+    Segments segments;
+    Segment* seg = segments.add_segment();
+    seg->set_key("はしる");
+    seg->set_segment_type(Segment::FIXED_VALUE);
+    converter::Candidate* c0 = seg->add_candidate();
+    c0->key = "はし";
+    c0->content_key = "はし";
+    c0->value = "走る";
+    c0->content_value = "走";
+    c0->attributes |=
+        converter::Attribute::RERANKED | converter::Attribute::BEST_CANDIDATE;
+    rewriter->Finish(convreq, segments);
+
+    // Trigger key for "はし" so Rewrite() inspects stem candidates.
+    Segments stem_learn;
+    Segment* stem_seg = stem_learn.add_segment();
+    stem_seg->set_key("はし");
+    stem_seg->set_segment_type(Segment::FIXED_VALUE);
+    converter::Candidate* s0 = stem_seg->add_candidate();
+    s0->key = "はし";
+    s0->content_key = "はし";
+    s0->value = "端";
+    s0->content_value = "端";
+    s0->attributes |=
+        converter::Attribute::RERANKED | converter::Attribute::BEST_CANDIDATE;
+    rewriter->Finish(convreq, stem_learn);
+
+    EXPECT_TRUE(rewriter->ClearHistoryEntry(segments, 0, 0));
+
+    Segments query;
+    Segment* qseg = query.add_segment();
+    qseg->set_key("はし");
+    converter::Candidate* qc0 = qseg->add_candidate();
+    qc0->key = "はし";
+    qc0->content_key = "はし";
+    qc0->value = "橋";
+    qc0->content_value = "橋";
+    qc0->attributes |= converter::Attribute::BEST_CANDIDATE;
+    converter::Candidate* qc1 = qseg->add_candidate();
+    qc1->key = "はし";
+    qc1->content_key = "はし";
+    qc1->value = "走";
+    qc1->content_value = "走";
+    EXPECT_FALSE(rewriter->Rewrite(convreq, &query));
+    EXPECT_EQ(query.segment(0).candidate(0).value, "橋");
+  }
+}
+
+TEST_F(UserSegmentHistoryRewriterTest,
+       ClearHistoryEntryMetaOnlyAndOutOfBounds) {
+  std::unique_ptr<UserSegmentHistoryRewriter> rewriter(
+      CreateUserSegmentHistoryRewriter());
+  rewriter->Clear();
+
+  Segments segments;
+  EXPECT_FALSE(rewriter->ClearHistoryEntry(segments, 0, 0));
+
+  // Two segments that each have meta candidates only (0 regular candidates).
+  for (int s = 0; s < 2; ++s) {
+    Segment* seg = segments.add_segment();
+    seg->set_key("あいう");
+    for (int m = 0; m < transliteration::NUM_T13N_TYPES; ++m) {
+      converter::Candidate* mc = seg->add_meta_candidate();
+      mc->key = "あいう";
+      mc->content_key = "あいう";
+      mc->value = absl::StrCat("meta", m);
+      mc->content_value = mc->value;
+    }
+    ASSERT_EQ(seg->candidates_size(), 0);
+  }
+
+  // Negative meta-candidate index on a segment with 0 regular candidates must
+  // not read candidates_[0] or neighbor candidates_[0] out of bounds.
+  EXPECT_FALSE(rewriter->ClearHistoryEntry(segments, 0, -1));
+  EXPECT_FALSE(rewriter->ClearHistoryEntry(segments, 1, -1));
+
+  // Out-of-range segment and candidate indices return false safely.
+  EXPECT_FALSE(rewriter->ClearHistoryEntry(segments, 0, 0));
+  EXPECT_FALSE(rewriter->ClearHistoryEntry(
+      segments, 0, -static_cast<int>(transliteration::NUM_T13N_TYPES) - 1));
+  EXPECT_FALSE(rewriter->ClearHistoryEntry(segments, 2, -1));
+  EXPECT_FALSE(rewriter->ClearHistoryEntry(
+      segments, 0, std::numeric_limits<int>::min()));
+}
+
+TEST_F(UserSegmentHistoryRewriterTest,
+       ClearHistoryEntryIgnoresEmptyFeatureKeys) {
+  std::unique_ptr<UserSegmentHistoryRewriter> rewriter(
+      CreateUserSegmentHistoryRewriter());
+  rewriter->Clear();
+  const ConversionRequest convreq = CreateConversionRequest();
+
+  // Learn a candidate with an empty content_key so InsertTriggerKey stores an
+  // entry under "".
+  {
+    Segments learned;
+    Segment* seg = learned.add_segment();
+    seg->set_key("あ");
+    seg->set_segment_type(Segment::FIXED_VALUE);
+    converter::Candidate* c0 = seg->add_candidate();
+    c0->key = "あ";
+    c0->content_key = "";
+    c0->value = "亜";
+    c0->content_value = "";
+    c0->attributes |=
+        converter::Attribute::RERANKED | converter::Attribute::BEST_CANDIDATE;
+    rewriter->Finish(convreq, learned);
+  }
+
+  // Clearing an unrelated unlearned candidate produces empty sentinel keys from
+  // neighbor FeatureKey methods; DeleteEntry must ignore empty keys rather than
+  // deleting the unrelated "" entry and returning true.
+  Segments unlearned;
+  InitSegments(&unlearned, 1);
+  EXPECT_FALSE(rewriter->ClearHistoryEntry(unlearned, 0, 0));
+}
+
+TEST_F(UserSegmentHistoryRewriterTest, UnopenedStorageReloadAndOperations) {
+  const ConversionRequest convreq = CreateConversionRequest();
+
+  std::unique_ptr<UserSegmentHistoryRewriter> rewriter(
+      CreateUserSegmentHistoryRewriter());
+  rewriter->Clear();
+
+  // Populate revert_cache_ while storage is valid.
+  Segments learned_segments;
+  InitSegments(&learned_segments, 1);
+  learned_segments.set_revert_id(1);
+  learned_segments.mutable_segment(0)->move_candidate(2, 0);
+  learned_segments.mutable_segment(0)->mutable_candidate(0)->attributes |=
+      converter::Attribute::RERANKED;
+  learned_segments.mutable_segment(0)->set_segment_type(Segment::FIXED_VALUE);
+  rewriter->Finish(convreq, learned_segments);
+
+  Segments query_segments;
+  InitSegments(&query_segments, 1);
+
+  {
+    // Release the mapping before replacing the file on Windows. The
+    // fixture owns a temporary profile for this test.
+    UserSegmentHistoryRewriterTestPeer peer(*rewriter);
+    ASSERT_NE(peer.storage_(), nullptr);
+    ASSERT_NE(peer.revert_cache_().LookupWithoutInsert(1), nullptr);
+    peer.storage_()->Close();
+    const std::string path =
+        FileUtil::JoinPath(SystemUtil::GetUserProfileDirectory(), "segment.db");
+    ASSERT_OK(FileUtil::UnlinkIfExists(path));
+    ASSERT_OK(FileUtil::CreateDirectory(path));
+
+    // Repeated Reload() calls and operations with null storage_ must not crash.
+    EXPECT_FALSE(rewriter->Reload());
+    EXPECT_EQ(peer.revert_cache_().LookupWithoutInsert(1), nullptr);
+    EXPECT_FALSE(rewriter->Reload());
+    rewriter->Revert(learned_segments);
+    EXPECT_FALSE(rewriter->ClearHistoryEntry(learned_segments, 0, 0));
+    rewriter->Finish(convreq, learned_segments);
+    EXPECT_FALSE(rewriter->Rewrite(convreq, &query_segments));
+    rewriter->Clear();
+
+    // Constructing a new rewriter while segment.db cannot be opened must also
+    // survive subsequent Reload() and history operations.
+    std::unique_ptr<UserSegmentHistoryRewriter> unopened_rewriter(
+        CreateUserSegmentHistoryRewriter());
+    EXPECT_FALSE(unopened_rewriter->Reload());
+    EXPECT_FALSE(unopened_rewriter->ClearHistoryEntry(query_segments, 0, 0));
+    unopened_rewriter->Revert(learned_segments);
+    unopened_rewriter->Clear();
+    ASSERT_OK(FileUtil::RemoveDirectory(path));
+  }
+
+  // Verify Reload() recovers
+  // storage_ cleanly and accepts new history writes.
+  EXPECT_TRUE(rewriter->Reload());
+  rewriter->Clear();
+  rewriter->Finish(convreq, learned_segments);
+  EXPECT_TRUE(rewriter->Rewrite(convreq, &query_segments));
+  EXPECT_EQ(query_segments.segment(0).candidate(0).value, "candidate2");
 }
 
 }  // namespace
