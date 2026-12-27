@@ -48,7 +48,7 @@ REPORT_ONLY_STRINGS = {
     "usage_stats",
 }
 
-RUNTIME_BINARY_PATTERN = re.compile(r"^mozc.*\.(exe|dll)$", re.IGNORECASE)
+RUNTIME_BINARY_PATTERN = re.compile(r"^(?:mozc|mozkey_).*\.(exe|dll)$", re.IGNORECASE)
 
 
 def collect_targets(root: Path, explicit_paths: list[Path]) -> list[Path]:
@@ -77,14 +77,15 @@ def collect_targets(root: Path, explicit_paths: list[Path]) -> list[Path]:
     return sorted(targets)
 
 
-def decode_binary(path: Path) -> tuple[str, str]:
+def decode_binary(path: Path) -> tuple[str, ...]:
     data = path.read_bytes()
-    ascii_text = data.decode("ascii", errors="ignore")
-    utf16le_text = data.decode("utf-16le", errors="ignore")
-    return ascii_text, utf16le_text
+    ascii_text = data.decode("ascii", errors="replace")
+    utf16le_text = data.decode("utf-16le", errors="replace")
+    # String resources can start at either byte offset in a section.
+    return ascii_text, utf16le_text, data[1:].decode("utf-16le", errors="replace")
 
 
-def find_markers(haystacks: tuple[str, str], markers: set[str]) -> list[str]:
+def find_markers(haystacks: tuple[str, ...], markers: set[str]) -> list[str]:
     return sorted(
         marker
         for marker in markers
@@ -106,11 +107,18 @@ def main(argv: list[str]) -> int:
         default=Path("src") / "bazel-bin",
         help="Root directory to recursively scan when no explicit paths are given.",
     )
+    parser.add_argument(
+        "--require-targets", action="store_true",
+        help="Treat an empty scan as a failure (required artifact checks).",
+    )
     args = parser.parse_args(argv[1:])
 
     targets = collect_targets(args.root, args.paths)
 
     if not targets:
+        if args.require_targets:
+            print("[NO_NETWORK_STRING_CHECK_FAILED] No targets", file=sys.stderr)
+            return 1
         print(f"[NO_NETWORK_STRING_CHECK_SKIPPED] No targets found under {args.root}")
         return 0
 
@@ -122,8 +130,7 @@ def main(argv: list[str]) -> int:
             failed = True
             continue
 
-        ascii_text, utf16le_text = decode_binary(path)
-        haystacks = (ascii_text.lower(), utf16le_text.lower())
+        haystacks = tuple(text.lower() for text in decode_binary(path))
 
         hard_found = find_markers(haystacks, HARD_DENY_STRINGS)
         report_found = find_markers(haystacks, REPORT_ONLY_STRINGS)

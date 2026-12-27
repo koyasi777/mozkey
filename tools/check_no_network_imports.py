@@ -44,12 +44,16 @@ ALLOWED_FORBIDDEN_DLLS_BY_BINARY = {
         "winhttp.dll",
         "ws2_32.dll",
     },
+    "mozkey_zenz_scorer.exe": {
+        "winhttp.dll",
+        "ws2_32.dll",
+    },
 }
 
-RUNTIME_BINARY_PATTERN = re.compile(r"^mozc.*\.(exe|dll)$", re.IGNORECASE)
+RUNTIME_BINARY_PATTERN = re.compile(r"^(?:mozc|mozkey_).*\.(exe|dll)$", re.IGNORECASE)
 
 
-class PEFormatError(Exception):
+class PEFormatError(ValueError):
     pass
 
 
@@ -73,7 +77,13 @@ def read_c_string(data: bytes, offset: int) -> str:
     if end < 0:
         raise PEFormatError(f"unterminated string at offset: {offset}")
 
-    return data[offset:end].decode("ascii", errors="ignore")
+    try:
+        name = data[offset:end].decode("ascii")
+    except UnicodeDecodeError as exc:
+        raise PEFormatError("invalid import name") from exc
+    if not name or any(c in name for c in ("/", "\\", ":")):
+        raise PEFormatError("expected import base name")
+    return name
 
 
 def parse_sections(
@@ -109,8 +119,7 @@ def rva_to_file_offset(rva: int, sections: list[dict[str, int]]) -> int:
     for section in sections:
         va = section["virtual_address"]
         raw_size = section["size_of_raw_data"]
-        virtual_size = section["virtual_size"]
-        span = max(raw_size, virtual_size)
+        span = raw_size
 
         if va <= rva < va + span:
             return section["pointer_to_raw_data"] + (rva - va)
@@ -118,7 +127,7 @@ def rva_to_file_offset(rva: int, sections: list[dict[str, int]]) -> int:
     raise PEFormatError(f"RVA not found in sections: 0x{rva:x}")
 
 
-def read_imported_dlls(path: Path) -> set[str]:
+def read_imported_dlls(path: Path, *, expected_machine: int | None = None) -> set[str]:
     data = path.read_bytes()
 
     if len(data) < 0x40:
@@ -156,51 +165,50 @@ def read_imported_dlls(path: Path) -> set[str]:
     else:
         raise PEFormatError(f"unknown optional header magic: 0x{magic:x}")
 
-    # IMAGE_DIRECTORY_ENTRY_IMPORT is index 1.
-    import_directory_entry_offset = data_directory_offset + 8
-    import_rva = read_u32(data, import_directory_entry_offset)
-    import_size = read_u32(data, import_directory_entry_offset + 4)
-
-    if import_rva == 0 or import_size == 0:
-        return set()
-
-    section_table_offset = optional_header_end
-    sections = parse_sections(data, section_table_offset, number_of_sections)
-
-    import_offset = rva_to_file_offset(import_rva, sections)
-
+    if expected_machine is not None:
+        machine = read_u16(data, coff_offset)
+        if machine != expected_machine or (machine == 0x14C) != (magic == 0x10B):
+            raise PEFormatError("unexpected PE architecture")
+    if data_directory_offset > optional_header_end:
+        raise PEFormatError("missing directory count")
+    count = read_u32(data, data_directory_offset - 4)
+    if data_directory_offset + count * 8 > optional_header_end:
+        raise PEFormatError("truncated directories")
+    sections = parse_sections(data, optional_header_end, number_of_sections)
+    for section in sections:
+        if section["pointer_to_raw_data"] + section["size_of_raw_data"] > len(data):
+            raise PEFormatError("truncated section")
     imported: set[str] = set()
-
-    # IMAGE_IMPORT_DESCRIPTOR is 20 bytes.
-    descriptor_size = 20
-
-    for i in range(0, import_size, descriptor_size):
-        descriptor_offset = import_offset + i
-
-        if descriptor_offset + descriptor_size > len(data):
-            break
-
-        original_first_thunk = read_u32(data, descriptor_offset)
-        time_date_stamp = read_u32(data, descriptor_offset + 4)
-        forwarder_chain = read_u32(data, descriptor_offset + 8)
-        name_rva = read_u32(data, descriptor_offset + 12)
-        first_thunk = read_u32(data, descriptor_offset + 16)
-
-        if (
-            original_first_thunk == 0
-            and time_date_stamp == 0
-            and forwarder_chain == 0
-            and name_rva == 0
-            and first_thunk == 0
-        ):
-            break
-
-        if name_rva == 0:
+    # PE/COFF data directories: import and delay import. Older VA-based
+    # delay descriptors are not supported and require separate review.
+    for index, stride, name_field in ((1, 20, 12), (13, 32, 4)):
+        if index >= count:
             continue
-
-        name_offset = rva_to_file_offset(name_rva, sections)
-        imported.add(read_c_string(data, name_offset).lower())
-
+        entry = data_directory_offset + index * 8
+        rva, size = read_u32(data, entry), read_u32(data, entry + 4)
+        if not rva and not size:
+            continue
+        if not rva or size < stride or size > len(data):
+            raise PEFormatError("invalid import directory")
+        for relative in range(0, size - stride + 1, stride):
+            start = rva_to_file_offset(rva + relative, sections)
+            end = rva_to_file_offset(rva + relative + stride - 1, sections)
+            if end != start + stride - 1 or end >= len(data):
+                raise PEFormatError("truncated import descriptor")
+            if not any(data[start:end + 1]):
+                break
+            if index == 13 and read_u32(data, start) != 1:
+                raise PEFormatError("unsupported delay import format")
+            name_rva = read_u32(data, start + name_field)
+            name_offset = rva_to_file_offset(name_rva, sections)
+            name = read_c_string(data, name_offset)
+            if rva_to_file_offset(name_rva + len(name), sections) != name_offset + len(name):
+                raise PEFormatError("invalid import name span")
+            imported.add(name.lower())
+        else:
+            raise PEFormatError("missing import terminator")
+    if expected_machine is not None and not imported:
+        raise PEFormatError("expected imports for this product role")
     return imported
 
 
@@ -250,11 +258,18 @@ def main(argv: list[str]) -> int:
         default=Path("src") / "bazel-bin",
         help="Root directory to recursively scan when no explicit paths are given.",
     )
+    parser.add_argument(
+        "--require-targets", action="store_true",
+        help="Treat an empty scan as a failure (required artifact checks).",
+    )
     args = parser.parse_args(argv[1:])
 
     targets = collect_targets(args.root, args.paths)
 
     if not targets:
+        if args.require_targets:
+            print("[NO_NETWORK_IMPORT_CHECK_FAILED] No targets", file=sys.stderr)
+            return 1
         print(f"[NO_NETWORK_IMPORT_CHECK_SKIPPED] No targets found under {args.root}")
         return 0
 

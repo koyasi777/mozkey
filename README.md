@@ -238,7 +238,7 @@ Windows の `universal` MSI は、製品全体が x64 / ARM64 の両方でネイ
 - 設定画面で「AI ライブ補正」と「AI 補正の採用条件」を分離。後者の厳密な読み保持と絵文字抑制は、ライブ補正の ON/OFF にかかわらず操作でき、手動 AI 補正にも適用される
 - 「AI 補正の学習（確定履歴）」で直近の確定履歴を利用できます（既定オフ）。「AI 補正の学習（採用・却下履歴）」の記録や自動利用と併用できます。[保存範囲と消去方法](docs/design_doc/nagamochi.md)
 - 同音異義語が多く文脈によって適切な表記が変わりやすい短い読みで、AI feedback の過剰な学習反映を避けるため、保存済み feedback の自動適用を既定では読み全体が 7 文字以上の場合に限定。設定画面から ON/OFF と最小読み文字数（1～20 文字）を変更可能。短い読みの採用・却下履歴は記録・保持し、手動ブロックは引き続き有効
-- シークレットモードでは AI のローカル推論を継続したまま AI feedback personalization（学習・保存済み feedback の再利用）を無効化。新しい feedback は保存せず、既存 feedback 自体は削除しない
+- シークレットモードでも、条件を満たせば nagamochi 補正を利用できます。保存済みの補正フィードバックは参照も削除もせず、新しいフィードバックも保存しません。
 - AI feedback の自動ブロック設定を追加。同じ読み全体・同じ文脈クラス・同じ補正結果について、通常却下回数が「必要な却下回数」と「採用回数 + 通常却下回数に占める必要な却下率」の両方に達した場合だけ自動ブロックする。未保存の設定では既定で有効、必要な却下回数は 1 回、必要な却下率は 50%。自動ブロックは TSV に hard reject を固定保存せず、現在の設定と既存 feedback から動的に再評価する
 - 自動ブロック中も AI 推論は shadow observation として継続する。同じ読みで非表示の AI 結果と最終確定値が一致すれば accepted feedback を加算して自己回復でき、却下率がしきい値を下回れば自動的にブロックを解除する。同じ読みで異なる値が確定した場合は通常却下を加算し、入力継続などで最終的な読みが変わった場合は neutral として扱う。明示的な hard reject はこの自己回復の対象外
 - 同じ読み全体・同じ文脈クラス・同じ補正結果で通常却下回数が採用回数を上回る場合は、auto-block 無効時でも AI feedback による優先候補・保存済み feedback による即時補正としては使わず、「却下数優勢」の中立状態として扱います。これは hard block ではなく、AI が新しく同じ補正を返すことや通常 Mozc 候補を削除することはありません。
@@ -275,38 +275,44 @@ Windows の `universal` MSI は、製品全体が x64 / ARM64 の両方でネイ
 プライバシー / ネットワークアクセス
 ------------------------------------
 
-この fork は、通常の IME 利用時に Mozc の実行時プロセスがネットワーク通信を行わない構成を目指しています。
+Mozkey は通常の入力・変換をインターネット接続なしで行えるように設計しています。入力に関するデータは、端末内の変換サーバーや有効な AI 機能のプロセス間でやり取りします。
 
 upstream 由来の使用統計・クラッシュレポート送信オプションは、管理ダイアログおよび設定ダイアログから削除しています。
 
 この fork では `StatsConfigUtil` のデフォルト実装を Null 実装に固定しており、通常の実行経路から使用統計を有効化できません。
 
-Windows 向けリリースバイナリについては、Mozc core runtime executable が `winhttp.dll`, `wininet.dll`, `urlmon.dll` などの代表的なネットワーク関連 DLL を import していないことを検査します。
+**端末内で AI に渡すデータ**
 
-Windows / macOS の AI 補正には llama.cpp を使い、nagamochi の推論を端末内で実行します。モデル履歴をオンにすると、直近の確定・訂正履歴も端末内の推論プロセスに渡します。シークレットモード、プライベート入力、パスワード欄ではこの一時履歴の参照と記録を止めます。
+- Windows 版の Mitsume 統合ランキングでは、採点対象の候補と、条件に応じて長さを制限した左文脈を、パイプを通じてローカルのワーカーに渡します。
+- Windows / macOS 版の nagamochi 補正では、llama.cpp で推論を行います。設定に応じて、直近の確定・訂正の一時履歴や、設定に保存した「変換の参考文」も利用します。Windows 版では補正プロセスが同梱の `llama-server.exe` と `127.0.0.1` 上の HTTP で通信します。ポートは固定せず、起動時に生成した API キーでリクエストを認証します。
 
-Windows 向け nagamochi 同梱構成では、`llama-server.exe` を `127.0.0.1` のみに bind するローカル推論 server として使用します。Windows 版の補正プロセス は、同梱された `llama-server.exe` と localhost endpoint のみで通信します。この local HTTP endpoint は推論処理を分離するための内部的なプロセス境界であり、外部ネットワークアクセスを目的としたものではありません。
-
-AI 補正の localhost 通信は、固定 endpoint に依存しないようにし、内部 request も誤接続を避けるための保護を加えています。
+**入力モードと学習**
 
 補正フィードバックの保存を有効にすると、完全な読み、完全な候補、粗い文脈クラス、採用/却下回数、理由 marker などの full-sequence 単位のローカル学習情報だけを保存します。生の左文脈は保存しません。feedback に使う文脈は、`empty`、`japanese_only`、`japanese_with_punctuation`、`mixed_japanese_ascii`、`sensitive_like` などの非可逆な context class に落とします。segment-local や lexical-unit の学習は AI feedback TSV には保存せず、安全な局所学習は Mozc history 側の責務として扱います。
 
-シークレットモードでは、AI のローカル推論自体は継続しますが、フィードバックによる個人化 は無効になります。保存済み feedback は候補 ranking、session-level fast path、feedback decision に参照せず、新しい `accepted` / `rejected` / `accepted_rollback` feedback も保存しません。既存の feedback TSV は削除せず、シークレットモードを終了すると再び利用できます。
+- **Mozkey のシークレットモード**では、保存済みの補正フィードバックを候補の順位付け、セッション内の再利用、採用・却下の判定に使いません。新しいフィードバックも保存しません。既存の記録は削除せず、モードを解除すると再び利用できます。
+- **Windows のプライベート入力**は、アプリが TSF の入力範囲に `IS_PRIVATE` を通知したときに有効になります。ブラウザーの名称やウィンドウだけでは判断できません。通常の学習設定では、既存の変換・サジェスト履歴や補正フィードバックを参照できます。その入力から新たな履歴やフィードバックを保存せず、補正結果も永続学習に使いません。シークレットモードを併用すると、その制限も適用されます。
 
-Windows TSF の `IS_PRIVATE` は、Mozkey のシークレットモードとは別の privacy signal として扱います。Chrome Incognito、Edge InPrivate、Firefox Private Browser など、入力欄の TSF input scope に `IS_PRIVATE` が含まれる場合、保存済みの Mozc 学習履歴（変換・サジェスト）と保存済みフィードバックは読み取り可能なまま維持し、AI のローカル推論も継続します。一方、その private input を起点とする新しい Mozc history、サジェスト履歴、フィードバック、および AI 補正から Mozc history への永続学習は書き込みません。既存の学習データ自体は削除しません。`IS_PRIVATE` と password input scope は別に扱い、password field の既存の保護は維持します。
+どちらのモードでも、対象の入力について Mitsume に新たな採点を依頼しません。nagamochi の一時履歴の参照・記録を止め、設定に保存した参考文も使いません。条件を満たす場合には、現在の入力に対する nagamochi 補正を利用できます。パスワード欄には別の保護があり、Mitsume の採点やこれらの追加情報の利用も対象外です。
 
-さらに、リリース時には Mozc core runtime binaries にテレメトリ、アップデータ、クラッシュアップロード、使用統計関連の危険な marker が含まれないことを確認します。
+**Windows での入力の復旧と診断ログ**
 
-`http://`, `https://`, `googleapis.com` などの汎用的な URL 風 marker は、manifest、XML namespace、コメント、license file、ライブラリ metadata に由来する場合があるため、監査用に表示しますが hard failure にはしていません。
+このソースの Windows OSS 版では、変換セッションの復旧用に直近の入力をメモリに保持します。復旧に失敗しても `query_of_death.log` を新規作成・追記せず、旧版などが残したファイルも自動削除しません。対象の診断ログにはコマンドの種類やエラー区分を残し、入出力の本文を省きます。通常の辞書や学習履歴の保存設定は変わりません。ログ全体やクラッシュダンプには機密情報が含まれる可能性があるため、そのまま共有しないでください。
+
+**Windows でのオフライン動作の確認**
+
+静的検査では、対象バイナリが参照するネットワーク関連 DLL や、テレメトリなどに関係する文字列を調べます。ローカル通信用の `winhttp.dll` と `ws2_32.dll` の例外は指定された補正プロセス名に限定しています。一般的な URL 文字列は監査用に報告します。静的検査だけでは、実行時の通信先や外向き通信の遮断は確認できません。
 
 ソースからビルドする場合、ビルド依存関係の取得にネットワーク接続が必要になる場合があります。これは、インストール済み IME の実行時通信とは別です。
 
-Windows 版では、追加のオフライン防御層として、インストーラーが Mozc の実行ファイルに outbound 通信をブロックする Windows Firewall rule を追加します。nagamochi 同梱構成では `mozc_zenz_scorer.exe` と `llama-server.exe` も対象です。これらの rule はアンインストール時に削除されます。
+従来の Windows OSS インストーラーは、対象の実行ファイルに対して Windows ファイアウォールの送信ブロック規則を追加し、アンインストール時に削除する設計です。対象には `mozc_zenz_scorer.exe` と `llama-server.exe` も含まれます。規則の有効性や対象パスは、配布物ごとにインストール後の環境で確認する必要があります。
 
 macOS の nagamochi 同梱構成では、Mozc から scorer へユーザーごとの Unix ドメインソケットで接続し、scorer から同梱の `llama-server` へは `127.0.0.1` のランダムポートとランダム API キーを使って接続します。ソース監査と、PKG から展開した nagamochi の実推論中に `ps` / `lsof` で通信先をサンプリングする検証を追加しています。**サンプリングで外部通信が観測されないことは、全プロセスの通信禁止や OS レベルの外向き通信遮断を証明するものではありません。** 公開リリース本体の監査とも区別します。詳細は [macOS オフライン監査仕様](docs/security/macos_offline_audit.md) を参照してください。
 
 関連ドキュメント:
 
+- [Windows のセキュリティ検証手順](docs/security/windows_security_checks.md)
+- [セキュリティ上の問題の報告方法](SECURITY.md#日本語)
 - [Secure Offline Guarantee](docs/security/offline_guarantee.md)
 - [Secure Offline Release Checklist](docs/security/release_checklist.md)
 - [macOS オフライン監査仕様](docs/security/macos_offline_audit.md)
@@ -888,7 +894,7 @@ A が ON の場合でも、AI 補正を表示しただけでは記録しませ�
 
 これは「補正を開始する最小文字数」とは別の設定です。新規推論の開始条件、通常の Mozc 変換・ユーザー履歴学習、確定済み AI 結果から Mozc 履歴へ学習する別経路を、この feedback 再利用制限だけで停止するものではありません。
 
-シークレットモード中は例外で、AI 推論は通常どおり利用できますが、AI feedback personalization の読み取り・書き込みを停止します。保存済み feedback による candidate ranking、複数文節 live correction の fast path、auto-block を含む feedback decision は適用せず、新しい feedback record も保存しません。シークレットモードを解除すると、削除せず保持していた既存 feedback を再び利用します。
+シークレットモード中も条件を満たせば nagamochi 補正を利用できます。AI feedback personalization の読み取り・書き込みは停止します。保存済み feedback による candidate ranking、複数文節 live correction の fast path、auto-block を含む feedback decision は適用せず、新しい feedback record も保存しません。シークレットモードを解除すると、削除せず保持していた既存 feedback を再び利用します。
 
 明示的確定後は、その accepted に対する短い取り消し可能期間を session 内に保持します。この期間に、現在のキー設定で `Revert` が実行された場合や、実行可能な `Undo` が成立した場合、**辞書タブの「変換確定直後の取り消しによる学習削除」が ON なら**、実際に追記に成功した accepted だけ `accepted_rollback` で補償します。設定が OFF の場合は学習を保持します。学習だけを取り消す `CancelLastLearning` はこの設定に依存しません。採用記録の追記が失敗したときは補償レコードも追記しないため、以前の正常な採用履歴を誤って減算しません。`accepted_rollback` は rejected feedback ではないため、通常却下回数や auto-block の negative evidence を増やしません。`IMEOff` / `MakeSureIMEOff` は取り消しではなく確定後のモード変更として扱い、accepted を保持したまま取り消し可能期間を閉じます。表示中の AI 補正から Space や候補移動などの通常変換操作へ移った時点では rejected feedback を即時確定せず、最終的に確定された値と比較して accepted / rejected を判定します。ただし Space などの通常操作由来の rejected feedback は、候補を永久に抑止する hard reject ではなく、以後の candidate ranking で順位を下げるための negative signal として扱います。
 
@@ -1389,7 +1395,7 @@ Windows 版の IME 切り替えインジケータは、設定画面から「シ�
 
 ### Windows TSF プライベート入力（`IS_PRIVATE`）
 
-Windows 版では、TSF input scope に `IS_PRIVATE` が含まれる入力を、Mozkey のシークレットモードとは別の private-input 状態として扱います。Chrome Incognito、Edge InPrivate、Firefox Private Browser など、この scope を通知する環境では、既存の Mozc 学習履歴や AI feedback を候補生成・ranking に利用でき、AI のローカル推論も継続しますが、その private input を起点とする新しい永続学習は保存しません。
+Windows 版では、TSF input scope に `IS_PRIVATE` が含まれる入力を、Mozkey のシークレットモードとは別の private-input 状態として扱います。Chrome Incognito、Edge InPrivate、Firefox Private Browser など、この scope を通知する環境では、既存の Mozc 学習履歴や AI feedback を設定に応じて候補生成や順位付けに利用できます。その入力から新しい永続学習は行いません。条件を満たせば nagamochi 補正を利用できますが、Mitsume に新たな採点を依頼しません。
 
 具体的には、通常の `DEFAULT_HISTORY` はその request だけ `READ_ONLY` 相当として扱い、既存履歴の読み取りを維持したまま Mozc history / サジェスト履歴への新規書き込みを止めます。AI feedback も保存済みデータの読み取りは維持しますが、新しい feedback の保存と、accepted AI 結果から Mozc history への追加学習は行いません。もともと `READ_ONLY` / `NO_HISTORY` に設定されている場合は、その設定を上書きしません。
 
@@ -1618,8 +1624,9 @@ The Windows `universal` MSI is **not** a fully dual-native x64/ARM64 package. Pr
 Privacy / Network Access
 ------------------------
 
-This fork is designed to run without network communication from Mozc runtime
-processes during normal IME operation.
+Mozkey is designed to support normal input and conversion without Internet
+access. The conversion server and enabled AI components exchange input data
+between processes on the same device.
 
 The usage-statistics and crash-report option inherited from upstream has been
 removed from the administration and configuration dialogs.
@@ -1628,23 +1635,17 @@ The default `StatsConfigUtil` implementation is fixed to the null implementation
 in this fork, and usage statistics cannot be enabled through the normal runtime
 path.
 
-Windows release binaries are checked so that Mozc core runtime executables do
-not import common networking libraries such as `winhttp.dll`, `wininet.dll`, or
-`urlmon.dll`.
+**Data sent to local AI processes**
 
-On Windows and macOS, llama.cpp runs nagamochi locally. With model history
-enabled, recent commits and corrections also go to this local process.
-Private, incognito and password input disable reading and writing session history.
+- On Windows, Mitsume unified ranking sends candidate strings and, when
+  permitted, a limited amount of preceding text to a local worker over pipes.
+- On Windows and macOS, nagamochi correction uses llama.cpp. Depending on
+  the settings, it can also use temporary history of recent commits and
+  corrections and reference text saved in the settings. On Windows, the
+  scorer uses HTTP to reach the bundled `llama-server.exe` on `127.0.0.1`.
+  It selects a port at launch and authenticates requests with a fresh API key.
 
-In the Windows nagamochi configuration, `llama-server.exe` is used as a
-local-only inference server and is expected to bind to `127.0.0.1`. On Windows,
-the AI correction process communicates with the bundled `llama-server.exe` only
-through a localhost endpoint. This local HTTP endpoint is used as an internal
-process boundary for inference and is not intended for external network access.
-
-The localhost transport for AI correction is hardened so that it does not rely on a fixed
-endpoint, and internal requests include protection against accidental or stale
-local endpoint mismatches.
+**Input modes and learning**
 
 Correction feedback recording (A) stores only full-sequence local learning records such as
 the complete reading, the complete candidate, coarse context class,
@@ -1654,39 +1655,46 @@ Context used for feedback is reduced to a non-reversible class such as `empty`,
 `sensitive_like`. Segment-local or lexical-unit learning is intentionally not
 stored in the AI feedback TSV; safe local learning belongs to Mozc history.
 
-In Secret / Incognito mode, local inference remains enabled, but automatic
-feedback personalization is disabled. Stored feedback is not consulted for
-candidate ranking, session-level fast-path reuse, or feedback decisions, and
-no new `accepted`, `rejected`, or `accepted_rollback` feedback is persisted.
-Existing feedback is left intact and becomes available again after leaving
-Incognito mode.
+- **Mozkey Secret / Incognito mode** stops using saved correction feedback
+  for ranking, session fast paths and feedback decisions. It saves no new
+  feedback. Existing records remain available after you leave this mode.
+- **Windows private input** depends on the application reporting `IS_PRIVATE`
+  through TSF. The browser or window name alone cannot establish this.
+  With default learning settings, existing conversion history, suggestions
+  and correction feedback can still be used. Mozkey suppresses new persistent
+  history, feedback and learning from AI corrections for that input. If you
+  also enable Incognito mode, its restrictions apply too.
 
-On Windows, TSF `IS_PRIVATE` is treated as a privacy signal distinct from
-Mozkey Secret / Incognito mode. In environments such as Chrome Incognito,
-Edge InPrivate, and Firefox Private Browser that include `IS_PRIVATE` in the
-input scope, stored Mozc learning history (conversion and suggestion) and
-saved feedback remain readable, and local inference remains available.
-New persistent writes originating from that private input are suppressed for
-Mozc history, suggestion history, saved feedback, and AI-to-Mozc-history
-learning. Existing learning data is not deleted. `IS_PRIVATE` is also kept
-separate from password input scopes, whose existing protections remain in
-place.
+In both modes, Mozkey skips new Mitsume scoring requests for that input,
+stops reading and recording temporary nagamochi history and omits saved
+reference text. Eligible requests can still use nagamochi correction on the
+current input. Password fields have separate protections and also exclude
+Mitsume scoring and these additional sources of context.
 
-Additional release checks verify that Mozc core runtime binaries do not contain
-hard-deny telemetry, updater, crash-upload, or usage-statistics markers.
+**Input recovery and diagnostic logs on Windows**
 
-Generic URL-like markers such as `http://`, `https://`, and `googleapis.com`
-are reported for audit, but they are not treated as hard failures because they
-can come from manifests, XML namespaces, comments, license files, or library
-metadata.
+The Windows OSS client in this source tree keeps recent input in memory for
+session recovery. Recovery failures do not create or append to
+`query_of_death.log`. Older files are left in place. The affected diagnostic
+paths omit message bodies while retaining details such as command and error
+categories. Normal dictionary and learning settings are unchanged. Logs and
+crash dumps may still contain sensitive data. Avoid sharing them verbatim.
+
+**Checking offline operation on Windows**
+
+Static checks examine selected binaries for network DLL imports and strings
+associated with features such as telemetry. The local transport allowances
+for `winhttp.dll` and `ws2_32.dll` apply only to the specified scorer names.
+Generic URL strings are reported for review. Runtime destinations and
+effective outbound restrictions require separate verification.
 
 Building from source may require network access to download build dependencies.
 This is separate from runtime behavior of the installed IME.
 
-On Windows, the installer also adds outbound Windows Firewall block rules for
-Mozc runtime executables as an additional offline hardening layer. For
-nagamochi builds, the rules also cover `mozc_zenz_scorer.exe` and
-`llama-server.exe`. These rules are removed during uninstall.
+The existing Windows OSS installer is designed to add outbound Windows
+Firewall block rules for selected executables, including `mozc_zenz_scorer.exe`
+and `llama-server.exe`, and remove those rules on uninstall. Verify coverage
+of the actual installed paths and effective rules for each distribution.
 
 On macOS nagamochi builds, Mozc communicates with its scorer over a private
 per-user Unix-domain socket. The scorer contacts the packaged `llama-server`
@@ -1700,6 +1708,8 @@ also be distinguished from published release artifacts. See the
 
 See also:
 
+- [Windows security regression checks](docs/security/windows_security_checks.md)
+- [Reporting a security issue](SECURITY.md#english)
 - [Secure Offline Guarantee](docs/security/offline_guarantee.md)
 - [Secure Offline Release Checklist](docs/security/release_checklist.md)
 - [macOS offline audit contract](docs/security/macos_offline_audit.md)
@@ -1820,7 +1830,7 @@ Main features added in this fork
 - Splits the settings UI into **AI live correction** and **When to accept AI corrections**. Strict reading preservation and emoji suppression remain editable with automatic live correction disabled and also apply to manual AI invocations
 - **AI correction learning (conversion history)** offers optional recent session history (off by default). You can combine it with recording and reuse under **AI correction learning (accepted and rejected corrections)**. [Data retention and clearing](docs/design_doc/nagamochi.md)
 - Limits automatic reuse of stored AI feedback to full readings of at least 7 Unicode code points by default, to avoid over-applying learned preferences to short readings with many homophones and context-dependent interpretations. The threshold (1–20) and the gate can be configured; shorter readings are still recorded, and explicit manual hard blocks still apply
-- In Secret / Incognito mode, keeps local AI inference enabled while disabling AI feedback personalization; stored feedback is not reused or consulted for decisions, no new feedback is persisted, and existing feedback is left intact
+- In Secret / Incognito mode, eligible requests can still use nagamochi correction. Mozkey leaves stored correction feedback untouched, skips reuse and saves no new feedback.
 - Adds adaptive AI feedback auto-blocking. For the same full reading, context class, and correction value, auto-blocking activates only when both the minimum ordinary-reject count and the minimum reject percentage over accepted plus ordinary-rejected observations are met. For configurations without a saved value, auto-blocking defaults to enabled with a minimum of 1 rejection and 50%. Auto-blocking does not persist irreversible hard-reject rows; it is re-evaluated dynamically from the current settings and stored feedback.
 - Keeps evaluating an auto-blocked AI result as a hidden shadow observation. If the final committed value for the same reading matches that hidden AI value, accepted feedback is added so the entry can recover automatically once its reject percentage falls below the threshold. A different final value for the same reading adds an ordinary rejection; a changed final reading is neutral. Explicit hard rejects are not eligible for shadow recovery.
 - Stops reusing an AI feedback entry as a preferred candidate or live-correction fast path when ordinary rejected observations outnumber accepted observations for the same full reading, context class, and correction value. This is a neutral reject-count-dominant state, not a hard block, so it does not delete ordinary Mozc candidates or prevent newly produced AI corrections by itself.
@@ -2562,8 +2572,8 @@ correction**. It does not disable ordinary Mozc conversion or Mozc user-history
 learning, including the separate history-learning path for committed AI
 results.
 
-Secret / Incognito mode is an exception: local AI inference remains active,
-but AI feedback personalization stops both reading and writing. Stored
+In Secret / Incognito mode, eligible requests can still use nagamochi
+correction. AI feedback personalization stops reading and writing. Stored
 feedback is not applied to candidate ranking, the multi-segment live-correction
 fast path, or feedback decisions including auto-blocking, and no new feedback
 record is persisted. Leaving Incognito mode makes the existing, unmodified
@@ -3332,11 +3342,11 @@ Sound processing and playback are separated from input processing, using XAudio2
 
 On Windows, an input context whose TSF input scope includes `IS_PRIVATE` is
 handled as a private-input state distinct from Mozkey Secret / Incognito mode.
-In environments such as Chrome Incognito, Edge InPrivate, and Firefox Private
-Browser that report this scope, existing Mozc learning history and AI
-feedback can still contribute to conversion and ranking, and local AI
-inference continues to run, but new persistent learning originating from that
-private input is not stored.
+When a host such as Chrome Incognito, Edge InPrivate or Firefox Private
+Browsing reports this scope, existing Mozc history and AI feedback can
+still inform conversion and ranking if settings permit. Mozkey suppresses
+new persistent learning from that input. Eligible requests can still use
+nagamochi correction. Mozkey skips new Mitsume scoring requests.
 
 For the normal `DEFAULT_HISTORY` setting, the affected request is treated like
 `READ_ONLY`: existing history remains readable while new Mozc history and

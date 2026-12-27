@@ -123,6 +123,44 @@ TEST(TipSurroundingTextUtilTest, EmptySurroundingsRequireTrustedTsfReads) {
   }
 }
 
+TEST(TipSurroundingTextUtilTest,
+     SecurityS3MixedScopesRequireTwoFreshOrdinaryReads) {
+  TipSurroundingTextInfo generic;
+  generic.has_preceding_text = generic.has_following_text = true;
+  generic.has_selected_text = true;
+  generic.SetInputScopes({IS_TEXT});
+  TipSurroundingTextInfo extended = generic;
+  const auto verified = [&] {
+    return TipSurroundingTextUtil::VerifiedEmptySurroundings(generic, extended);
+  };
+  ASSERT_TRUE(verified());
+
+  // Keep the strings empty throughout. Both flags must survive a mixed
+  // scope, even when the host also supplies a normal scope.
+  generic.SetInputScopes({IS_TEXT, IS_PRIVATE, IS_PASSWORD});
+  extended.SetInputScopes({IS_PASSWORD, IS_PRIVATE, IS_TEXT});
+  for (const auto* info : {&generic, &extended}) {
+    EXPECT_TRUE(info->is_private_input_scope);
+    EXPECT_TRUE(info->is_password_input_scope);
+    EXPECT_TRUE(info->typing_sound_scope_blocked);
+    EXPECT_FALSE(info->local_lexicon_normal_input);
+  }
+  EXPECT_FALSE(verified());
+
+  // The two TSF reads can disagree during a transition. Missing scope
+  // clears the old flags but still cannot authorize empty context.
+  generic.SetInputScopes({});
+  EXPECT_FALSE(generic.is_private_input_scope);
+  EXPECT_FALSE(generic.is_password_input_scope);
+  EXPECT_FALSE(generic.local_lexicon_normal_input);
+  extended.SetInputScopes({IS_CHAT});
+  EXPECT_TRUE(extended.local_lexicon_normal_input);
+  EXPECT_FALSE(verified());
+  generic.SetInputScopes({IS_CHAT});
+  EXPECT_TRUE(generic.local_lexicon_normal_input);
+  EXPECT_TRUE(verified());
+}
+
 TEST(TipSurroundingTextUtilTest, ExplicitSelectionNeedsTsfProvenance) {
   TipSurroundingTextInfo info;
   EXPECT_FALSE(TipSurroundingTextUtil::HasExplicitlySelectedTextForReconversion(

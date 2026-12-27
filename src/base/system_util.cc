@@ -287,6 +287,13 @@ class LocalAppDataDirectoryCache {
 #endif  // _WIN32
 
 std::string UserProfileDirectoryImpl::GetUserProfileDirectory() const {
+#if defined(_WIN32) && defined(MOZKEY_TEST_PROFILE_ONLY)
+  // Test-only builds include host tools which run before GoogleTest and do
+  // not receive --log_dir. Never fall back to the installed user's profile.
+  const std::string dir = Environ::GetEnv("MOZKEY_TEST_PROFILE_DIR");
+  CHECK(!dir.empty() && FileUtil::DirectoryExists(dir).ok());
+  return dir;
+#else
   if constexpr (port::IsChromeos()) {
     // TODO(toka): Must use passed in user profile dir which passed in. If mojo
     // platform the user profile is determined on runtime.
@@ -361,6 +368,7 @@ std::string UserProfileDirectoryImpl::GetUserProfileDirectory() const {
 
 #endif  // Platforms
   }
+#endif  // _WIN32 && MOZKEY_TEST_PROFILE_ONLY
 }
 
 }  // namespace

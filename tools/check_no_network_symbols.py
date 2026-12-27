@@ -22,17 +22,21 @@ SRC_ROOT = ROOT / "src"
 # Bazel output.
 SCAN_ROOTS = [
     SRC_ROOT / "base",
+    SRC_ROOT / "client",
     SRC_ROOT / "config",
     SRC_ROOT / "converter",
     SRC_ROOT / "data_manager",
     SRC_ROOT / "dictionary",
     SRC_ROOT / "engine",
     SRC_ROOT / "gui",
+    SRC_ROOT / "mitsume",
+    SRC_ROOT / "ipc",
     SRC_ROOT / "prediction",
     SRC_ROOT / "protocol",
     SRC_ROOT / "renderer",
     SRC_ROOT / "rewriter",
     SRC_ROOT / "session",
+    SRC_ROOT / "server",
     SRC_ROOT / "storage",
     SRC_ROOT / "win32",
 ]
@@ -144,9 +148,9 @@ def line_number_of(text: str, index: int) -> int:
 def main() -> int:
     violations: list[str] = []
 
+    total = 0
     for scan_root in SCAN_ROOTS:
-        if not scan_root.exists():
-            continue
+        previous = total
 
         for path in scan_root.rglob("*"):
             if is_under_skipped_dir(path):
@@ -161,6 +165,7 @@ def main() -> int:
             if not is_target_file(path):
                 continue
 
+            total += 1
             rel = path.relative_to(ROOT).as_posix()
             allowed_patterns = ALLOWLIST.get(rel, set())
 
@@ -182,12 +187,16 @@ def main() -> int:
                         f"{pattern!r}. {reason}"
                     )
 
+        if total == previous:
+            violations.append(f"{scan_root.name}: no relevant sources found")
+
     if violations:
         print("[NO_NETWORK_SYMBOL_CHECK_FAILED]")
         for violation in violations:
             print(violation)
         return 1
 
+    print(f"Scanned {total} files under {len(SCAN_ROOTS)} source roots")
     print("[NO_NETWORK_SYMBOL_CHECK_PASSED]")
     return 0
 

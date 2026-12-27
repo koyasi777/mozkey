@@ -36,6 +36,16 @@ silently waive a failed gate. Review all affected platforms and configurations.
 
 These are useful starting points, not a complete enforcement matrix:
 
+- The [Windows regression checks](windows_security_checks.md) map synthetic
+  replay, logging and input transitions to SEC-010, SEC-018 and SEC-020.
+  See `tools/tests/test_mozkey_diagnostic_policy.py`, `src/client/client_test.cc`,
+  `src/session/session_test.cc` and `src/win32/tip/tip_surrounding_text_test.cc`.
+- For SEC-011, SEC-014 and SEC-019, `tools/check_windows_product_offline.py`
+  compares staged files and saved package records for supported layouts.
+  Verify installed files and runtime network behavior separately.
+- For SEC-002, SEC-016 and SEC-019, `tools/mozkey_sandbox_evidence.py`
+  compares supplied records for the same launch route and scenario. It
+  leaves missing observations unverified and performs no process inspection.
 - Windows offline: `tools/check_no_network_symbols.py`,
   `tools/check_no_network_imports.py`, `tools/check_no_network_strings.py`,
   `.github/workflows/secure-offline.yaml`.

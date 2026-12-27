@@ -177,13 +177,8 @@ bool SessionServer::Process(absl::string_view request, std::string* response) {
     return true;
   }
 
-  // Config requests and responses can contain private paths and custom tables.
-  if (command.input().has_config() || command.input().has_expected_config() ||
-      command.output().has_config()) {
-    MOZC_VLOG(2) << "Config command: " << command.input().type();
-  } else {
-    MOZC_VLOG(2) << command;
-  }
+  // Both ordinary and configuration requests can contain private text.
+  MOZC_VLOG(2) << "Session command: " << command.input().type();
 
   return true;
 }

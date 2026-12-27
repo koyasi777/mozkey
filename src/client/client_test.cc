@@ -29,6 +29,7 @@
 
 #include "client/client.h"
 
+#include <atomic>
 #include <cstdint>
 #include <memory>
 #include <string>
@@ -37,14 +38,23 @@
 
 #include "absl/container/flat_hash_map.h"
 #include "absl/log/log.h"
+#include "absl/log/log_entry.h"
+#include "absl/log/log_sink.h"
+#include "absl/log/log_sink_registry.h"
+#include "absl/status/status.h"
+#include "absl/status/statusor.h"
 #include "absl/strings/str_cat.h"
 #include "absl/strings/str_join.h"
 #include "absl/strings/str_split.h"
 #include "absl/strings/string_view.h"
+#include "absl/time/time.h"
 #include "base/const.h"
+#include "base/file_util.h"
 #include "base/number_util.h"
 #include "base/strings/assign.h"
+#include "base/system_util.h"
 #include "base/version.h"
+#include "base/vlog.h"
 #include "client/character_renderability.h"
 #include "client/client_interface.h"
 #include "composer/key_parser.h"
@@ -1125,6 +1135,179 @@ TEST_F(ClientTest, NoInitRequestForSvsJapaneseTest) {
       input.request().decoder_experiment_params().variation_character_types() &
       commands::DecoderExperimentParams::SVS_JAPANESE);
 }
+
+#if defined(_WIN32) && !defined(GOOGLE_JAPANESE_INPUT_BUILD)
+namespace {
+
+// Only retain observations about synthetic markers, never the log text.
+class PlaybackLogProbe final : public absl::LogSink {
+ public:
+  PlaybackLogProbe() {
+    absl::AddLogSink(this);
+    mozc::internal::SetConfigVLogLevel(2);
+  }
+  ~PlaybackLogProbe() override {
+    mozc::internal::SetConfigVLogLevel(old_level_);
+    absl::RemoveLogSink(this);
+  }
+  void Send(const absl::LogEntry& entry) override {
+    Inspect(entry.text_message());
+  }
+  void Inspect(absl::string_view text) {
+    if (text.find("S1_CANARY_") != absl::string_view::npos) exposed = true;
+    if (text.find("Playback failed.") != absl::string_view::npos) error = true;
+    if (text.find("Response type: ") != absl::string_view::npos) verbose = true;
+  }
+
+  std::atomic<bool> exposed{false};
+  std::atomic<bool> error{false};
+  std::atomic<bool> verbose{false};
+
+ private:
+  const int old_level_ = mozc::internal::GetVLogLevel();
+};
+
+// Accept 'a', invalidate the session on 'b', fail replay of 'a', then
+// complete or fail the retry of 'b'. Route by command, not IPC call index.
+class PlaybackFaultFactory final : public IPCClientFactoryMock {
+ public:
+  using IPCClientFactoryMock::NewClient;
+  std::unique_ptr<IPCClientInterface> NewClient(absl::string_view,
+                                                 absl::string_view) override {
+    return std::make_unique<Connection>(*this);
+  }
+  bool fail_retry = true;
+  std::string sent;
+
+ private:
+  class Connection final : public IPCClientMock {
+   public:
+    explicit Connection(PlaybackFaultFactory& factory)
+        : IPCClientMock(&factory), factory_(factory) {
+      set_connection(true);
+      set_server_protocol_version(IPC_PROTOCOL_VERSION);
+    }
+    bool Call(absl::string_view request, std::string* response,
+              absl::Duration) override {
+      commands::Input input;
+      if (!input.ParseFromString(request)) return false;
+      commands::Output output;
+      if (input.type() == commands::Input::CREATE_SESSION) ++factory_.session_;
+      output.set_id(factory_.session_);
+      if (input.type() == commands::Input::SEND_KEY) {
+        const auto key = static_cast<char>(input.key().key_code());
+        factory_.sent.push_back(key);
+        EXPECT_EQ(input.id(), factory_.session_);
+        EXPECT_EQ(input.key().key_string(), "S1_CANARY_reading");
+        EXPECT_EQ(input.context().preceding_text(), "S1_CANARY_context");
+        EXPECT_EQ(input.context().following_text(), "S1_CANARY_following");
+        if (factory_.session_ == 1 && key == 'b') {
+          output.set_id(0);
+        } else if (factory_.session_ == 2 &&
+                   (key == 'a' || factory_.fail_retry)) {
+          return false;
+        } else {
+          output.set_consumed(true);
+          output.mutable_all_candidate_words()->add_candidates()->set_value(
+              "S1_CANARY_candidate");
+          if (key == 'b') {
+            output.mutable_result()->set_type(commands::Result::STRING);
+            output.mutable_result()->set_value("S1_CANARY_result");
+          }
+        }
+      }
+      if (input.type() == commands::Input::SET_CONFIG) {
+        EXPECT_EQ(input.config().nagamochi_reference_text(),
+                  "S1_CANARY_reference");
+        *output.mutable_config() = input.config();
+      }
+      return output.SerializeToString(response);
+    }
+
+   private:
+    PlaybackFaultFactory& factory_;
+  };
+  uint64_t session_ = 0;
+};
+
+class PlaybackPrivacyTest : public testing::TestWithTempUserProfile {
+ protected:
+  void ExerciseRetry(bool fail_retry) {
+    PlaybackFaultFactory factory;
+    factory.fail_retry = fail_retry;
+    Client client;
+    client.SetIPCClientFactory(&factory);
+    auto launcher = std::make_unique<TestServerLauncher>(&factory);
+    launcher->set_start_server_result(true);
+    client.SetServerLauncher(std::move(launcher));
+    PlaybackLogProbe logs;
+    // Exercise the detector without printing even a synthetic control.
+    logs.Inspect("prefix S1_CANARY_positive suffix");
+    ASSERT_TRUE(logs.exposed.exchange(false));
+    commands::Context context;
+    context.set_is_private_input(true);
+    context.set_preceding_text("S1_CANARY_context");
+    context.set_following_text("S1_CANARY_following");
+    commands::KeyEvent key;
+    key.set_key_code('a');
+    key.set_key_string("S1_CANARY_reading");
+    commands::Output output;
+    ASSERT_TRUE(client.SendKeyWithContext(key, context, &output));
+    ASSERT_EQ(output.all_candidate_words().candidates_size(), 1);
+    EXPECT_EQ(output.all_candidate_words().candidates(0).value(),
+              "S1_CANARY_candidate");
+    config::Config cfg;
+    cfg.set_nagamochi_reference_text("S1_CANARY_reference");
+    ASSERT_TRUE(client.SetConfig(cfg));
+    std::vector<commands::Input> history;
+    ClientTestPeer(client).GetHistoryInputs(&history);
+    ASSERT_EQ(history.size(), 1);
+    key.set_key_code('b');
+    EXPECT_EQ(client.SendKeyWithContext(key, context, &output), !fail_retry);
+    EXPECT_EQ(factory.sent, "abab");
+    if (!fail_retry) {
+      EXPECT_EQ(output.result().value(), "S1_CANARY_result");
+    }
+    ClientTestPeer(client).GetHistoryInputs(&history);
+    EXPECT_TRUE(history.empty());
+    EXPECT_FALSE(logs.exposed.load());
+    // release_build strips logging. Check positive controls in opt and debug.
+#if !defined(ABSL_MIN_LOG_LEVEL) || ABSL_MIN_LOG_LEVEL <= 2
+    EXPECT_TRUE(logs.error.load());
+#endif
+#if !defined(ABSL_MIN_LOG_LEVEL) || ABSL_MIN_LOG_LEVEL <= 0
+    EXPECT_TRUE(logs.verbose.load());
+#endif
+  }
+};
+
+TEST_F(PlaybackPrivacyTest, SecurityS1FailedRetryDoesNotCreateSnapshot) {
+  const std::string path = FileUtil::JoinPath(
+      SystemUtil::GetUserProfileDirectory(), "query_of_death.log");
+  ASSERT_TRUE(absl::IsNotFound(FileUtil::FileExists(path)));
+  ExerciseRetry(/*fail_retry=*/true);
+  EXPECT_TRUE(absl::IsNotFound(FileUtil::FileExists(path)));
+}
+
+TEST_F(PlaybackPrivacyTest, SecurityS1FailedRetryPreservesExistingSnapshot) {
+  const std::string path = FileUtil::JoinPath(
+      SystemUtil::GetUserProfileDirectory(), "query_of_death.log");
+  ASSERT_TRUE(absl::IsNotFound(FileUtil::FileExists(path)));
+  ASSERT_TRUE(FileUtil::SetContents(path, "synthetic sentinel").ok());
+  ExerciseRetry(/*fail_retry=*/true);
+  const auto bytes = FileUtil::GetContents(path);
+  ASSERT_TRUE(bytes.ok());
+  EXPECT_EQ(*bytes, "synthetic sentinel");
+}
+
+TEST_F(PlaybackPrivacyTest, SecurityS1SuccessfulRetryPreservesCommit) {
+  ExerciseRetry(/*fail_retry=*/false);
+  EXPECT_TRUE(absl::IsNotFound(FileUtil::FileExists(FileUtil::JoinPath(
+      SystemUtil::GetUserProfileDirectory(), "query_of_death.log"))));
+}
+
+}  // namespace
+#endif  // Windows OSS
 
 class SessionPlaybackTestServerLauncher : public ServerLauncherInterface {
  public:
