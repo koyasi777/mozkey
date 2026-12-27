@@ -579,6 +579,22 @@ message Context {
   // fallback or failed read. This does not change Zenz fallback semantics.
   optional bool verified_empty_surroundings = 1009 [default = false];
 
+  // Per-key Mitsume eligibility from the generic TSF read. Never authorizes
+  // use of the extended AI context. An empty prefix observed during preedit
+  // can validate a later key but cannot authorize a new composition.
+  // Absent means the legacy empty-context convention above applies.
+  enum MitsumeContextPolicy {
+    MITSUME_BLOCKED = 0;
+    MITSUME_ALLOWED = 1;
+    MITSUME_CONTINUATION_ONLY = 2;
+  }
+  optional MitsumeContextPolicy mitsume_context_policy = 1010;
+
+  // With explicit MITSUME_BLOCKED only: permit Session to check an empty
+  // start and exact visible preedit for scoring without document context.
+  // Does not authorize surrounding text, learning or AI correction.
+  optional bool mitsume_preedit_only = 1013 [default = false];
+
   // If this is true, suggestion feature is disabled regardless the
   // configuration.  If this is false, suggestion feature is followed
   // by the user's configuration.  If you want to omit interim

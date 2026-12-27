@@ -106,7 +106,8 @@ class SurroudingTextUpdater final : public TipComImplements<ITfEditSession> {
       // text. This avoids relying on the asynchronous focus-scope cache.
       std::vector<InputScope> input_scopes;
       if (SUCCEEDED(TipRangeUtil::GetInputScopes(
-              selected_range.get(), edit_cookie, &input_scopes))) {
+              selected_range.get(), edit_cookie, &input_scopes,
+              &result_.scope_value_read_failed))) {
         result_.SetInputScopes(input_scopes);
         if (result_.is_password_input_scope) {
           return S_OK;
@@ -475,9 +476,13 @@ bool TipSurroundingText::DeletePrecedingText(
 
 void TipSurroundingTextInfo::SetInputScopes(
     const std::vector<InputScope>& input_scopes) {
-  // GetInputScopes can return S_OK with no scope property. This is enough
-  // to leave typing sounds alone, but cannot attest an empty context.
   const bool sensitive = HasSensitiveOrUnsupportedScope(input_scopes);
+  if (sensitive) {
+    scope_status = ScopeStatus::kRestricted;
+  } else {
+    scope_status = input_scopes.empty() ? ScopeStatus::kUnspecified
+                                        : ScopeStatus::kOrdinary;
+  }
   typing_sound_scope_blocked = sensitive;
   allows_empty_context = !input_scopes.empty() && !sensitive;
   // Missing or ambiguous scopes cannot authorize local dictionary access.
@@ -489,6 +494,38 @@ void TipSurroundingTextInfo::SetInputScopes(
       TipSurroundingTextUtil::ContainsPrivateInputScope(input_scopes);
   is_password_input_scope =
       TipSurroundingTextUtil::ContainsPasswordInputScope(input_scopes);
+}
+
+bool TipSurroundingTextInfo::CanCheckMitsumePreedit(
+    const std::vector<InputScope>& cached_scopes) const {
+  if (!scope_value_read_failed || scope_status != ScopeStatus::kUnavailable ||
+      used_legacy_imm32_fallback || is_password_input_scope ||
+      is_private_input_scope || HasSensitiveOrUnsupportedScope(cached_scopes) ||
+      !has_selected_text || !selected_text.empty() || !has_following_text ||
+      !following_text.empty() || !has_preceding_text) {
+    return false;
+  }
+  // Require an empty start. During our own composition Session must match
+  // the whole preceding string against the previous visible preedit.
+  return in_composition ? !preceding_text.empty() : preceding_text.empty();
+}
+
+bool TipSurroundingTextInfo::AllowsMitsume() const {
+  if (used_legacy_imm32_fallback || !has_preceding_text ||
+      is_private_input_scope || is_password_input_scope ||
+      scope_status == ScopeStatus::kUnavailable ||
+      scope_status == ScopeStatus::kRestricted) {
+    return false;
+  }
+  // During composition the selection can include our own preedit. The
+  // server must already have an eligible start and match the displayed text.
+  if (in_composition) return true;
+  const bool no_selection = has_selected_text && selected_text.empty();
+  if (scope_status == ScopeStatus::kUnspecified && !no_selection) return false;
+  if (!preceding_text.empty()) return true;
+  // A blank start requires a successful generic read, including the empty
+  // selection. No separate AI read or explicit InputScope is necessary.
+  return has_following_text && (!following_text.empty() || no_selection);
 }
 
 bool TipSurroundingTextUtil::VerifiedEmptySurroundings(

@@ -2795,6 +2795,21 @@ bool Session::SendKey(commands::Command* command) {
   // Compare before editing. Only the frozen prefix can enter the query.
   preceding_includes_preedit_ = false;
   const auto& now = command->input().context();
+  // A later clean key still contains the reading of a vetoed key. Revoke
+  // only Mitsume eligibility until the next composition captures a new start.
+  if ((context_->state() == ImeContext::COMPOSITION ||
+       context_->state() == ImeContext::CONVERSION) &&
+      context_->client_context().has_mitsume_context_policy() &&
+      (now.is_private_input() ||
+       now.input_field_type() != commands::Context::NORMAL ||
+       (now.has_mitsume_context_policy() &&
+        now.mitsume_context_policy() == commands::Context::MITSUME_BLOCKED &&
+        !now.mitsume_preedit_only()))) {
+    auto* start = context_->mutable_client_context();
+    start->clear_mitsume_preedit_only();
+    start->set_mitsume_context_policy(commands::Context::MITSUME_BLOCKED);
+    DiscardMitsume();
+  }
   const auto& cfg = context_->GetConfig();
   const bool live = context_->state() == ImeContext::CONVERSION &&
                     IsLiveCompositionConversion();
@@ -6058,6 +6073,29 @@ void Session::AttachDelayedLiveConversionCallback(
   callback->set_delay_millisec(delay);
 }
 
+namespace {
+bool IsMitsumePreeditSnapshot(const commands::Context& ctx) {
+  return ctx.mitsume_preedit_only() && ctx.has_mitsume_context_policy() &&
+         ctx.mitsume_context_policy() == commands::Context::MITSUME_BLOCKED &&
+         ctx.has_preceding_text() && ctx.has_following_text() &&
+         ctx.following_text().empty() && !ctx.local_lexicon_normal_input() &&
+         !ctx.verified_empty_surroundings();
+}
+
+// Compatibility for older Windows clients and IMK. The old wire format
+// also used two explicit empty AI fields for a platform veto (e.g. IMM32).
+bool LegacyMitsumeContextAllowed(const commands::Context& ctx,
+                                 const commands::Context& start) {
+  if (!ctx.has_zenz_preceding_text() || !ctx.zenz_preceding_text().empty() ||
+      !ctx.has_zenz_following_text() || !ctx.zenz_following_text().empty()) {
+    return true;
+  }
+  return ctx.verified_empty_surroundings() && ctx.has_preceding_text() &&
+         ctx.preceding_text().empty() && ctx.following_text().empty() &&
+         start.preceding_text().empty();
+}
+}  // namespace
+
 bool Session::CanUseMitsume(const commands::Input& input) const {
   const auto& cfg = context_->GetConfig();
   const auto& local = input.config();
@@ -6096,20 +6134,38 @@ bool Session::CanUseMitsume(const commands::Input& input) const {
   const bool delayed =
       input.type() == commands::Input::SEND_COMMAND &&
       input.command().type() == commands::SessionCommand::APPLY_LIVE_CONVERSION;
-  const auto unavailable = [&client](const commands::Context& ctx) {
-    if (!ctx.has_zenz_preceding_text() || !ctx.zenz_preceding_text().empty() ||
-        !ctx.has_zenz_following_text() || !ctx.zenz_following_text().empty()) {
+  if (client.mitsume_preedit_only() || now.mitsume_preedit_only()) {
+    if (!IsMitsumePreeditSnapshot(client) || !client.preceding_text().empty()) {
       return false;
     }
-    // An explicit double empty is also used for a platform veto (e.g.
-    // IMM32). Check each snapshot independently. A verified empty range
-    // must never authorize sending text from a different snapshot.
-    return !ctx.verified_empty_surroundings() || !ctx.has_preceding_text() ||
-           !ctx.preceding_text().empty() || !ctx.following_text().empty() ||
-           !client.preceding_text().empty();
-  };
-  if (!client.has_preceding_text() || unavailable(client) || unavailable(now) ||
-      (!delayed && !now.has_preceding_text()) ||
+    if (delayed) {
+      // A timer can only consume a previously submitted, matching ticket.
+      return cfg.use_live_conversion() && !now.has_mitsume_context_policy() &&
+             !now.mitsume_preedit_only() && !now.has_preceding_text() &&
+             !now.has_following_text() && !now.local_lexicon_normal_input() &&
+             !now.verified_empty_surroundings();
+    }
+    // The first physical key alone is insufficient. With an empty frozen
+    // prefix MatchesPreeditContext requires exact equality with the display.
+    return input.type() == commands::Input::SEND_KEY && input.has_key() &&
+           IsMitsumePreeditSnapshot(now) && !now.preceding_text().empty() &&
+           preceding_includes_preedit_;
+  }
+  if (client.has_mitsume_context_policy()) {
+    // Only the initial generic read can authorize scoring. Do not switch
+    // protocols mid-composition or grant access from a timer or a preedit.
+    if (client.mitsume_context_policy() != commands::Context::MITSUME_ALLOWED ||
+        (!delayed && !now.has_mitsume_context_policy()) ||
+        (now.has_mitsume_context_policy() &&
+         now.mitsume_context_policy() == commands::Context::MITSUME_BLOCKED)) {
+      return false;
+    }
+  } else if (now.has_mitsume_context_policy() ||
+             !LegacyMitsumeContextAllowed(client, client) ||
+             !LegacyMitsumeContextAllowed(now, client)) {
+    return false;
+  }
+  if (!client.has_preceding_text() || (!delayed && !now.has_preceding_text()) ||
       (now.has_preceding_text() &&
        now.preceding_text() != client.preceding_text() &&
        (delayed || !preceding_includes_preedit_)))
@@ -6138,7 +6194,11 @@ std::optional<mitsume::Query> Session::MitsumeQuery(
   context.preceding_text = client.preceding_text();
   context.left_max_chars = mitsume::kMaxLeftContext;
   return mitsume::Query{
-      reading, zenz_context_assembler_.Assemble(context).left.prompt_context, {},
+      reading,
+      client.mitsume_preedit_only()
+          ? std::string()
+          : zenz_context_assembler_.Assemble(context).left.prompt_context,
+      {},
       cfg.mitsume_model() == config::Config::MITSUME_MEDIUM
           ? mitsume::Model::kMedium : mitsume::Model::kNano};
 }

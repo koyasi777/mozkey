@@ -72,7 +72,8 @@ constexpr GUID kGuidAttrIdTextOrientation = {
     {0x8b, 0x52, 0x96, 0xf8, 0x78, 0x30, 0x3f, 0xfb}};
 
 HRESULT GetReadOnlyAppProperty(ITfRange* range, TfEditCookie read_cookie,
-                               const GUID& guid, VARIANT* variant_addr) {
+                               const GUID& guid, VARIANT* variant_addr,
+                               bool* value_read_failed = nullptr) {
   HRESULT result = S_OK;
   wil::com_ptr_nothrow<ITfContext> context;
   result = range->GetContext(&context);
@@ -90,6 +91,7 @@ HRESULT GetReadOnlyAppProperty(ITfRange* range, TfEditCookie read_cookie,
   }
 
   result = readonly_property->GetValue(read_cookie, range, variant_addr);
+  if (value_read_failed) *value_read_failed = (result == E_FAIL);
   if (FAILED(result)) {
     return result;
   }
@@ -199,7 +201,9 @@ HRESULT TipRangeUtil::GetText(ITfRange* range, TfEditCookie edit_cookie,
 }
 
 HRESULT TipRangeUtil::GetInputScopes(ITfRange* range, TfEditCookie read_cookie,
-                                     std::vector<InputScope>* input_scopes) {
+                                     std::vector<InputScope>* input_scopes,
+                                     bool* value_read_failed) {
+  if (value_read_failed) *value_read_failed = false;
   if (input_scopes == nullptr) {
     return E_FAIL;
   }
@@ -207,23 +211,35 @@ HRESULT TipRangeUtil::GetInputScopes(ITfRange* range, TfEditCookie read_cookie,
 
   wil::unique_variant variant;
   HRESULT result = GetReadOnlyAppProperty(
-      range, read_cookie, kGuidPropInputscope, variant.reset_and_addressof());
+      range, read_cookie, kGuidPropInputscope, variant.reset_and_addressof(),
+      value_read_failed);
   if (FAILED(result)) {
     return result;
   }
-  if (variant.vt != VT_UNKNOWN) {
+  // A host may omit the property. Do not conflate an unexpected property
+  // type or an invalid interface with a successfully read empty scope list.
+  if (variant.vt == VT_EMPTY) {
     return S_OK;
+  }
+  if (variant.vt != VT_UNKNOWN || variant.punkVal == nullptr) {
+    return E_UNEXPECTED;
   }
 
   auto input_scope = ComQuery<ITfInputScope>(variant.punkVal);
+  if (!input_scope) {
+    return E_NOINTERFACE;
+  }
   InputScope* input_scopes_buffer = nullptr;
   UINT num_input_scopes = 0;
   result = input_scope->GetInputScopes(&input_scopes_buffer, &num_input_scopes);
   if (FAILED(result)) {
     return result;
   }
-  input_scopes->assign(input_scopes_buffer,
-                       input_scopes_buffer + num_input_scopes);
+  if (num_input_scopes != 0) {
+    if (input_scopes_buffer == nullptr) return E_UNEXPECTED;
+    input_scopes->assign(input_scopes_buffer,
+                         input_scopes_buffer + num_input_scopes);
+  }
   ::CoTaskMemFree(input_scopes_buffer);
   return S_OK;
 }

@@ -1126,6 +1126,9 @@ class SessionTest : public testing::TestWithTempUserProfile {
           if (key == "あい") {
             add("愛");
             add("藍");
+          } else if (key == "しゃしんをとる") {
+            add("写真を取る");
+            add("写真を撮る");
           } else if (key == "きかん") {
             add("期間");
             add("機関");
@@ -16827,8 +16830,14 @@ class FakeMitsumeWorker final : public mitsume::Worker {
     EXPECT_EQ(active, ticket);
     active = 0;
     if (!ready) return nullptr;
-    const std::string best = last.reading == "あい" ? "藍" :
-                             last.left == "食事に使う" ? "箸" : "橋";
+    std::string best;
+    if (last.reading == "あい") {
+      best = "藍";
+    } else if (last.reading == "しゃしんをとる") {
+      best = "写真を撮る";
+    } else {
+      best = last.left == "食事に使う" ? "箸" : "橋";
+    }
     auto scores = std::make_shared<mitsume::Evidence>();
     scores->reading = last.reading;
     scores->surfaces = last.surfaces;
@@ -16939,6 +16948,287 @@ class MitsumeEditTest : public SessionTest {
   commands::Command command_;
   std::unique_ptr<Session> session_;
 };
+
+TEST_F(MitsumeEditTest, TsfBlankStartRanksOnFirstSpaceWithoutLiveConversion) {
+  Init(/*live=*/false);
+  ctx_.set_preceding_text("");
+  ctx_.set_following_text("");
+  ctx_.set_mitsume_context_policy(commands::Context::MITSUME_ALLOWED);
+  Type("s");
+
+  // Some hosts exclude the entire composition from the reported left context.
+  ctx_.set_mitsume_context_policy(commands::Context::MITSUME_CONTINUATION_ONLY);
+  Type("hashinwotoru");
+  ASSERT_NE(worker_->active, 0);
+  EXPECT_EQ(worker_->last.reading, "しゃしんをとる");
+  EXPECT_TRUE(worker_->last.left.empty());
+  EXPECT_EQ(worker_->takes, 0);
+  const auto submitted = worker_->submits;
+  KeyPress(Key::SPACE);
+  EXPECT_EQ(worker_->submits, submitted);
+  EXPECT_EQ(worker_->takes, 1);
+  EXPECT_NE(worker_->last_deadline, mitsume::Worker::Deadline{});
+  EXPECT_SINGLE_SEGMENT("写真を撮る", command_);
+}
+
+TEST_F(MitsumeEditTest, TsfBlankStartWithVisiblePreeditAnd200msLiveDelay) {
+  Init(/*live=*/true, /*delay=*/200);
+  cfg_.set_use_zenz_live_correction(true);
+  cfg_.set_use_zenz_live_correction_right_context(true);
+  // Request the extended context but isolate the initial ranking.
+  cfg_.set_zenz_live_correction_min_key_length(12);
+  cfg_.set_defer_live_conversion_display_until_zenz_result(false);
+  session_->SetConfig(cfg_);
+  ctx_.set_preceding_text("");
+  ctx_.set_following_text("");
+  ctx_.set_mitsume_context_policy(commands::Context::MITSUME_ALLOWED);
+  ctx_.set_zenz_preceding_text("");
+  ctx_.set_zenz_following_text("");
+
+  // A caret after the visible preedit includes the previous display in
+  // preceding_text. It must never become part of the model's left context.
+  for (const char key : std::string("shashinwotoru")) {
+    Type(std::string(1, key));
+    std::string shown;
+    for (const auto& segment : command_.output().preedit().segment()) {
+      shown += segment.value();
+    }
+    ASSERT_FALSE(shown.empty());
+    ctx_.set_preceding_text(shown);
+    ctx_.clear_zenz_preceding_text();
+    ctx_.clear_zenz_following_text();
+  }
+  ASSERT_NE(worker_->active, 0);
+  EXPECT_EQ(worker_->last.reading, "しゃしんをとる");
+  EXPECT_TRUE(worker_->last.left.empty());
+  EXPECT_EQ(worker_->takes, 0);
+  ASSERT_TRUE(command_.output().has_callback());
+  const auto callback = command_.output().callback();
+  EXPECT_EQ(callback.delay_millisec(), 200);
+  ASSERT_EQ(callback.session_command().type(),
+            commands::SessionCommand::APPLY_LIVE_CONVERSION);
+  Fire(callback.session_command());
+  EXPECT_EQ(worker_->takes, 1);
+  EXPECT_SINGLE_SEGMENT("写真を撮る", command_);
+}
+
+commands::Context MitsumePreeditOnlyStart() {
+  auto ctx = MitsumeContext();
+  ctx.set_mitsume_context_policy(commands::Context::MITSUME_BLOCKED);
+  ctx.set_mitsume_preedit_only(true);
+  ctx.set_preceding_text("");
+  ctx.set_following_text("");
+  return ctx;
+}
+
+std::string MitsumeDisplayedPreedit(const commands::Command& command) {
+  std::string shown;
+  for (const auto& segment : command.output().preedit().segment()) {
+    shown += segment.value();
+  }
+  return shown;
+}
+
+TEST_F(SessionTest, MitsumePreeditOnlyRanksWithEmptyContext) {
+  for (bool live : {false, true}) {
+    for (bool ai : {false, true}) {
+      for (const std::string keys : {"ai", "shashinwotoru"}) {
+        SCOPED_TRACE(live);
+        SCOPED_TRACE(ai);
+        SCOPED_TRACE(keys);
+        MockEngine engine;
+        auto converter = CreateMitsumeConverter(&engine);
+        auto worker = std::make_shared<FakeMitsumeWorker>();
+        Session session(engine, worker);
+        InitSessionToPrecomposition(&session);
+        auto cfg = MitsumeConfig(live);
+        cfg.set_mitsume_model(config::Config::MITSUME_MEDIUM);
+        cfg.set_live_conversion_delay_msec(200);
+        cfg.set_use_zenz_live_correction(ai);
+        cfg.set_use_zenz_live_correction_right_context(true);
+        // Exercise the acquisition settings without a subsequent AI rewrite.
+        cfg.set_zenz_live_correction_min_key_length(12);
+        cfg.set_defer_live_conversion_display_until_zenz_result(false);
+        session.SetConfig(cfg);
+        session.SetKeyMapManager(std::make_shared<keymap::KeyMapManager>(cfg));
+        auto ctx = MitsumePreeditOnlyStart();
+        if (ai) {
+          ctx.set_zenz_preceding_text("");
+          ctx.set_zenz_following_text("");
+        }
+        commands::Command command;
+        for (const char key : keys) {
+          InsertCharacterCharsWithContext(std::string(1, key), ctx, &session,
+                                          &command);
+          if (ctx.preceding_text().empty()) EXPECT_EQ(worker->submits, 0);
+          EXPECT_TRUE(worker->last.left.empty());
+          ctx.set_preceding_text(MitsumeDisplayedPreedit(command));
+          ASSERT_FALSE(ctx.preceding_text().empty());
+          ctx.clear_zenz_preceding_text();
+          ctx.clear_zenz_following_text();
+        }
+        ASSERT_NE(worker->active, 0);
+        EXPECT_EQ(worker->last.reading, keys == "ai" ? "あい" : "しゃしんをとる");
+        EXPECT_EQ(worker->takes, 0);
+        const auto submits = worker->submits;
+        if (live) {
+          ASSERT_TRUE(command.output().has_callback());
+          const auto callback = command.output().callback();
+          EXPECT_EQ(callback.delay_millisec(), 200);
+          ASSERT_EQ(callback.session_command().type(),
+                    commands::SessionCommand::APPLY_LIVE_CONVERSION);
+          command.Clear();
+          auto* in = command.mutable_input();
+          in->set_type(commands::Input::SEND_COMMAND);
+          *in->mutable_command() = callback.session_command();
+          in->mutable_context()->set_revision(ctx.revision());
+          ASSERT_TRUE(session.SendCommand(&command));
+        } else {
+          ASSERT_TRUE(MitsumeSpace(ctx, &session, &command));
+        }
+        EXPECT_EQ(worker->submits, submits);
+        EXPECT_EQ(worker->takes, 1);
+        EXPECT_SINGLE_SEGMENT(keys == "ai" ? "藍" : "写真を撮る", command);
+      }
+    }
+  }
+}
+
+TEST_F(SessionTest, MitsumePreeditOnlyRejectsInvalidSnapshots) {
+  using Context = commands::Context;
+  for (int scenario = 0; scenario < 16; ++scenario) {
+    SCOPED_TRACE(scenario);
+    MockEngine engine;
+    auto converter = CreateMitsumeConverter(&engine);
+    auto worker = std::make_shared<FakeMitsumeWorker>();
+    Session session(engine, worker);
+    InitSessionToPrecomposition(&session);
+    auto cfg = MitsumeConfig();
+    session.SetConfig(cfg);
+    session.SetKeyMapManager(std::make_shared<keymap::KeyMapManager>(cfg));
+    auto start = MitsumePreeditOnlyStart();
+    auto next = start;
+    next.set_preceding_text("あ");
+    switch (scenario) {
+      case 0: start.clear_mitsume_preedit_only(); break;
+      case 1: start.clear_preceding_text(); break;
+      case 2: start.set_preceding_text("左"); break;
+      case 3: start.clear_following_text(); break;
+      case 4: start.set_following_text("右"); break;
+      case 5: start.set_is_private_input(true); break;
+      case 6: next.clear_mitsume_preedit_only(); break;
+      case 7: next.clear_mitsume_context_policy(); break;
+      case 8: next.set_mitsume_context_policy(Context::MITSUME_ALLOWED); break;
+      case 9: next.set_preceding_text(""); break;
+      case 10: next.set_preceding_text("左あ"); break;
+      case 11: next.clear_following_text(); break;
+      case 12: next.set_following_text("右"); break;
+      case 13: next.set_revision(start.revision() + 1); break;
+      case 14: next.set_is_private_input(true); break;
+      case 15: next.set_input_field_type(Context::PASSWORD); break;
+    }
+    commands::Command command;
+    InsertCharacterCharsWithContext("a", start, &session, &command);
+    EXPECT_EQ(worker->submits, 0);
+    InsertCharacterCharsWithContext("i", next, &session, &command);
+    EXPECT_EQ(worker->submits, 0);
+  }
+}
+
+TEST_F(SessionTest, MitsumePreeditVetoSurvivesLaterKeys) {
+  for (int scenario = 0; scenario < 4; ++scenario) {
+    SCOPED_TRACE(scenario);
+    MockEngine engine;
+    auto converter = CreateMitsumeConverter(&engine);
+    auto worker = std::make_shared<FakeMitsumeWorker>();
+    Session session(engine, worker);
+    InitSessionToPrecomposition(&session);
+    auto cfg = MitsumeConfig(/*live=*/false);
+    cfg.set_mitsume_model(config::Config::MITSUME_MEDIUM);
+    session.SetConfig(cfg);
+    session.SetKeyMapManager(std::make_shared<keymap::KeyMapManager>(cfg));
+
+    commands::Command command;
+    auto ctx = MitsumePreeditOnlyStart();
+    if (scenario >= 2) {
+      ctx.clear_mitsume_preedit_only();
+      ctx.set_mitsume_context_policy(commands::Context::MITSUME_ALLOWED);
+    }
+    InsertCharacterCharsWithContext("h", ctx, &session, &command);
+    auto veto = ctx;
+    veto.set_preceding_text(MitsumeDisplayedPreedit(command));
+    ASSERT_FALSE(veto.preceding_text().empty());
+    if (scenario % 2 == 0) {
+      veto.set_mitsume_context_policy(commands::Context::MITSUME_BLOCKED);
+      veto.clear_mitsume_preedit_only();
+    } else {
+      veto.set_is_private_input(true);
+    }
+    InsertCharacterCharsWithContext("a", veto, &session, &command);
+    ASSERT_EQ(worker->submits, 0);
+
+    // The remaining keys match the display and the original focus revision.
+    // The reading still contains input from the intervening vetoed key.
+    for (const char key : std::string("shi")) {
+      ctx.set_preceding_text(MitsumeDisplayedPreedit(command));
+      ASSERT_FALSE(ctx.preceding_text().empty());
+      InsertCharacterCharsWithContext(std::string(1, key), ctx, &session,
+                                      &command);
+      EXPECT_EQ(worker->submits, 0);
+    }
+    EXPECT_EQ(session.context().composer().GetQueryForConversion(), "はし");
+    EXPECT_EQ(worker->active, 0);
+
+    // A fresh composition at the same focus can be scored again.
+    ASSERT_TRUE(SendCommand(commands::SessionCommand::RESET_CONTEXT, &session,
+                            &command));
+    ctx = MitsumePreeditOnlyStart();
+    InsertCharacterCharsWithContext("a", ctx, &session, &command);
+    ctx.set_preceding_text(MitsumeDisplayedPreedit(command));
+    ASSERT_FALSE(ctx.preceding_text().empty());
+    InsertCharacterCharsWithContext("i", ctx, &session, &command);
+    ASSERT_NE(worker->active, 0);
+    EXPECT_EQ(worker->last.reading, "あい");
+    EXPECT_TRUE(worker->last.left.empty());
+  }
+}
+
+TEST_F(MitsumeEditTest, PreeditOnlyRechecksSpace) {
+  Init(/*live=*/false);
+  ctx_ = MitsumePreeditOnlyStart();
+  for (const char key : std::string("hashi")) {
+    Type(std::string(1, key));
+    ctx_.set_preceding_text(MitsumeDisplayedPreedit(command_));
+  }
+  ASSERT_NE(worker_->active, 0);
+  EXPECT_EQ(worker_->last.reading, "はし");
+  EXPECT_TRUE(worker_->last.left.empty());
+  ctx_.clear_mitsume_preedit_only();
+  ExpectHashiConversion(*converter_, *session_);
+  KeyPress(Key::SPACE);
+  EXPECT_EQ(worker_->takes, 0);
+  EXPECT_EQ(worker_->active, 0);
+  EXPECT_SINGLE_SEGMENT("橋", command_);
+}
+
+TEST_F(MitsumeEditTest, PreeditOnlyTimerCannotUpgrade) {
+  Init(/*live=*/true, /*delay=*/200);
+  ctx_ = MitsumePreeditOnlyStart();
+  for (const char key : std::string("hash")) {
+    Type(std::string(1, key));
+    ctx_.set_preceding_text(MitsumeDisplayedPreedit(command_));
+  }
+  ctx_.set_preceding_text("左" + ctx_.preceding_text());
+  Type("i");
+  ASSERT_EQ(worker_->active, 0);
+  ASSERT_TRUE(command_.output().has_callback());
+  const auto submits = worker_->submits;
+  ExpectHashiConversion(*converter_, *session_);
+  Fire(command_.output().callback().session_command());
+  EXPECT_EQ(worker_->submits, submits);
+  EXPECT_EQ(worker_->takes, 0);
+  EXPECT_SINGLE_SEGMENT("橋", command_);
+}
 
 TEST_F(MitsumeEditTest, PendingConsonantDoesNotBecomeConvertedPrefix) {
   Init(true);
@@ -17427,6 +17717,143 @@ TEST_F(SessionTest, MitsumeRanksAtDocumentStartWithAndWithoutZenz) {
       EXPECT_EQ(worker->takes, 1);
       EXPECT_SINGLE_SEGMENT("藍", command);
     }
+  }
+}
+
+TEST_F(SessionTest, MitsumeTsfBlankStartIndependentOfAiContext) {
+  using Context = commands::Context;
+  for (bool ai : {false, true}) {
+    for (bool right : {false, true}) {
+      SCOPED_TRACE(ai);
+      SCOPED_TRACE(right);
+      MockEngine engine;
+      auto converter = CreateMitsumeConverter(&engine);
+      auto worker = std::make_shared<FakeMitsumeWorker>();
+      Session session(engine, worker);
+      InitSessionToPrecomposition(&session);
+      auto config = MitsumeConfig(true);
+      config.set_live_conversion_delay_msec(228);
+      config.set_use_zenz_live_correction(ai);
+      config.set_use_zenz_live_correction_right_context(right);
+      // Exercise acquisition settings without a later AI rewrite.
+      config.set_zenz_live_correction_min_key_length(12);
+      config.set_defer_live_conversion_display_until_zenz_result(false);
+      session.SetConfig(config);
+      session.SetKeyMapManager(std::make_shared<keymap::KeyMapManager>(config));
+
+      auto start = MitsumeContext();
+      start.set_mitsume_context_policy(Context::MITSUME_ALLOWED);
+      start.set_preceding_text("");
+      start.set_following_text("");
+      if (ai) start.set_zenz_preceding_text("");
+      if (ai && right) start.set_zenz_following_text("");
+      ASSERT_FALSE(start.verified_empty_surroundings());
+      commands::Command command;
+      InsertCharacterCharsWithContext("s", start, &session, &command);
+      Context next;
+      next.set_revision(start.revision());
+      next.set_preceding_text("");
+      next.set_mitsume_context_policy(Context::MITSUME_CONTINUATION_ONLY);
+      InsertCharacterCharsWithContext("hashinwotoru", next, &session, &command);
+      ASSERT_NE(worker->active, 0);
+      EXPECT_EQ(worker->last.reading, "しゃしんをとる");
+      EXPECT_TRUE(worker->last.left.empty());
+      const auto& saved = session.context().client_context();
+      EXPECT_EQ(saved.has_zenz_preceding_text(), ai);
+      EXPECT_EQ(saved.has_zenz_following_text(), ai && right);
+      ASSERT_TRUE(command.output().has_callback());
+      const auto delayed = command.output().callback().session_command();
+      ASSERT_EQ(delayed.type(),
+                commands::SessionCommand::APPLY_LIVE_CONVERSION);
+      command.Clear();
+      command.mutable_input()->set_type(commands::Input::SEND_COMMAND);
+      *command.mutable_input()->mutable_command() = delayed;
+      command.mutable_input()->mutable_context()->set_revision(
+          start.revision());
+      ASSERT_TRUE(session.SendCommand(&command));
+      EXPECT_EQ(worker->takes, 1);
+      EXPECT_SINGLE_SEGMENT("写真を撮る", command);
+    }
+  }
+}
+
+TEST_F(SessionTest, MitsumeTsfRequiresAnEligibleStartAndCurrentKey) {
+  using Context = commands::Context;
+  for (int scenario = 0; scenario < 8; ++scenario) {
+    SCOPED_TRACE(scenario);
+    MockEngine engine;
+    auto converter = CreateMitsumeConverter(&engine);
+    auto worker = std::make_shared<FakeMitsumeWorker>();
+    Session session(engine, worker);
+    InitSessionToPrecomposition(&session);
+    auto config = MitsumeConfig();
+    session.SetConfig(config);
+    session.SetKeyMapManager(std::make_shared<keymap::KeyMapManager>(config));
+    auto start = MitsumeContext();
+    start.set_mitsume_context_policy(Context::MITSUME_ALLOWED);
+    start.set_preceding_text("");
+    start.set_following_text("");
+    auto next = start;
+    next.set_mitsume_context_policy(Context::MITSUME_CONTINUATION_ONLY);
+    switch (scenario) {
+      case 0:
+        start.set_mitsume_context_policy(Context::MITSUME_BLOCKED);
+        break;
+      case 1:
+        start.set_mitsume_context_policy(Context::MITSUME_CONTINUATION_ONLY);
+        break;
+      case 2:
+        start.clear_preceding_text();
+        break;
+      case 3:
+        next.set_mitsume_context_policy(Context::MITSUME_BLOCKED);
+        break;
+      case 4:
+        next.clear_mitsume_context_policy();
+        break;
+      case 5:
+        next.set_is_private_input(true);
+        break;
+      case 6:
+        next.set_revision(start.revision() + 1);
+        break;
+      case 7:
+        start.clear_mitsume_context_policy();
+        break;
+    }
+    commands::Command command;
+    InsertCharacterCharsWithContext("h", start, &session, &command);
+    InsertCharacterCharsWithContext("ashi", next, &session, &command);
+    EXPECT_EQ(worker->submits, 0);
+  }
+}
+
+TEST_F(SessionTest, MitsumeTsfRechecksPolicyOnSpace) {
+  using Context = commands::Context;
+  for (bool veto : {false, true}) {
+    MockEngine engine;
+    auto converter = CreateMitsumeConverter(&engine);
+    auto worker = std::make_shared<FakeMitsumeWorker>();
+    Session session(engine, worker);
+    InitSessionToPrecomposition(&session);
+    auto config = MitsumeConfig();
+    session.SetConfig(config);
+    session.SetKeyMapManager(std::make_shared<keymap::KeyMapManager>(config));
+    auto ctx = MitsumeContext();
+    ctx.set_mitsume_context_policy(Context::MITSUME_ALLOWED);
+    ctx.set_zenz_preceding_text("補正専用の長い左文脈");
+    commands::Command command;
+    InsertCharacterCharsWithContext("hashi", ctx, &session, &command);
+    ASSERT_NE(worker->active, 0);
+    EXPECT_EQ(worker->last.left, "食事に使う");
+    ctx.clear_zenz_preceding_text();
+    if (veto) {
+      ExpectHashiConversion(*converter, session);
+      ctx.set_mitsume_context_policy(Context::MITSUME_BLOCKED);
+    }
+    ASSERT_TRUE(MitsumeSpace(ctx, &session, &command));
+    EXPECT_EQ(worker->takes, veto ? 0 : 1);
+    EXPECT_EQ(worker->active, 0);
   }
 }
 
