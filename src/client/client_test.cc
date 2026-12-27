@@ -732,6 +732,24 @@ TEST_F(ClientTest, SetConfigReportsPersistenceFailure) {
   EXPECT_FALSE(client_->SetConfig(config));
 }
 
+TEST_F(ClientTest, ClearNagamochiHistoryRequiresServerAcknowledgement) {
+  ASSERT_TRUE(SetupConnection(123));
+  commands::Output reply;
+  reply.set_id(0);
+  SetMockOutput(reply);
+  EXPECT_FALSE(client_->ClearNagamochiHistory());
+  reply.set_error_code(commands::Output::SESSION_FAILURE);
+  SetMockOutput(reply);
+  EXPECT_FALSE(client_->ClearNagamochiHistory());
+  reply.set_error_code(commands::Output::SESSION_SUCCESS);
+  SetMockOutput(reply);
+  ASSERT_TRUE(client_->ClearNagamochiHistory());
+  commands::Input generated;
+  GetGeneratedInput(&generated);
+  EXPECT_EQ(generated.type(), commands::Input::CLEAR_NAGAMOCHI_HISTORY);
+  EXPECT_FALSE(generated.has_config());
+}
+
 TEST_F(ClientTest, CompareAndSetConfigRequiresExplicitAcknowledgement) {
   ASSERT_TRUE(SetupConnection(0));
   config::Config expected;

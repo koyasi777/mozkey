@@ -30,10 +30,10 @@ Turn this off to keep the hiragana until you type or convert it yourself.</sourc
     <message>
         <source>Set how long to wait after the last deletion.
 A shorter delay resumes conversion sooner. A longer delay gives you more time to edit.
-Default: 700 ms (0.7 seconds).</source>
+Default: 600 ms (0.6 seconds).</source>
         <translation>最後の削除からライブ変換を再開するまでの待ち時間です。
 短くすると早く変換され、長くすると打ち直す時間に余裕ができます。
-初期値は 700 ms（0.7 秒）です。</translation>
+初期値は 600 ms（0.6 秒）です。</translation>
     </message>
     <message>
         <source>Mitsume model</source>
@@ -954,12 +954,12 @@ Default: 700 ms (0.7 seconds).</source>
         <translation>短い読みでは再利用と自動ブロックを行わない</translation>
     </message>
     <message>
-        <source>Skip ranking changes, reuse and automatic blocking below this length. Recording settings and manual blocks still apply.</source>
-        <translation>短い読みでは候補順位の調整、保存済み補正の再利用、自動ブロックを行いません。記録の設定と手動ブロックは有効です。</translation>
+        <source>Short readings often have homophones. Past choices can favor the wrong spelling or hide a suitable correction in a different context. Up to and including this length, skip ranking changes, reuse and automatic blocking. Recording settings and manual blocks still apply.</source>
+        <translation>短い読みには同音異義語が多く、過去の選択が別の文脈で誤った候補を優先したり、適切な補正を隠したりすることがあります。指定した文字数以下では、候補の順位調整、再利用、自動ブロックを行いません。採用・却下の記録設定と手動ブロックは引き続き有効です。</translation>
     </message>
     <message>
-        <source>Minimum length for feedback</source>
-        <translation>対象とする読みの最小文字数</translation>
+        <source>Maximum length of excluded readings</source>
+        <translation>自動利用から除外する読みの上限</translation>
     </message>
     <message>
         <source>Saved data</source>
@@ -978,16 +978,16 @@ Default: 700 ms (0.7 seconds).</source>
         <translation>好みの表記を含む短い例文を入力してください。機密情報や個人情報は入力しないでください。</translation>
     </message>
     <message>
-        <source>Use reference text for AI corrections</source>
-        <translation>変換の参考文を使う</translation>
+        <source>Register an example of your preferred spelling</source>
+        <translation>希望する変換の文例を登録する</translation>
     </message>
     <message>
         <source>Use this example for manual and live AI corrections.</source>
-        <translation>手動補正とライブ補正で参考にします。</translation>
+        <translation>希望する表記を手動補正とライブ補正で参考にします。オフにしても文例は残ります。</translation>
     </message>
     <message>
         <source>Reference text for AI corrections</source>
-        <translation>変換の参考文</translation>
+        <translation>希望する変換の文例</translation>
     </message>
     <message>
         <source>Example: ご確認いただき、ありがとうございます。</source>
@@ -1000,6 +1000,14 @@ Default: 700 ms (0.7 seconds).</source>
     <message>
         <source>Requires conversion learning in Dictionary. Recent choices stay in memory for this input session. Turn off and apply to clear them.</source>
         <translation>「辞書」の学習機能が「有効」のとき、直近の確定履歴を一時的に使います。オフにして適用すると消去します。</translation>
+    </message>
+    <message>
+        <source> characters or fewer</source>
+        <translation> 文字以下</translation>
+    </message>
+    <message>
+        <source>Clear recent choices…</source>
+        <translation>確定履歴を削除…</translation>
     </message>
 </context>
 <context>
@@ -1195,11 +1203,11 @@ Default: 700 ms (0.7 seconds).</source>
     </message>
     <message>
         <source>The reference text contains unsupported characters or potentially sensitive information. Edit or clear it before saving.</source>
-        <translation>変換の参考文に使用できない文字や機密情報の可能性がある内容が含まれています。参考文を修正または消去してから保存してください。</translation>
+        <translation>文例に使用できない文字や機密情報の可能性がある内容が含まれています。文例を修正または消去してから保存してください。</translation>
     </message>
     <message>
-        <source>To edit or clear the text, temporarily turn on “Use reference text for AI corrections”.</source>
-        <translation>修正または消去するには、「変換の参考文を使う」を一時的にオンにしてください。</translation>
+        <source>To edit or clear the text, temporarily turn on “Register an example of your preferred spelling”.</source>
+        <translation>修正または消去するには、「希望する変換の文例を登録する」を一時的にオンにしてください。</translation>
     </message>
     <message>
         <source>nagamochi uses at most 40 characters after the cursor, even if the saved limit is higher.</source>
@@ -2224,8 +2232,8 @@ The active input method may require a sign-out or restart to update.</source>
         <translation>URLをコピーしました：%1</translation>
     </message>
     <message>
-        <source>AI live correction (nagamochi v1 Stage 2)</source>
-        <translation>AI ライブ補正（nagamochi v1 Stage 2）</translation>
+        <source>AI live correction (nagamochi v1)</source>
+        <translation>AI ライブ補正（nagamochi v1）</translation>
     </message>
     <message>
         <source>Immediately</source>
@@ -2240,8 +2248,12 @@ The active input method may require a sign-out or restart to update.</source>
         <translation>使わない</translation>
     </message>
     <message>
-        <source> characters or more</source>
-        <translation> 文字以上</translation>
+        <source>Clear temporary nagamochi history for all input sessions now? Mozc learning, saved feedback and reference text will be kept.</source>
+        <translation>すべての入力セッションで、nagamochi の一時的な確定履歴を今すぐ削除しますか？ Mozc の学習データ、採用・却下履歴、登録した文例は残ります。</translation>
+    </message>
+    <message>
+        <source>Could not confirm that temporary nagamochi history was cleared.</source>
+        <translation>nagamochi の一時的な確定履歴を削除できたか確認できませんでした。</translation>
     </message>
 </context>
 <context>

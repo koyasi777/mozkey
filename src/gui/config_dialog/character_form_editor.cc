@@ -30,6 +30,7 @@
 #include "gui/config_dialog/character_form_editor.h"
 
 #include <QHeaderView>
+#include <QSignalBlocker>
 #include <QtGui>
 #include <cstddef>
 #include <memory>
@@ -118,6 +119,8 @@ CharacterFormEditor::CharacterFormEditor(QWidget *parent)
 }
 
 void CharacterFormEditor::Load(const config::Config &config) {
+  // A partial table must never trigger Save() via the Apply-state observer.
+  const QSignalBlocker blocker(this);
   clear();
   QStringList header;
   header << tr("Group") << tr("Composition") << tr("Conversion");

@@ -447,7 +447,7 @@ message Config {
 
   // Delay in milliseconds before applying live conversion after character input.
   // If this value is 0, live conversion is applied immediately.
-  optional uint32 live_conversion_delay_msec = 70 [default = 228];
+  optional uint32 live_conversion_delay_msec = 70 [default = 200];
 
   // Minimum reading length in Unicode characters before live conversion is
   // allowed.  The default keeps single-character particles such as 「に」,
@@ -458,7 +458,7 @@ message Config {
   // of the ordinary typing delay. Mozkey enables both in ConfigHandler.
   optional bool use_live_backspace_reading = 1450 [default = false];
   optional bool resume_live_conversion_after_backspace = 1451 [default = false];
-  optional uint32 live_backspace_delay_msec = 1452 [default = 700];
+  optional uint32 live_backspace_delay_msec = 1452 [default = 600];
 
   // When live conversion is disabled, the initial Convert command in
   // composition mode opens the conversion candidate window without advancing
@@ -477,7 +477,9 @@ message Config {
 
   // Windows and macOS use nagamochi for local AI correction. Keep the
   // existing zenz_* field and keymap names for configuration compatibility.
-  // Session history is opt-in. Never inherit this setting from field 1011.
+  // Only new Windows/macOS profiles and explicit resets enable session
+  // history by default. Absent in an existing profile means off. Never
+  // inherit this setting from field 1011.
   // Session history is independent of feedback recording, automatic reuse
   // and Mozc learning. Only this switch is persisted here. The temporary
   // history itself is never serialized into Config.
@@ -781,7 +783,7 @@ message Config {
   optional string candidate_ruby_font_name = 134 [default = ""];
 
   // Show the reading in a separate window during live conversion.
-  optional bool show_live_conversion_ruby_window = 135 [default = false];
+  optional bool show_live_conversion_ruby_window = 135 [default = true];
 
 
   enum RendererWindowColorTheme {
@@ -876,16 +878,16 @@ message Config {
   // Ruby window spacing. These are Mozkey-specific logical design values at
   // the 150% (144 DPI) baseline and are additionally scaled by
   // ruby_window_size_percent. Mozkey-specific fields use the 1000+ range.
-  optional uint32 ruby_window_horizontal_padding = 1020 [default = 14];
-  optional uint32 ruby_window_vertical_padding = 1021 [default = 4];
-  optional uint32 ruby_window_composition_gap = 1022 [default = 4];
+  optional uint32 ruby_window_horizontal_padding = 1020 [default = 16];
+  optional uint32 ruby_window_vertical_padding = 1021 [default = 3];
+  optional uint32 ruby_window_composition_gap = 1022 [default = 8];
 
   // Font weights use the Windows LOGFONT scale. The settings UI exposes
   // 100-step values from 100 (Thin) through 900 (Black). 400 matches the
-  // upstream Mozc candidate/suggestion text weight and is also used for ruby.
+  // upstream Mozc candidate/suggestion text weight. Ruby uses SemiBold.
   optional uint32 candidate_window_font_weight = 1023 [default = 400];
   optional uint32 suggest_window_font_weight = 1024 [default = 400];
-  optional uint32 ruby_window_font_weight = 1025 [default = 400];
+  optional uint32 ruby_window_font_weight = 1025 [default = 600];
 
   // Independent font families for candidate/suggestion/live-ruby windows.
   // Missing fields inherit the legacy candidate_ruby_font_name (tag 134).

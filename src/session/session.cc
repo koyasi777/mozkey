@@ -263,9 +263,6 @@ std::optional<uint32_t> ParseKeymapDelay(absl::string_view command) {
   return delay;
 }
 
-// Default live conversion debounce delay. The user-visible value is stored in
-// Config::live_conversion_delay_msec.
-constexpr uint32_t kDefaultLiveConversionDelayMillisec = 228;
 constexpr uint32_t kMaxLiveConversionDelayMillisec = 3000;
 
 // Default minimum composition length before live conversion is allowed.
@@ -1197,9 +1194,6 @@ bool TryApplySingleVerifiedNameProxy(
 }
 
 uint32_t GetLiveConversionDelayMillisec(const config::Config& config) {
-  if (!config.has_live_conversion_delay_msec()) {
-    return kDefaultLiveConversionDelayMillisec;
-  }
   return std::min(config.live_conversion_delay_msec(),
                   kMaxLiveConversionDelayMillisec);
 }

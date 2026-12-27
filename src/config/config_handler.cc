@@ -43,6 +43,7 @@
 #include "absl/base/no_destructor.h"
 #include "absl/base/thread_annotations.h"
 #include "absl/log/log.h"
+#include "absl/status/status.h"
 #include "absl/strings/ascii.h"
 #include "absl/strings/str_format.h"
 #include "absl/strings/str_split.h"
@@ -51,6 +52,7 @@
 #include "absl/time/time.h"
 #include "base/clock.h"
 #include "base/config_file_stream.h"
+#include "base/file_util.h"
 #include "base/hash.h"
 #include "base/port.h"
 #include "base/strings/assign.h"
@@ -536,7 +538,7 @@ Config CreateDefaultConfig() {
   // "ア"
   AddCharacterFormRule("ア", kFullWidth, kFullWidth, &config);
   AddCharacterFormRule("A", kFullWidth, kLastForm, &config);
-  AddCharacterFormRule("0", kFullWidth, kLastForm, &config);
+  AddCharacterFormRule("0", kLastForm, kLastForm, &config);
   AddCharacterFormRule("(){}[]", kFullWidth, kLastForm, &config);
   AddCharacterFormRule(".,", kFullWidth, kLastForm, &config);
   // "。、",
@@ -771,7 +773,15 @@ void ConfigHandlerImpl::ReloadLocked() {
   bool loaded_from_file = false;
 
   if (is == nullptr) {
-    LOG(ERROR) << filename << " is not found";
+    // Do not treat a read error as a new profile. Recovery must not enable
+    // history for an existing, inaccessible or corrupt configuration.
+    if constexpr (port::IsWindows() || port::IsMacos()) {
+      const std::string path = ConfigFileStream::GetFileName(filename);
+      if (!path.empty() && absl::IsNotFound(FileUtil::FileExists(path))) {
+        input_config->set_use_nagamochi_history(true);
+      }
+    }
+    LOG(ERROR) << filename << " could not be opened";
   } else if (!input_config->ParseFromIstream(is.get())) {
     LOG(ERROR) << filename << " is broken";
     input_config->Clear();  // revert to default setting
@@ -872,6 +882,9 @@ void ConfigHandler::GetDefaultConfig(Config* config) {
 Config ConfigHandler::GetProductDefaultConfig() {
   Config config = DefaultConfig();
   SetFreshFeedbackDefaults(&config);
+  if constexpr (port::IsWindows() || port::IsMacos()) {
+    config.set_use_nagamochi_history(true);
+  }
   ApplyMozkeyProductDefaults(&config);
   return config;
 }

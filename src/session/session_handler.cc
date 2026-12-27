@@ -319,10 +319,14 @@ bool SessionHandler::ReloadAndWait(commands::Command* command) {
   return true;
 }
 
-bool SessionHandler::ClearUserHistory(commands::Command* command) {
+void SessionHandler::ClearNagamochiHistory() {
   for (SessionElement& element : *session_map_) {
     if (element.value) element.value->ClearNagamochiHistory();
   }
+}
+
+bool SessionHandler::ClearUserHistory(commands::Command* command) {
+  ClearNagamochiHistory();
   if (mitsume_worker_) mitsume_worker_->Reset();
   MOZC_VLOG(1) << "Clearing user history";
   engine_->ClearUserHistory();
@@ -330,9 +334,7 @@ bool SessionHandler::ClearUserHistory(commands::Command* command) {
 }
 
 bool SessionHandler::ClearUserPrediction(commands::Command* command) {
-  for (SessionElement& element : *session_map_) {
-    if (element.value) element.value->ClearNagamochiHistory();
-  }
+  ClearNagamochiHistory();
   if (mitsume_worker_) mitsume_worker_->Reset();
   MOZC_VLOG(1) << "Clearing user prediction";
   engine_->ClearUserPrediction();
@@ -502,6 +504,12 @@ bool SessionHandler::EvalCommand(commands::Command* command) {
       break;
     case commands::Input::SYNC_DATA:
       eval_succeeded = SyncData(command);
+      break;
+    case commands::Input::CLEAR_NAGAMOCHI_HISTORY:
+      ClearNagamochiHistory();
+      command->mutable_output()->set_error_code(
+          commands::Output::SESSION_SUCCESS);
+      eval_succeeded = true;
       break;
     case commands::Input::CLEAR_USER_HISTORY:
       eval_succeeded = ClearUserHistory(command);

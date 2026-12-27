@@ -30,7 +30,7 @@ upstream Mozc との追従性および既存インストールとの互換性を
 
 > **Windows / macOS 開発版での変更**
 >
-> ライブ補正と手動補正のモデルを Zenz から **nagamochi v1 Stage 2** に変更しました。「入力補助」→「AI 補正の学習（確定履歴）」で、現在の入力セッションの確定履歴を利用できます（既定オフ）。Linux は移行前です。公開済みの配布物とは設定が異なる場合があります。以下の旧版の説明や互換用のキー設定 ID には Zenz の名称が残ります。[設定と検証状況](docs/design_doc/nagamochi.md)
+> ライブ補正と手動補正のモデルを Zenz から **nagamochi v1 Stage 2** に変更しました。「入力補助」→「AI 補正の学習（確定履歴）」で、現在の入力セッションの確定履歴を利用できます（Windows / macOS の新規設定・初期化時はオン）。Linux は移行前です。公開済みの配布物とは設定が異なる場合があります。以下の旧版の説明や互換用のキー設定 ID には Zenz の名称が残ります。[設定と検証状況](docs/design_doc/nagamochi.md)
 
 ### Mozkey の特徴
 
@@ -236,8 +236,8 @@ Windows の `universal` MSI は、製品全体が x64 / ARM64 の両方でネイ
 - 「厳密な読み保持（実験的）」を追加。初期値は OFF で、ON の場合のみ AI 最終候補を逆変換して入力した読み全体と照合。読みが一致しない場合や取得できない場合は通常 Mozc 結果へ戻すが、正しい候補や保存済みフィードバックの補正が採用されない場合があり、処理時間も増える可能性がある
 - 「AI 補正で絵文字の追加・変更・削除を防ぐ」を追加。初期値は ON。AI の最終候補に含まれる絵文字の並びを通常 Mozc の変換結果と比較し、絵文字の追加・削除・別の絵文字への置換を検出した場合は AI の結果を採用せず、通常 Mozc の結果を維持する。保存済みフィードバック由来の補正にも適用し、通常 Mozc の絵文字候補や手動選択は妨げない
 - 設定画面で「AI ライブ補正」と「AI 補正の採用条件」を分離。後者の厳密な読み保持と絵文字抑制は、ライブ補正の ON/OFF にかかわらず操作でき、手動 AI 補正にも適用される
-- 「AI 補正の学習（確定履歴）」で直近の確定履歴を利用できます（既定オフ）。「AI 補正の学習（採用・却下履歴）」の記録や自動利用と併用できます。[保存範囲と消去方法](docs/design_doc/nagamochi.md)
-- 同音異義語が多く文脈によって適切な表記が変わりやすい短い読みで、AI feedback の過剰な学習反映を避けるため、保存済み feedback の自動適用を既定では読み全体が 7 文字以上の場合に限定。設定画面から ON/OFF と最小読み文字数（1～20 文字）を変更可能。短い読みの採用・却下履歴は記録・保持し、手動ブロックは引き続き有効
+- 「AI 補正の学習（確定履歴）」で直近の確定履歴を利用できます（Windows / macOS の新規設定・初期化時はオン）。「AI 補正の学習（採用・却下履歴）」の記録や自動利用と併用できます。[保存範囲と消去方法](docs/design_doc/nagamochi.md)
+- 同音異義語が多く文脈によって適切な表記が変わりやすい短い読みで、AI feedback の過剰な学習反映を避けるため、保存済み feedback の自動適用を既定では読み全体が 7 文字以上の場合に限定。設定画面から ON/OFF と除外する読みの上限（0～19 文字）を変更可能。短い読みの採用・却下履歴は記録・保持し、手動ブロックは引き続き有効
 - シークレットモードでも、条件を満たせば nagamochi 補正を利用できます。保存済みの補正フィードバックは参照も削除もせず、新しいフィードバックも保存しません。
 - AI feedback の自動ブロック設定を追加。同じ読み全体・同じ文脈クラス・同じ補正結果について、通常却下回数が「必要な却下回数」と「採用回数 + 通常却下回数に占める必要な却下率」の両方に達した場合だけ自動ブロックする。未保存の設定では既定で有効、必要な却下回数は 1 回、必要な却下率は 50%。自動ブロックは TSV に hard reject を固定保存せず、現在の設定と既存 feedback から動的に再評価する
 - 自動ブロック中も AI 推論は shadow observation として継続する。同じ読みで非表示の AI 結果と最終確定値が一致すれば accepted feedback を加算して自己回復でき、却下率がしきい値を下回れば自動的にブロックを解除する。同じ読みで異なる値が確定した場合は通常却下を加算し、入力継続などで最終的な読みが変わった場合は neutral として扱う。明示的な hard reject はこの自己回復の対象外
@@ -695,9 +695,11 @@ Windows / macOS では、通常の Mozc ライブ変換結果の各文節を細�
 - 末尾で Backspace を押すと、前の変換結果をできるだけ残しながら、打ち直す部分をひらがなに戻す。Delete は従来どおり削除結果をすぐに反映する
 - Enter で現在のライブ変換結果を確定する
 
-「ライブ変換中にルビ表示を出す」（初期値 OFF）を有効にすると、変換後も元の読みを別ウィンドウで確認できます。Windows / macOS では、未確定文字の近くに表示するか、入力中の画面に固定するかを選べます。
+「ライブ変換中にルビ表示を出す」（初期値 ON）を有効にすると、変換後も元の読みを別ウィンドウで確認できます。Windows / macOS では、未確定文字の近くに表示するか、入力中の画面に固定するかを選べます。
 
-設定画面ではライブ変換の有効・無効、開始までの遅延時間、開始に必要な最小文字数を変更できます。遅延時間は 0〜3000 ms（初期値 228 ms）で、0 ms では即時変換します。
+設定画面ではライブ変換の有効・無効、開始までの遅延時間、開始に必要な最小文字数を変更できます。遅延時間は 0〜3000 ms（初期値 200 ms）で、0 ms では即時変換します。
+
+「入力補助」→「半角・全角」の数字は、「変換前文字列」「変換中文字列」ともに初期値が「学習」です。変更した場合は「適用」または「OK」で保存できます。
 
 また、`こまんど` と入力して変換すると、「【ライブ変換をオン】／【ライブ変換をオフ】」「【AIライブ補正をオン】／【AIライブ補正をオフ】」のコマンド候補から、設定画面を開かずに両機能を個別に切り替えられます。設定値は独立して保持されますが、AI の自動ライブ補正には両方を有効にする必要があります。コマンド自体は文字として入力されません。
 
@@ -711,7 +713,7 @@ Windows / macOS では、通常の Mozc ライブ変換結果の各文節を細�
 | 東京駅で | 東京駅 | 東京え |
 | 三人で | 三人 | 三に |
 
-**「指定時間後にライブ変換を再開する」**（初期値 ON）は、変換した部分がひらがなに戻ったときに働きます。「東京に」から「に」を消して「東京」が残った時点では待ち時間は始まりません。さらに削除して「とうきょ」になると、最後の削除から **700 ms（0.7 秒）** 後にライブ変換を再開します。待ち時間は 100〜10,000 ms の範囲で設定でき、通常の入力時の遅延（初期値 228 ms）とは別です。
+**「指定時間後にライブ変換を再開する」**（初期値 ON）は、変換した部分がひらがなに戻ったときに働きます。「東京に」から「に」を消して「東京」が残った時点では待ち時間は始まりません。さらに削除して「とうきょ」になると、最後の削除から **600 ms（0.6 秒）** 後にライブ変換を再開します。待ち時間は 100〜10,000 ms の範囲で設定でき、通常の入力時の遅延（初期値 200 ms）とは別です。
 
 待っている間に打ち直すと、通常の入力時の遅延に切り替わります。自動再開をオフにすると、時間が経ってもひらがなのままです。読みを戻す設定自体をオフにした場合や、AI の補正結果を表示している場合などは従来の削除動作になります。保存済みの設定は維持されます。
 
@@ -770,7 +772,7 @@ AI ライブ補正は個別に設定できます。両方を有効にすると�
 
 [Windows での同梱](docs/design_doc/mitsume_unified_ranking.md#windows-での同梱) ・ [macOS でのビルドと確認](docs/design_doc/mitsume_unified_ranking.md#macos) ・ [候補の選び方、学習履歴の扱い、非同期処理の設計](docs/design_doc/mitsume_unified_ranking.md)
 
-### AI ライブ補正（nagamochi v1 Stage 2）
+### AI ライブ補正（nagamochi v1）
 
 ライブ変換と「入力補助」→「ライブ変換の結果を AI で補正する」を有効にすると、通常は Mozc のライブ変換結果を表示し、端末内の nagamochi に非同期で補正を依頼します。
 
@@ -860,13 +862,15 @@ AI が、Mozc の通常変換で正しく選択された人名・地名・組織
 
 #### AI 補正のパーソナライズ
 
-Windows / macOS で好みの表記を補正の手掛かりにするには、「入力補助」→「AI 補正のパーソナライズ」→ **「変換の参考文を使う」** をオンにします。「ご確認いただき、ありがとうございます。」のように、使いたい表記を含む例を 64 文字以内で入力してください。入力欄では長い文が自動で折り返されます。「辞書」の学習機能が「有効（新規学習はしない）」や「無効」でも参考文を使えます。シークレットモードやプレゼンテーションモード、パスワード欄、プライベート入力では使いません。参考文だけを有効にしても、自動フィードバックの設定は変わりません。
+Windows / macOS で好みの表記を補正の手掛かりにするには、「入力補助」→「AI 補正のパーソナライズ」→ **「希望する変換の文例を登録する」** をオンにします。「ご確認いただき、ありがとうございます。」のように、使いたい表記を含む例を 64 文字以内で入力してください。入力欄では長い文が自動で折り返されます。「辞書」の学習機能が「有効（新規学習はしない）」や「無効」でも参考文を使えます。シークレットモードやプレゼンテーションモード、パスワード欄、プライベート入力では使いません。参考文だけを有効にしても、自動フィードバックの設定は変わりません。
 
 参考文の初期値はオフ・空欄です。オフにしても本文は端末の設定に残ります。削除するときは欄を空にして適用してください。機密情報や個人情報は入力しないでください。空欄のときや入力枠に収まらないときは、その回の補正に参考文を使いません。旧版の条件欄の内容は引き継いで使いません。
 
 #### AI 補正の学習（確定履歴）
 
-「辞書」→「学習機能」を「有効」にし、「入力補助」→「AI 補正の学習（確定履歴）」→ **「直近の確定履歴を nagamochi の補正に使う」** をオンにすると、確定した表記や訂正が次の補正の手掛かりになります。既定はオフです。入力セッションごとに直近 32 件までをメモリに保持し、1 回の補正に最大 384 バイトの履歴を使います。「変換の参考文」を併用するときは、参考文が入るように古い履歴から省きます。同じ読みを異なる表記に訂正した場合、直近の訂正と異なる古い表記は、読みを付けずに文脈として使います。オフにして適用すると一時履歴が消えます。モデルの重みは変わりません。
+「辞書」→「学習機能」を「有効」にし、「入力補助」→「AI 補正の学習（確定履歴）」→ **「直近の確定履歴を nagamochi の補正に使う」** をオンにすると、確定した表記や訂正が次の補正の手掛かりになります。Windows / macOS の新規設定と初期化時はオンです。既存の設定は維持し、旧版でこの項目が未設定の場合はオフのままです。入力セッションごとに直近 32 件までをメモリに保持し、1 回の補正に最大 384 バイトの履歴を使います。「変換の参考文」を併用するときは、参考文が入るように古い履歴から省きます。同じ読みを異なる表記に訂正した場合、直近の訂正と異なる古い表記は、読みを付けずに文脈として使います。モデルの重みは変わりません。
+
+**「確定履歴を削除…」** で確認すると、すべての入力セッションの一時履歴をすぐに削除し、以前の履歴に基づく RWKV 状態の再利用を止めます。登録した文例、採用・却下履歴、手動ブロック、Mozc の学習は残ります。次の確定からまた履歴を使います。以降も使わない場合は、チェックを外して適用してください。
 
 **C：確定した AI 補正を Mozc の変換履歴にも保存する** をオンにすると、明示的に確定した AI 補正を Mozc の通常変換にも生かせます。オフでも通常の変換履歴の設定は変わりません。
 
@@ -886,11 +890,11 @@ A が ON の場合でも、AI 補正を表示しただけでは記録しませ�
 
 #### 短い読みへの保存済みフィードバックの自動適用制限
 
-短い読みは同音異義語が多く、適切な表記が前後の文脈によって変わりやすいため、少数のフィードバック を一般的な表記選好として強く再利用すると、別の文脈でも特定の候補が過度に優先・抑制されるおそれがあります。これを防ぐため、**feedback の記録は継続しながら、短い読みへの自動的な学習反映を控える**設計にしています。7 文字は同音異義性の有無を厳密に判定する境界ではなく、誤った優先・抑制の影響を抑えるための調整可能な初期値です。
+短い読みは同音異義語が多く、適切な表記が前後の文脈によって変わりやすいため、少数のフィードバックを一般的な表記選好として強く再利用すると、別の文脈でも特定の候補が過度に優先・抑制されるおそれがあります。これを防ぐため、**feedback の記録は継続しながら、短い読みへの自動的な学習反映を控える**設計にしています。たとえば「いし」を「医師」で確定しても、別の文では「石」が適切な場合があります。
 
-初期設定では「短い読みでは再利用と自動ブロックを行わない」が **ON**、最小読み文字数は **7 文字**です。判定はローマ字の打鍵数や UTF-8 バイト数ではなく、feedback の読み全体に含まれる Unicode コードポイント数（Unicode scalar value に相当）で行います。たとえば `あしたはあめ`（6 文字）は対象外、`おねがいします`（7 文字）は対象です。設定画面では制限の ON/OFF と最小値（1～20 文字）を変更できます。
+初期設定では「短い読みでは再利用と自動ブロックを行わない」が **ON**、除外範囲は **6 文字以下**です。判定はローマ字の打鍵数や UTF-8 バイト数ではなく、feedback の読み全体に含まれる Unicode コードポイント数（Unicode scalar value に相当）で行います。たとえば `あしたはあめ`（6 文字）は対象外、`おねがいします`（7 文字）は対象です。設定画面では除外する読みの上限を 0～19 文字で指定できます。0 なら空でない読みはすべて対象です。従来の「7 文字以上で利用」は「6 文字以下を除外」と表示され、適用範囲は変わりません。
 
-対象外の読みでも、AI 補正の新規推論および採用・却下 feedback の記録は継続します。ただし、**保存済み feedback に基づく通常候補の順位調整・補正の即時再利用・自動ブロック**には利用しません。読みの長さにかかわらず、ユーザーが明示した **手動ブロック（hard reject）は有効**です。記録そのものは削除されず、制限を OFF にするか最小文字数を下げると、保存済みの履歴が再び自動適用の判定対象になります。
+対象外の読みでも、AI 補正の新規推論および採用・却下 feedback の記録は継続します。ただし、**保存済み feedback に基づく通常候補の順位調整・補正の即時再利用・自動ブロック**には利用しません。読みの長さにかかわらず、ユーザーが明示した **手動ブロック（hard reject）は有効**です。記録そのものは削除されず、制限を OFF にするか除外する文字数の上限を下げると、保存済みの履歴が再び自動適用の判定対象になります。
 
 これは「補正を開始する最小文字数」とは別の設定です。新規推論の開始条件、通常の Mozc 変換・ユーザー履歴学習、確定済み AI 結果から Mozc 履歴へ学習する別経路を、この feedback 再利用制限だけで停止するものではありません。
 
@@ -1324,7 +1328,7 @@ Windows / macOS 版では、設定画面から候補ウィンドウ、サジェ�
 
 配色プリセットは、標準・墨色・石板・海色・藍色・藤色・桜色・紅色・琥珀・セピア・抹茶・深緑・青緑の13系統をライト / ダークで用意した計26種類です。候補・サジェスト・ルビごとに選択でき、プリセットを読み込むとカスタム配色へ切り替わります。色がプリセットと一致している間はその名前を表示し、異なる色に編集すると「カスタム」、元の色に戻すと対応するプリセット名を表示します。プリセットは配色だけを変更し、表示サイズ・候補間隔・角丸・選択スタイルなどは変更しません。
 
-新規・未設定時の角丸の既定値は、候補13、サジェスト9、ルビ16です。Windows 版のルビの左右・上下余白の既定値はそれぞれ14、4です。明示的に保存された設定値は維持されます。
+新規・未設定時の角丸の既定値は、候補13、サジェスト9、ルビ16です。ルビの左右の余白は16、上下の余白は3、入力文字との距離は8です。明示的に保存された設定値は維持されます。
 
 各ウィンドウの表示サイズ、角丸、透明度、影の広がり、濃さ、方向、距離も設定できます。影の方向は画面座標基準の角度で指定し、0° は右、45° は右下、90° は下を表します。影の距離を 0 にすると、全方向に均等な影になります。変換候補・用例などの候補系表示には候補ウィンドウ設定を使い、予測・サジェスト系表示にはサジェストウィンドウ設定を使います。
 
@@ -1332,9 +1336,9 @@ Windows 版のルビ表示では、左右の余白、上下の余白、入力文
 
 候補ウィンドウ、用例ウィンドウ、ライブ変換中のルビ表示に使うフォントも設定画面から変更できます。既定フォントに戻すこともでき、選択したフォントを候補表示に適用できない場合は、候補ウィンドウが消えないように既定フォントへフォールバックします。
 
-候補ウィンドウ、サジェストウィンドウ、ライブ変換中のルビ表示については、主要テキストの太さもそれぞれ 100～900 の範囲で個別に設定できます。既定値は 400（標準 / Regular）です。候補番号、説明、フッター、用例ウィンドウ内の文字などの補助情報は対象外で、従来の太さを維持します。
+候補ウィンドウ、サジェストウィンドウ、ライブ変換中のルビ表示については、主要テキストの太さもそれぞれ 100～900 の範囲で個別に設定できます。候補とサジェストの既定値は 400（Regular）、ルビは 600（SemiBold）です。候補番号、説明、フッター、用例ウィンドウ内の文字などの補助情報は対象外で、従来の太さを維持します。
 
-ライブ変換中のルビ表示は初期値 OFF です。設定画面から切り替えられます。リアルタイム変換サジェストは既定で OFF ですが、ライブ変換そのものは ON のままです。明示的に保存した設定は維持します。候補・サジェスト・ルビの表示倍率は最大300%まで設定できます。
+ライブ変換中のルビ表示は初期値 ON です。設定画面から切り替えられます。リアルタイム変換サジェストは既定で OFF ですが、ライブ変換そのものは ON のままです。明示的に保存した設定は維持します。候補・サジェスト・ルビの表示倍率は最大300%まで設定できます。
 
 ### ルビウィンドウの表示位置（Windows / macOS）
 
@@ -1352,8 +1356,8 @@ Windows 版のルビ表示では、左右の余白、上下の余白、入力文
 
 | 表示状態 | 意味 |
 | --- | --- |
-| `入力中` | 未確定文字を入力中で、まだ Mozc / AI のライブ変換結果が表示されていない |
-| `Mozc` | Mozc のライブ変換結果を表示中 |
+| `入力中` | 変換前の文字を編集中。Backspace で全体が読みに戻り、再変換を待っている間も含む |
+| `Mozc` | 通常変換やライブ変換の結果を表示中。文節を移動している間や、変換済みの文節を残して末尾を編集している間も含む |
 | `AI…` | AI の非同期補正を処理中 |
 | `AI` | AI の補正結果を表示に採用済み |
 
@@ -1525,7 +1529,7 @@ Mozkey is not an official Google Japanese Input or google/mozc distribution.
 
 > **Windows / macOS development builds**
 >
-> **nagamochi v1 Stage 2** replaces Zenz for both live and manual correction. Under **Advanced → AI correction learning (conversion history)**, you can enable recent choices for the current input session (off by default). Linux still uses Zenz. Released packages may differ. Some older descriptions and compatible keymap IDs retain the Zenz name. [Design and verification status (Japanese)](docs/design_doc/nagamochi.md)
+> **nagamochi v1 Stage 2** replaces Zenz for both live and manual correction. Under **Advanced → AI correction learning (conversion history)**, you can enable recent choices for the current input session (on for new and reset Windows and macOS profiles). Linux still uses Zenz. Released packages may differ. Some older descriptions and compatible keymap IDs retain the Zenz name. [Design and verification status (Japanese)](docs/design_doc/nagamochi.md)
 
 ### Key features
 
@@ -1828,8 +1832,8 @@ Main features added in this fork
 - Adds **Strict Reading Preservation (Experimental)** as an opt-in setting, **OFF by default**. When enabled, the final AI candidate undergoes reverse-reading verification against the complete typed reading; mismatch or unavailable reading falls back to Mozc. Valid candidates and saved-feedback corrections can be rejected, and additional processing may increase latency
 - Adds **Prevent AI corrections from adding, changing or removing emoji**, **ON by default**. Mozkey compares emoji sequences in AI output against the normal Mozc baseline, rejecting corrections that add, remove, or replace emoji; this also constrains saved-feedback corrections without removing ordinary Mozc emoji candidates or manual selection
 - Splits the settings UI into **AI live correction** and **When to accept AI corrections**. Strict reading preservation and emoji suppression remain editable with automatic live correction disabled and also apply to manual AI invocations
-- **AI correction learning (conversion history)** offers optional recent session history (off by default). You can combine it with recording and reuse under **AI correction learning (accepted and rejected corrections)**. [Data retention and clearing](docs/design_doc/nagamochi.md)
-- Limits automatic reuse of stored AI feedback to full readings of at least 7 Unicode code points by default, to avoid over-applying learned preferences to short readings with many homophones and context-dependent interpretations. The threshold (1–20) and the gate can be configured; shorter readings are still recorded, and explicit manual hard blocks still apply
+- **AI correction learning (conversion history)** offers recent session history (on for new and reset Windows and macOS profiles). You can combine it with recording and reuse under **AI correction learning (accepted and rejected corrections)**. [Data retention and clearing](docs/design_doc/nagamochi.md)
+- Limits automatic reuse of stored AI feedback to full readings of at least 7 Unicode code points by default, to avoid over-applying learned preferences to short readings with many homophones and context-dependent interpretations. You can disable this limit or exclude readings of up to 0–19 characters; shorter readings are still recorded, and explicit manual hard blocks still apply
 - In Secret / Incognito mode, eligible requests can still use nagamochi correction. Mozkey leaves stored correction feedback untouched, skips reuse and saves no new feedback.
 - Adds adaptive AI feedback auto-blocking. For the same full reading, context class, and correction value, auto-blocking activates only when both the minimum ordinary-reject count and the minimum reject percentage over accepted plus ordinary-rejected observations are met. For configurations without a saved value, auto-blocking defaults to enabled with a minimum of 1 rejection and 50%. Auto-blocking does not persist irreversible hard-reject rows; it is re-evaluated dynamically from the current settings and stored feedback.
 - Keeps evaluating an auto-blocked AI result as a hidden shadow observation. If the final committed value for the same reading matches that hidden AI value, accepted feedback is added so the entry can recover automatically once its reject percentage falls below the threshold. A different final value for the same reading adds an ordinary rejection; a changed final reading is neutral. Explicit hard rejects are not eligible for shadow recovery.
@@ -2234,9 +2238,11 @@ For example:
 - At the end of the composition, Backspace shows the part you are editing in hiragana and preserves earlier conversions when possible. Delete still updates the result immediately.
 - Pressing Enter commits the current live conversion result
 
-Enable **Show ruby window during live conversion** (off by default) to see the original reading after conversion. On Windows and macOS, the window can follow the text or stay at a fixed position on the active screen.
+Enable **Show ruby window during live conversion** (on by default) to see the original reading after conversion. On Windows and macOS, the window can follow the text or stay at a fixed position on the active screen.
 
-The live conversion feature can be enabled or disabled from the config dialog. Set the delay to 0–3000 ms (default 228 ms, 0 for immediate conversion) and choose the minimum number of characters there.
+The live conversion feature can be enabled or disabled from the config dialog. Set the delay to 0–3000 ms (default 200 ms, 0 for immediate conversion) and choose the minimum number of characters there.
+
+Both width options for digits in the character form table default to **Remember**. Use **Apply** or **OK** to save edits to either column.
 
 You can also type `こまんど` (komando), open the conversion candidate list, and select and commit a command to turn live conversion or AI live correction on or off without opening the config dialog. The two settings are stored independently, but automatic AI live correction requires both to be enabled. Command candidates change the settings without inserting text.
 
@@ -2250,7 +2256,7 @@ In the live conversion settings, **Show the edited clause in hiragana after Back
 | 東京駅で | 東京駅 | 東京え |
 | 三人で | 三人 | 三に |
 
-**Resume live conversion after** is on by default. Removing に from 東京に leaves 東京 and starts no timer. Deleting one more kana changes 東京 to とうきょ. Once converted text returns to hiragana, live conversion resumes **700 ms (0.7 seconds)** after the last deletion. You can set this delay from 100 to 10,000 ms independently of the regular typing delay (228 ms by default).
+**Resume live conversion after** is on by default. Removing に from 東京に leaves 東京 and starts no timer. Deleting one more kana changes 東京 to とうきょ. Once converted text returns to hiragana, live conversion resumes **600 ms (0.6 seconds)** after the last deletion. You can set this delay from 100 to 10,000 ms independently of the regular typing delay (200 ms by default).
 
 Typing during the wait switches back to the regular typing delay. Turn off automatic resumption to keep the hiragana until you edit or convert it. The previous deletion behavior applies when the reading option is off or an AI correction is visible. Saved preferences are preserved.
 
@@ -2301,7 +2307,7 @@ AI live correction has its own setting. With both features enabled, nagamochi ca
 
 [Windows packaging](docs/design_doc/mitsume_unified_ranking.md#windows-での同梱) · [macOS build and verification](docs/design_doc/mitsume_unified_ranking.md#macos) · [Ranking, history protection, and asynchronous processing](docs/design_doc/mitsume_unified_ranking.md) (all in Japanese)
 
-### AI live correction (nagamochi v1 Stage 2)
+### AI live correction (nagamochi v1)
 
 With live conversion and **Advanced → Correct live conversions with AI** enabled, Mozkey normally shows the Mozc result and asynchronously asks the local nagamochi model to refine the composition.
 
@@ -2525,13 +2531,15 @@ Proper-noun evidence is collected during normal Mozc candidate generation, so ad
 
 #### AI correction personalization
 
-On Windows and macOS, select **Advanced → AI correction personalization → Use reference text for AI corrections**. Enter up to 64 characters showing the spellings you prefer, such as “ご確認いただき、ありがとうございます。” The field wraps long text automatically. Reference text works even when **Dictionary → Adjust conversion based on previous input** is set to **No** or **Yes (don't record new data)**. It is skipped in incognito and presentation modes, in password fields and during private input. Enabling reference text alone leaves automatic feedback unchanged.
+On Windows and macOS, select **Advanced → AI correction personalization → Register an example of your preferred spelling**. Enter up to 64 characters showing the spellings you prefer, such as “ご確認いただき、ありがとうございます。” The field wraps long text automatically. Reference text works even when **Dictionary → Adjust conversion based on previous input** is set to **No** or **Yes (don't record new data)**. It is skipped in incognito and presentation modes, in password fields and during private input. Enabling reference text alone leaves automatic feedback unchanged.
 
 Reference text starts off and empty. Turning it off keeps the text in local settings. Clear the field and apply to delete it. Avoid personal or confidential information. Mozkey skips an empty sample or one that cannot fit in the current request. Legacy Zenz fields do not populate the sample.
 
 #### AI correction learning (conversion history)
 
-Set **Dictionary → Adjust conversion based on previous input** to **Yes**, then enable **Advanced → AI correction learning (conversion history) → Use recent choices in nagamochi corrections**. This option is off by default. Recent commits and corrections guide subsequent requests. Mozkey keeps up to 32 records in memory per input session and uses at most 384 bytes of history per request. It omits older records as needed to make room for your reference text. If corrections for the same reading disagree, older spellings that differ from the latest correction remain as context without their reading. Turn the option off and apply to clear this history. Model weights stay unchanged.
+Set **Dictionary → Adjust conversion based on previous input** to **Yes**, then enable **Advanced → AI correction learning (conversion history) → Use recent choices in nagamochi corrections**. This option is on for new and reset profiles on Windows and macOS. Existing profiles keep their preferences, including an absent field (off). Recent commits and corrections guide subsequent requests. Mozkey keeps up to 32 records in memory per input session and uses at most 384 bytes of history per request. It omits older records as needed to make room for your reference text. If corrections for the same reading disagree, older spellings that differ from the latest correction remain as context without their reading. Model weights stay unchanged.
+
+Choose **Clear recent choices…** and confirm to immediately clear temporary history for all input sessions and invalidate the associated RWKV state. This keeps your writing sample, saved feedback, manual blocks and Mozc learning. New commits can start a new history. To stop using it, turn the option off and apply the change.
 
 **C. Also save accepted AI corrections in Mozc conversion history** lets Mozc learn from explicitly committed AI corrections. Turning it off leaves ordinary Mozc learning unchanged.
 
@@ -2555,8 +2563,7 @@ Short Japanese readings often have many homophones, and the appropriate spelling
 
 By default, reuse and automatic blocking each require a full reading of at
 least **7 Unicode code points** when enabled. This counts characters in the full reading, not UTF-8 bytes or Roman
-keystrokes. The setting is enabled by default and can be disabled or adjusted
-from 1 to 20 characters in the config dialog. For example, `あしたはあめ` (6)
+keystrokes. The dialog shows the longest excluded reading, initially **6 characters or fewer**. You can turn this limit off or set it from 0 to 19. The previous threshold of 7 or more covers the same readings. For example, `あしたはあめ` (6)
 is excluded and `おねがいします` (7) is eligible.
 
 Shorter readings still undergo fresh AI inference, and their accepted and
@@ -3186,8 +3193,7 @@ Loading a preset changes only the palette, not the display size, spacing,
 corner radius, or selection style.
 
 For new or unset settings, default corner radii are 13 for candidates, 9 for
-suggestions, and 16 for ruby. On Windows, default horizontal and vertical ruby
-padding values are 14 and 4, respectively. Explicitly saved values are preserved.
+suggestions, and 16 for ruby. Ruby defaults to horizontal padding of 16, vertical padding of 3 and an input gap of 8. Explicitly saved values are preserved.
 
 The display size, corner radius, opacity, and shadow spread, opacity, angle,
 and distance can also be configured for each window. The shadow angle uses
@@ -3212,10 +3218,10 @@ the selected font cannot be used reliably for candidate rendering.
 
 The primary text weight can also be configured independently from 100 to 900
 for the candidate window, suggestion window, and live-conversion ruby display.
-The default is 400 (Regular). Auxiliary text such as candidate shortcuts,
+Candidates and suggestions default to 400 (Regular), ruby to 600 (SemiBold). Auxiliary text such as candidate shortcuts,
 descriptions, footer labels, and infolist text keeps its existing weight.
 
-The ruby display shown during live conversion defaults to OFF for new or unset
+The ruby display shown during live conversion defaults to ON for new or unset
 profiles and can be changed in the config dialog. Realtime conversion
 suggestions default to OFF without disabling live conversion itself. Explicitly
 saved settings are preserved. The candidate, suggestion, and ruby scaling
@@ -3256,8 +3262,8 @@ and remains available when the ruby overlay is disabled.
 
 | Status | Meaning |
 | --- | --- |
-| `Reading` (`入力中`) | Composing text without a displayed Mozc or AI live-conversion result |
-| `Mozc` | Showing a Mozc live-conversion result |
+| `Reading` (`入力中`) | Editing unconverted text, including the wait after Backspace restores the entire reading |
+| `Mozc` | Showing an ordinary or live conversion, including navigation between clauses and edits that retain a converted prefix |
 | `AI…` | An asynchronous AI correction is in progress |
 | `AI` | An AI correction has been adopted for display |
 

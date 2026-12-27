@@ -59,6 +59,8 @@
 #include "protocol/config.pb.h"
 #include "protocol/engine_builder.pb.h"
 #include "session/keymap.h"
+#include "session/nagamochi_history.h"
+#include "session/session.h"
 #include "session/session_handler.h"
 #include "session/session_handler_test_util.h"
 #include "testing/gmock.h"
@@ -87,6 +89,15 @@ ABSL_DECLARE_FLAG(int32_t, last_command_timeout);
 ABSL_DECLARE_FLAG(int32_t, last_create_session_timeout);
 
 namespace mozc {
+
+namespace session {
+class SessionHistoryTestPeer {
+ public:
+  static NagamochiHistory& History(Session& session) {
+    return session.nagamochi_history_;
+  }
+};
+}  // namespace session
 
 class EngineReloadAccessorTestPeer : public testing::TestPeer<SessionHandler> {
  public:
@@ -438,6 +449,53 @@ TEST_F(SessionHandlerTest, ShutdownTest) {
     input->set_id(session_id);
     input->set_type(commands::Input::NO_OPERATION);
     EXPECT_FALSE(handler.EvalCommand(&command));
+  }
+}
+
+TEST_F(SessionHandlerTest, ClearNagamochiHistoryOnlyAcrossAllSessions) {
+  absl::SetFlag(&FLAGS_create_session_min_interval, 0);
+  auto cfg = config::ConfigHandler::GetCopiedConfig();
+  cfg.set_use_nagamochi_history(true);
+  cfg.set_nagamochi_reference_text("登録した文例");
+  ASSERT_TRUE(config::ConfigHandler::SetConfig(cfg));
+  const auto before = config::ConfigHandler::GetSharedConfig();
+  auto converters = CreateMockDataEngine();
+  auto engine = std::make_unique<MockEngine>();
+  EXPECT_CALL(*engine, CreateEngineConverter()).WillRepeatedly(
+      [&] { return converters->CreateEngineConverter(); });
+  EXPECT_CALL(*engine, ClearUserHistory()).Times(0);
+  EXPECT_CALL(*engine, ClearUserPrediction()).Times(0);
+  EXPECT_CALL(*engine, ClearUnusedUserPrediction()).Times(0);
+  SessionHandler handler(std::move(engine));
+  KeyMapManagerAccessorTestPeer peer(handler);
+  uint64_t ids[2] = {};
+  for (auto& id : ids) {
+    ASSERT_TRUE(CreateSession(handler, &id));
+  }
+  ASSERT_NE(ids[0], ids[1]);
+  for (const auto id : ids) {
+    auto* slot = peer.session_map_()->MutableLookup(id);
+    ASSERT_NE(slot, nullptr);
+    ASSERT_NE(slot->get(), nullptr);
+    auto& history = session::SessionHistoryTestPeer::History(**slot);
+    ASSERT_NE(history.Record("前の確定"), 0);
+  }
+
+  // The settings dialog has no input session of its own.
+  commands::Command clear;
+  clear.mutable_input()->set_type(commands::Input::CLEAR_NAGAMOCHI_HISTORY);
+  ASSERT_TRUE(handler.EvalCommand(&clear));
+  ASSERT_TRUE(clear.output().has_error_code());
+  EXPECT_EQ(clear.output().error_code(), commands::Output::SESSION_SUCCESS);
+  EXPECT_EQ(config::ConfigHandler::GetSharedConfig(), before);
+  for (const auto id : ids) {
+    auto* slot = peer.session_map_()->MutableLookup(id);
+    ASSERT_NE(slot, nullptr);
+    ASSERT_NE(slot->get(), nullptr);
+    EXPECT_TRUE(session::SessionHistoryTestPeer::History(**slot).empty());
+    EXPECT_TRUE((*slot)->context().GetConfig().use_nagamochi_history());
+    EXPECT_EQ((*slot)->context().GetConfig().nagamochi_reference_text(),
+              "登録した文例");
   }
 }
 
@@ -1536,6 +1594,7 @@ TEST_F(SessionHandlerTest, DictionaryCostDedicatedRequestRejectsOtherCommands) {
                           commands::Input::SET_CONFIG,
                           commands::Input::CREATE_SESSION,
                           commands::Input::DELETE_SESSION,
+                          commands::Input::CLEAR_NAGAMOCHI_HISTORY,
                           commands::Input::CLEAR_USER_HISTORY,
                           commands::Input::IMPORT_USER_DICTIONARY,
                           commands::Input::SEND_KEY}) {

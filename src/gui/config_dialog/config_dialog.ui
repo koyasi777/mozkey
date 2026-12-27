@@ -1445,7 +1445,7 @@
                    <number>1</number>
                   </property>
                   <property name="value">
-                   <number>228</number>
+                   <number>200</number>
                   </property>
                   <property name="suffix">
                    <string> ms</string>
@@ -1526,7 +1526,7 @@ Turn this off to keep the hiragana until you type or convert it yourself.</strin
                       <property name="toolTip">
                        <string>Set how long to wait after the last deletion.
 A shorter delay resumes conversion sooner. A longer delay gives you more time to edit.
-Default: 700 ms (0.7 seconds).</string>
+Default: 600 ms (0.6 seconds).</string>
                       </property>
                       <property name="suffix">
                        <string notr="true"> ms</string>
@@ -1541,7 +1541,7 @@ Default: 700 ms (0.7 seconds).</string>
                        <number>100</number>
                       </property>
                       <property name="value">
-                       <number>700</number>
+                       <number>600</number>
                       </property>
                      </widget>
                     </item>
@@ -1549,6 +1549,7 @@ Default: 700 ms (0.7 seconds).</string>
                   </item>
                   <item>
                    <widget class="QCheckBox" name="showLiveConversionRubyWindow">
+                    <property name="checked"><bool>true</bool></property>
                     <property name="toolTip">
                      <string>Show the original reading in a separate window so you can check what you typed even after conversion to kanji.</string>
                     </property>
@@ -2204,7 +2205,7 @@ Default: 700 ms (0.7 seconds).</string>
                    </item>
                    <item>
                     <widget class="QCheckBox" name="nagamochiReferenceCheckBox">
-                     <property name="text"><string>Use reference text for AI corrections</string></property>
+                     <property name="text"><string>Register an example of your preferred spelling</string></property>
                      <property name="toolTip"><string>Use this example for manual and live AI corrections.</string></property>
                     </widget>
                    </item>
@@ -2212,7 +2213,7 @@ Default: 700 ms (0.7 seconds).</string>
                     <layout class="QHBoxLayout" name="nagamochiReferenceEditLayout">
                      <property name="leftMargin"><number>20</number></property>
                      <item>
-                      <widget class="QPlainTextEdit" name="nagamochiReferenceEdit">
+                      <widget class="mozc::gui::ReferenceTextEdit" name="nagamochiReferenceEdit">
                        <property name="accessibleName"><string>Reference text for AI corrections</string></property>
                        <property name="placeholderText"><string>Example: ご確認いただき、ありがとうございます。</string></property>
                        <property name="tabChangesFocus"><bool>true</bool></property>
@@ -2233,14 +2234,24 @@ Default: 700 ms (0.7 seconds).</string>
                  <layout class="QVBoxLayout" name="aiCorrectionLearningLayout">
                   <property name="spacing"><number>5</number></property>
                   <item>
-                   <widget class="QCheckBox" name="nagamochiHistoryCheckBox">
-                    <property name="text">
-                     <string>Use recent choices in nagamochi corrections</string>
-                    </property>
-                    <property name="toolTip">
-                     <string>Requires conversion learning in Dictionary. Recent choices stay in memory for this input session. Turn off and apply to clear them.</string>
-                    </property>
-                   </widget>
+                   <layout class="QHBoxLayout" name="nagamochiHistoryLayout" stretch="1,0">
+                    <item>
+                     <widget class="QCheckBox" name="nagamochiHistoryCheckBox">
+                      <property name="text">
+                       <string>Use recent choices in nagamochi corrections</string>
+                      </property>
+                      <property name="toolTip">
+                       <string>Requires conversion learning in Dictionary. Recent choices stay in memory for this input session. Turn off and apply to clear them.</string>
+                      </property>
+                     </widget>
+                    </item>
+                    <item>
+                     <widget class="QPushButton" name="clearNagamochiHistoryButton">
+                      <property name="text"><string>Clear recent choices…</string></property>
+                      <property name="autoDefault"><bool>false</bool></property>
+                     </widget>
+                    </item>
+                   </layout>
                   </item>
                   <item>
                    <widget class="QCheckBox" name="zenzMozcHistoryLearningCheckBox">
@@ -2409,23 +2420,23 @@ Default: 700 ms (0.7 seconds).</string>
                  </widget>
                 </item>
                 <item row="41" column="0" colspan="8">
-                 <widget class="QCheckBox" name="zenzFeedbackMinKeyLengthCheckBox">
-                  <property name="text"><string>Skip reuse and automatic blocking for short readings</string></property>
-                  <property name="toolTip"><string>Skip ranking changes, reuse and automatic blocking below this length. Recording settings and manual blocks still apply.</string></property>
-                 </widget>
-                </item>
-                <item row="42" column="0" colspan="3">
-                 <widget class="QLabel" name="zenzFeedbackMinKeyLengthLabel">
-                  <property name="text"><string>Minimum length for feedback</string></property>
-                 </widget>
-                </item>
-                <item row="42" column="3" colspan="5">
-                 <widget class="QSpinBox" name="zenzFeedbackMinKeyLengthSpinBox">
-                  <property name="minimum"><number>1</number></property>
-                  <property name="maximum"><number>20</number></property>
-                  <property name="value"><number>7</number></property>
-                  <property name="suffix"><string> 文字以上</string></property>
-                 </widget>
+                 <layout class="QHBoxLayout" name="zenzFeedbackShortReadingLayout" stretch="1,0">
+                  <item>
+                   <widget class="QCheckBox" name="zenzFeedbackMinKeyLengthCheckBox">
+                    <property name="text"><string>Skip reuse and automatic blocking for short readings</string></property>
+                    <property name="toolTip"><string>Short readings often have homophones. Past choices can favor the wrong spelling or hide a suitable correction in a different context. Up to and including this length, skip ranking changes, reuse and automatic blocking. Recording settings and manual blocks still apply.</string></property>
+                   </widget>
+                  </item>
+                  <item alignment="Qt::AlignRight">
+                   <widget class="QSpinBox" name="zenzFeedbackMinKeyLengthSpinBox">
+                    <property name="accessibleName"><string>Maximum length of excluded readings</string></property>
+                    <property name="minimum"><number>0</number></property>
+                    <property name="maximum"><number>19</number></property>
+                    <property name="value"><number>6</number></property>
+                    <property name="suffix"><string> characters or fewer</string></property>
+                   </widget>
+                  </item>
+                 </layout>
                 </item>
                 <item row="43" column="0" colspan="3">
                  <widget class="QLabel" name="zenzFeedbackDataLabel">
@@ -4173,6 +4184,11 @@ Default: 700 ms (0.7 seconds).</string>
    <extends>QTableWidget</extends>
    <header>gui/config_dialog/character_form_editor.h</header>
   </customwidget>
+  <customwidget>
+   <class>mozc::gui::ReferenceTextEdit</class>
+   <extends>QPlainTextEdit</extends>
+   <header>gui/config_dialog/reference_text_edit.h</header>
+  </customwidget>
  </customwidgets>
  <tabstops>
   <tabstop>configDialogTabWidget</tabstop>
@@ -4249,6 +4265,7 @@ Default: 700 ms (0.7 seconds).</string>
   <tabstop>nagamochiReferenceCheckBox</tabstop>
   <tabstop>nagamochiReferenceEdit</tabstop>
   <tabstop>nagamochiHistoryCheckBox</tabstop>
+  <tabstop>clearNagamochiHistoryButton</tabstop>
   <tabstop>zenzMozcHistoryLearningCheckBox</tabstop>
   <tabstop>zenzFeedbackRecordingCheckBox</tabstop>
   <tabstop>zenzFeedbackReuseCheckBox</tabstop>

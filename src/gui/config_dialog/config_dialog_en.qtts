@@ -30,10 +30,10 @@ Turn this off to keep the hiragana until you type or convert it yourself.</trans
     <message>
         <source>Set how long to wait after the last deletion.
 A shorter delay resumes conversion sooner. A longer delay gives you more time to edit.
-Default: 700 ms (0.7 seconds).</source>
+Default: 600 ms (0.6 seconds).</source>
         <translation>Set how long to wait after the last deletion.
 A shorter delay resumes conversion sooner. A longer delay gives you more time to edit.
-Default: 700 ms (0.7 seconds).</translation>
+Default: 600 ms (0.6 seconds).</translation>
     </message>
     <message>
         <source>Mitsume model</source>
@@ -954,12 +954,12 @@ Default: 700 ms (0.7 seconds).</translation>
         <translation>Skip reuse and automatic blocking for short readings</translation>
     </message>
     <message>
-        <source>Skip ranking changes, reuse and automatic blocking below this length. Recording settings and manual blocks still apply.</source>
-        <translation>Skip ranking changes, reuse and automatic blocking below this length. Recording settings and manual blocks still apply.</translation>
+        <source>Short readings often have homophones. Past choices can favor the wrong spelling or hide a suitable correction in a different context. Up to and including this length, skip ranking changes, reuse and automatic blocking. Recording settings and manual blocks still apply.</source>
+        <translation>Short readings often have homophones. Past choices can favor the wrong spelling or hide a suitable correction in a different context. Up to and including this length, skip ranking changes, reuse and automatic blocking. Recording settings and manual blocks still apply.</translation>
     </message>
     <message>
-        <source>Minimum length for feedback</source>
-        <translation>Minimum length for feedback</translation>
+        <source>Maximum length of excluded readings</source>
+        <translation>Maximum length of excluded readings</translation>
     </message>
     <message>
         <source>Saved data</source>
@@ -978,8 +978,8 @@ Default: 700 ms (0.7 seconds).</translation>
         <translation>Enter a short example with your preferred spellings. Avoid sensitive information.</translation>
     </message>
     <message>
-        <source>Use reference text for AI corrections</source>
-        <translation>Use reference text for AI corrections</translation>
+        <source>Register an example of your preferred spelling</source>
+        <translation>Register an example of your preferred spelling</translation>
     </message>
     <message>
         <source>Use this example for manual and live AI corrections.</source>
@@ -1000,6 +1000,14 @@ Default: 700 ms (0.7 seconds).</translation>
     <message>
         <source>Requires conversion learning in Dictionary. Recent choices stay in memory for this input session. Turn off and apply to clear them.</source>
         <translation>Requires conversion learning in Dictionary. Recent choices stay in memory for this input session. Turn off and apply to clear them.</translation>
+    </message>
+    <message>
+        <source> characters or fewer</source>
+        <translation> characters or fewer</translation>
+    </message>
+    <message>
+        <source>Clear recent choices…</source>
+        <translation>Clear recent choices…</translation>
     </message>
 </context>
 <context>
@@ -1198,8 +1206,8 @@ Default: 700 ms (0.7 seconds).</translation>
         <translation>The reference text contains unsupported characters or potentially sensitive information. Edit or clear it before saving.</translation>
     </message>
     <message>
-        <source>To edit or clear the text, temporarily turn on “Use reference text for AI corrections”.</source>
-        <translation>To edit or clear the text, temporarily turn on “Use reference text for AI corrections”.</translation>
+        <source>To edit or clear the text, temporarily turn on “Register an example of your preferred spelling”.</source>
+        <translation>To edit or clear the text, temporarily turn on “Register an example of your preferred spelling”.</translation>
     </message>
     <message>
         <source>nagamochi uses at most 40 characters after the cursor, even if the saved limit is higher.</source>
@@ -2161,8 +2169,8 @@ The current Windows default IME override will be saved so it can be restored lat
         <translation>URL copied: %1</translation>
     </message>
     <message>
-        <source>AI live correction (nagamochi v1 Stage 2)</source>
-        <translation>AI live correction (nagamochi v1 Stage 2)</translation>
+        <source>AI live correction (nagamochi v1)</source>
+        <translation>AI live correction (nagamochi v1)</translation>
     </message>
     <message>
         <source>Immediately</source>
@@ -2177,8 +2185,12 @@ The current Windows default IME override will be saved so it can be restored lat
         <translation>Do not use</translation>
     </message>
     <message>
-        <source> characters or more</source>
-        <translation> characters or more</translation>
+        <source>Clear temporary nagamochi history for all input sessions now? Mozc learning, saved feedback and reference text will be kept.</source>
+        <translation>Clear temporary nagamochi history for all input sessions now? Mozc learning, saved feedback and reference text will be kept.</translation>
+    </message>
+    <message>
+        <source>Could not confirm that temporary nagamochi history was cleared.</source>
+        <translation>Could not confirm that temporary nagamochi history was cleared.</translation>
     </message>
 </context>
 <context>

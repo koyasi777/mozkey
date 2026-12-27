@@ -133,8 +133,9 @@ std::wstring StatusText(ConversionDisplayStatus state,
 int RecommendedWidth(HWND hwnd, uint32_t dpi, int height,
                      const config::Config::ConversionStatusIndicatorStyle& style,
                      ConversionDisplayStatus state) {
-  const int minimum = std::clamp(::MulDiv(static_cast<int>(style.width()),
-                                           static_cast<int>(dpi), 96), 12, 240);
+  const int minimum = std::clamp(
+      ::MulDiv(ConversionStatusHorizontalMinimumWidth(state, style),
+               static_cast<int>(dpi), 96), 12, 240);
   if (style.shape() == config::Config::CONVERSION_STATUS_CIRCLE) return height;
   const std::wstring label = StatusText(state, style.label());
   if (label.empty()) return minimum;

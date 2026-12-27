@@ -12623,14 +12623,14 @@ TEST_F(LiveBackspaceTest, ProductDefaultsResumeOnlyAfterReadingChange) {
   cfg_.set_live_backspace_delay_msec(defaults.live_backspace_delay_msec());
   ASSERT_NO_FATAL_FAILURE(Start("とうきょうに", "東京に", "とうきょう", "東京"));
   Erase("東京", 0);
-  Erase("とうきょ", 700);
+  Erase("とうきょ", 600);
 }
 
 TEST_F(LiveBackspaceTest, RawConfigDefaultsAndRoundTrip) {
   config::Config cfg;
   EXPECT_FALSE(cfg.use_live_backspace_reading());
   EXPECT_FALSE(cfg.resume_live_conversion_after_backspace());
-  EXPECT_EQ(cfg.live_backspace_delay_msec(), 700u);
+  EXPECT_EQ(cfg.live_backspace_delay_msec(), 600u);
   ASSERT_TRUE(cfg.ParseFromString(cfg_.SerializeAsString()));
   EXPECT_TRUE(cfg.use_live_backspace_reading());
   EXPECT_TRUE(cfg.resume_live_conversion_after_backspace());

@@ -25,11 +25,22 @@ inline ConversionDisplayStatus ResolveConversionDisplayStatus(
   if (output.zenz_live_correction_applied()) {
     return ConversionDisplayStatus::kZenz;
   }
-  if (output.live_conversion()) {
+  const auto& preedit = output.preedit();
+  // Live debounce and Backspace use live_conversion even when only the
+  // unconverted reading remains. A retained Mozc clause is marked explicitly.
+  if (output.live_conversion_pending()) {
+    for (const auto& segment : preedit.segment()) {
+      if (segment.is_stable_mozc_clause()) return ConversionDisplayStatus::kMozc;
+    }
+    return ConversionDisplayStatus::kReading;
+  }
+  // Ordinary conversion and explicit clause navigation clear live_conversion.
+  // Use the session's materialized conversion scope, even for kana-only text.
+  if (output.live_conversion() ||
+      preedit.transliteration_scope() !=
+          commands::Preedit::TRANSLITERATION_SCOPE_UNSPECIFIED) {
     return ConversionDisplayStatus::kMozc;
   }
-  // Before live conversion starts, or when the user is composing normally,
-  // there is no materialized Mozc/Zenz conversion to attribute.
   return ConversionDisplayStatus::kReading;
 }
 
@@ -62,6 +73,21 @@ inline uint32_t ConversionStatusColor(
     case ConversionDisplayStatus::kHidden: return style.reading_color();
   }
   return style.reading_color();
+}
+
+// Trim the extra space around the short "AI" label in the standard pill.
+// Keep custom widths and the measured space for text and dot intact.
+inline int ConversionStatusHorizontalMinimumWidth(
+    ConversionDisplayStatus status,
+    const config::Config::ConversionStatusIndicatorStyle& style) {
+  if (status == ConversionDisplayStatus::kZenz &&
+      style.shape() == config::Config::CONVERSION_STATUS_PILL &&
+      style.label() == config::Config::CONVERSION_STATUS_FULL_LABEL &&
+      style.width() == config::Config::ConversionStatusIndicatorStyle::
+                           default_instance().width()) {
+    return static_cast<int>(style.width()) - 7;
+  }
+  return static_cast<int>(style.width());
 }
 
 // Reduce only the displayed full-name label in vertical writing.  Circle
