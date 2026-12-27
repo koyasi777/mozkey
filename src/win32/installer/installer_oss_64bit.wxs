@@ -176,6 +176,11 @@
 
       <?ifdef MitsumeDir ?>
       <ComponentRef Id="Mitsumemozkey_mitsume_worker_exe" />
+      <?ifdef MitsumeArm64WorkerPath ?>
+      <ComponentRef Id="MitsumeArm64Worker" />
+      <ComponentRef Id="MitsumeArm64Msvcp140" />
+      <ComponentRef Id="MitsumeArm64Vcruntime140" />
+      <?endif?>
       <ComponentRef Id="Mitsumenano_LICENSE" />
       <ComponentRef Id="Mitsumenano_README_md" />
       <ComponentRef Id="Mitsumenano_config_json" />
@@ -335,6 +340,19 @@
           <File Id="Mitsumemozkey_mitsume_worker_exe_File" Name="mozkey_mitsume_worker.exe" DiskId="1" Source="$(var.MitsumeDir)\mozkey_mitsume_worker_direct_16.exe" Vital="yes" KeyPath="yes" />
         </Component>
         <Directory Id="MitsumeBinDir" Name="mitsume">
+          <?ifdef MitsumeArm64WorkerPath ?>
+          <Directory Id="MitsumeArm64Dir" Name="arm64">
+            <Component Id="MitsumeArm64Worker">
+              <File Id="MitsumeArm64WorkerFile" Name="mozkey_mitsume_worker.exe" DiskId="1" Source="$(var.MitsumeArm64WorkerPath)" Vital="yes" KeyPath="yes" />
+            </Component>
+            <Component Id="MitsumeArm64Msvcp140">
+              <File Id="MitsumeArm64Msvcp140File" Name="msvcp140.dll" DiskId="1" Checksum="yes" Source="$(var.MitsumeArm64CrtDir)\msvcp140.dll" Vital="yes" KeyPath="yes" />
+            </Component>
+            <Component Id="MitsumeArm64Vcruntime140">
+              <File Id="MitsumeArm64Vcruntime140File" Name="vcruntime140.dll" DiskId="1" Checksum="yes" Source="$(var.MitsumeArm64CrtDir)\vcruntime140.dll" Vital="yes" KeyPath="yes" />
+            </Component>
+          </Directory>
+          <?endif?>
           <Directory Id="MitsumeNanoDir" Name="nano">
             <Component Id="Mitsumenano_LICENSE">
               <File Id="Mitsumenano_LICENSE_File" Name="LICENSE" DiskId="1" Source="$(var.MitsumeDir)\nano\LICENSE" Vital="yes" KeyPath="yes" />

@@ -118,6 +118,24 @@ def find_redist_crt_dir(redist_root: pathlib.Path, arch: str) -> pathlib.Path:
         f'Could not find CRT redistributable directory containing {required} under: {arch_dir}'
     )
 
+
+def mitsume_worker(filename: str, arch: str) -> pathlib.Path:
+  """Check the staged direct worker before WiX assigns its installed name."""
+  path = pathlib.Path(filename).resolve()
+  if path.name != 'mozkey_mitsume_worker_direct_16.exe':
+    raise ValueError(f'Expected a direct-16 Mitsume worker: {path}')
+  with path.open('rb') as worker:
+    header = worker.read(64)
+    offset = int.from_bytes(header[60:], 'little')
+    if len(header) != 64 or header[:2] != b'MZ' or offset < 64:
+      raise ValueError(f'Invalid Mitsume worker header: {path}')
+    worker.seek(offset)
+    machine = {'x64': 0x8664, 'arm64': 0xAA64}[arch]
+    if worker.read(6) != b'PE\0\0' + machine.to_bytes(2, 'little'):
+      raise ValueError(f'Expected a {arch} Mitsume worker: {path}')
+  return path
+
+
 def run_wix4(args) -> None:
   """Run 'dotnet tool run wix build ...'.
 
@@ -228,11 +246,27 @@ def run_wix4(args) -> None:
     if not args.mitsume_worker:
       raise ValueError('Medium requires the shared Mitsume worker and Nano')
     commands += ['-define', 'MitsumeMedium=1']
+  universal = args.enable_win_universal_installer
+  if bool(args.mitsume_arm64_worker) != bool(universal and args.mitsume_worker):
+    raise ValueError('Only a universal Mitsume installer requires a second worker')
   if args.mitsume_worker:
-    if branding != 'Mozc' or arch != 'x64' or args.enable_win_universal_installer:
-      raise ValueError('Mitsume Nano requires a Mozc x64 installer')
-    mitsume_dir = pathlib.Path(args.mitsume_worker).resolve().parent
-    commands += ['-define', f'MitsumeDir={mitsume_dir}']
+    if branding != 'Mozc' or arch not in ('x64', 'arm64'):
+      raise ValueError('Mitsume requires a Mozc x64 or ARM64 installer')
+    if universal and arch != 'x64':
+      raise ValueError('The universal installer uses an x64 server')
+    needs_arm = universal or arch == 'arm64'
+    if (bool(args.mozc_tip64arm) != needs_arm or
+        bool(args.mozc_tip64x) != needs_arm):
+      raise ValueError('Expected the ARM64 TIP pair for ARM64 and universal MSIs')
+    worker = mitsume_worker(args.mitsume_worker, arch)
+    commands += ['-define', f'MitsumeDir={worker.parent}']
+    if universal:
+      arm_worker = mitsume_worker(args.mitsume_arm64_worker, 'arm64')
+      arm_crt = redist_root / 'arm64' / crt_subdir
+      commands += [
+          '-define', f'MitsumeArm64WorkerPath={arm_worker}',
+          '-define', f'MitsumeArm64CrtDir={arm_crt}',
+      ]
   if args.mozc_tip64arm and args.mozc_tip64x:
     mozc_tip64arm = pathlib.Path(args.mozc_tip64arm).resolve()
     mozc_tip64x = pathlib.Path(args.mozc_tip64x).resolve()
@@ -260,6 +294,7 @@ def main():
   parser.add_argument('--mozc_tip64x', type=str)
   parser.add_argument('--custom_action', type=str)
   parser.add_argument('--mitsume_worker', type=str)
+  parser.add_argument('--mitsume_arm64_worker', type=str)
   parser.add_argument('--mitsume_medium', action='store_true')
   parser.add_argument('--zenz_scorer', type=str)
   parser.add_argument('--zenz_llama_server', type=str)

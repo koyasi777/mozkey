@@ -48,6 +48,10 @@ class NoticeTest(unittest.TestCase):
             packed = notices.render(self.root, "engine", "ggml", "nano", "revision", packed=True)
             self.assertIn(b"mozkey-direct-q8-b64-v1", packed)
             self.assertIn(b"Pruner omitted", packed)
+            for filename in (b"direct_charlm_sme2.hpp", b"ggml_charlm.cpp"):
+                self.assertIn(filename, packed)
+                self.assertNotIn(filename, dual)
+                self.assertNotIn(filename, output)
             self.assertNotIn(b"Original weights, config and vocabulary. Q8_0", packed)
             self.assertNotIn(b"Pruner omitted", dual)
         for marker in (b"Example holder", b"license text", b"example-1/COPYRIGHT",

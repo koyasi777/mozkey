@@ -14,6 +14,7 @@ import zipfile
 
 import notices
 import pack_medium
+import worker_target
 
 ENGINE = "0aa24b877a9fb38aed7cc577715f8633f8ad75d5"
 GGML = "4b326040f9303c302abf1ab9703261be2286b167"
@@ -62,14 +63,19 @@ def stage_model(source, model, files):
             raise ValueError(f"Unexpected {model.name} file: {name}")
 
 
-def prepare(engine, nano, root, medium=None, *, packed=False):
+def prepare(engine, nano, root, medium=None, *, packed=False, prepacked=False):
     print(f"engine={ENGINE} ggml={GGML} nano={NANO}", flush=True)
     stage_model(nano, root / "nano", NANO_FILES)
+    if prepacked and not packed:
+        raise ValueError("Prepacked Medium requires the packed loader")
     if packed and not medium:
         raise ValueError("Packed build requires the original Medium bundle")
     if medium:
         print(f"medium={MEDIUM}", flush=True)
-        if packed:
+        if prepacked:
+            stage_model(medium, root / "medium",
+                        {**MEDIUM_FILES, "model.safetensors": pack_medium.PACKED_SHA256})
+        elif packed:
             stage_model(medium, root / "medium",
                         {k: v for k, v in MEDIUM_FILES.items() if k != "model.safetensors"})
             pack_medium.pack(medium / "model.safetensors", root / "medium/model.safetensors",
@@ -95,53 +101,96 @@ def prepare_source(engine, root, *, packed):
     shutil.copyfile(TOOLS / f"{WORKER}.rs", crate / "bin" / f"{WORKER}.rs")
 
 
-def build(root):
-    target = root / "target"
+def build(root, *, target=None, sysroot=None, json_messages=False, cargo_cwd=None):
+    """Build an exported worker tree. Only run tests on the matching host."""
     env = os.environ.copy()
     for key in ("RUSTFLAGS", "CARGO_ENCODED_RUSTFLAGS", "RUSTC_WRAPPER",
                 "RUSTC_WORKSPACE_WRAPPER", "CARGO_BUILD_RUSTC_WRAPPER",
-                "CARGO_BUILD_RUSTC_WORKSPACE_WRAPPER", "CARGO_BUILD_TARGET"):
+                "CARGO_BUILD_RUSTC_WORKSPACE_WRAPPER", "CARGO_BUILD_TARGET",
+                "CARGO_BUILD_TARGET_DIR", "CARGO_BUILD_BUILD_DIR", "MOZKEY_BRIDGE"):
         env.pop(key, None)
-    env.update(CARGO_TARGET_DIR=str(target), MOZKEY_NANO_DIR=str(root / "nano"),
+    output = root / "target"
+    env.update(CARGO_TARGET_DIR=str(output), MOZKEY_NANO_DIR=str(root / "nano"),
                MITSUME_GGML_METAL="0", MITSUME_GGML_CUDA="0", MITSUME_GGML_VULKAN="0")
     env.pop("MOZKEY_MEDIUM_DIR", None)
     if (root / "medium").is_dir():
         env["MOZKEY_MEDIUM_DIR"] = str(root / "medium")
-    flags = ["--offline", "--locked", "--release", "-p", "mitsume-ggml",
-             "--bin", WORKER]
-    binary = WORKER
-    if os.name == "nt":
-        triple = "x86_64-pc-windows-msvc"
+    info = subprocess.check_output([env.get("RUSTC") or "rustc", "-vV"], env=env, text=True)
+    print(info.rstrip(), flush=True)
+    host, = (s.removeprefix("host: ") for s in info.splitlines() if s.startswith("host: "))
+    triple = worker_target.select(host, target)
+    cross = triple != host
+    rustflags = []
+    flags = ["--offline", "--locked", "--release", "-p", "mitsume-ggml", "--bin", WORKER]
+    if cargo_cwd is not None:
+        flags.extend(["--manifest-path", root / "src/Cargo.toml"])
+    if json_messages:
+        flags.append("--message-format=json-render-diagnostics")
+    windows = triple.endswith("-windows-msvc")
+    if cross or windows:
         flags.extend(["--target", triple])
-        # Link the Windows system library without patching upstream build.rs.
-        env["CARGO_ENCODED_RUSTFLAGS"] = "-Clink-arg=advapi32.lib"
-        target /= triple
-        binary += ".exe"
+        output /= triple
+    if sysroot is not None:
+        if not cross or not (sysroot / "lib/rustlib" / triple / "lib").is_dir():
+            raise ValueError("Expected a sysroot for the requested cross target")
+        rustflags.append("--sysroot=" + str(sysroot.resolve()))
+    if windows:
+        rustflags.append("-Clink-arg=advapi32.lib")
+    if triple == worker_target.MAC_ARM and not (root / "src/third_party/kleidiai/kai").is_dir():
+        raise ValueError("Use stage_macos.py to prepare pinned KleidiAI on Apple Silicon")
+    macos = triple in (worker_target.MAC_ARM, worker_target.MAC_INTEL)
+    if macos:
+        env["MACOSX_DEPLOYMENT_TARGET"] = "12.0"
+        env.pop("CARGO_BUILD_RUSTFLAGS", None)
+        env.pop("CARGO_TARGET_AARCH64_APPLE_DARWIN_RUSTFLAGS", None)
+        env.pop("CARGO_TARGET_X86_64_APPLE_DARWIN_RUSTFLAGS", None)
+        worker_target.macos_blas(root / "src")
+    if triple == worker_target.MAC_ARM:
+        worker_target.macos_arm64(root / "src")
+    if macos or triple == worker_target.WIN_ARM:
+        # Do not pass host CPU options to the portable CMake targets.
+        for key in ("CC", "CXX", "CFLAGS", "CXXFLAGS", "CPPFLAGS", "ARCHFLAGS",
+                    "CL", "_CL_", "LDFLAGS", "CMAKE_TOOLCHAIN_FILE", "CMAKE_GENERATOR",
+                    "CMAKE_GENERATOR_PLATFORM", "CMAKE_GENERATOR_TOOLSET"):
+            env.pop(key, None)
+    if triple in (worker_target.WIN_ARM, worker_target.MAC_INTEL):
+        worker_target.build_bridge(root, host, triple, env, rustflags)
+    # An explicit empty list also overrides target-cpu=native in Cargo config.
+    if macos or rustflags:
+        env["CARGO_ENCODED_RUSTFLAGS"] = "\x1f".join(rustflags)
 
     def run(*args):
-        subprocess.run(args, cwd=root / "src", env=env, check=True)
+        subprocess.run(args, cwd=cargo_cwd or root / "src", env=env, check=True)
 
-    run("rustc", "-Vv")
     run("cargo", "--version")
     run("cmake", "--version")
     run("cargo", "build", *flags)
-    run("cargo", "test", *flags, "--", "--include-ignored")
-    return target / "release" / binary
+    if cross:
+        run("cargo", "test", "--no-run", *flags)
+    else:
+        run("cargo", "test", *flags, "--", "--include-ignored")
+    return output / "release" / (WORKER + (".exe" if windows else ""))
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--engine", type=Path, required=True)
     parser.add_argument("--nano", type=Path, required=True)
-    parser.add_argument("--medium", type=Path)
+    models = parser.add_mutually_exclusive_group()
+    models.add_argument("--medium", type=Path)
+    models.add_argument("--packed-medium", type=Path,
+                        help="Reuse a verified Mozkey block-64 Medium directory")
+    parser.add_argument("--target", choices=worker_target.TARGETS,
+                        help="Rust triple. Cross builds link tests without executing them.")
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--licenses", type=Path,
                         help="Write Windows redistribution notices to a new directory")
     parser.add_argument("--packed-medium-out", type=Path,
-                        help="Create a new directory with the x64 direct Q8 Medium bundle")
+                        help="Create a new directory with the shared direct Q8 Medium bundle")
     args = parser.parse_args()
-    packed = args.packed_medium_out is not None
-    if packed and (not args.medium or args.packed_medium_out.exists()):
+    medium = args.medium or args.packed_medium
+    packed = bool(args.packed_medium_out or args.packed_medium)
+    if args.packed_medium_out and (not args.medium or args.packed_medium_out.exists()):
         parser.error("Choose an original --medium and a new --packed-medium-out")
     if args.licenses and args.licenses.exists():
         parser.error("Choose a new licenses directory")
@@ -149,18 +198,19 @@ def main():
         parser.error("Choose a new output path")
     with tempfile.TemporaryDirectory(prefix="mw_") as tmp:
         root = Path(tmp).resolve()
-        prepare(args.engine, args.nano, root, args.medium, packed=packed)
-        binary = build(root)
+        prepare(args.engine, args.nano, root, medium, packed=packed,
+                prepacked=args.packed_medium is not None)
+        binary = build(root, target=args.target)
         if args.licenses:
             source = root / "src"
             content = notices.render(source, ENGINE, GGML, NANO,
-                                     MEDIUM if args.medium else None, packed=packed)
+                                     MEDIUM if medium else None, packed=packed)
             args.licenses.mkdir()
             (args.licenses / notices.NAME).write_bytes(content)
             shutil.copyfile(source / "LICENSE", args.licenses / "mitsume-LICENSE.txt")
             shutil.copyfile(source / "third_party/ggml/LICENSE",
                             args.licenses / "ggml-LICENSE.txt")
-        if packed:
+        if args.packed_medium_out:
             shutil.copytree(root / "medium", args.packed_medium_out)
         with binary.open("rb") as src, args.output.open("xb") as dst:
             shutil.copyfileobj(src, dst)

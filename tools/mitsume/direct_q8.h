@@ -1,50 +1,103 @@
 // Copyright 2026 Mozkey contributors
 // SPDX-License-Identifier: BSD-3-Clause
 //
-// Included once inside mitsume_ggml, after DirectLMBlock. Only the private
-// CPU build uses this adapter. Keep platform-specific panel layout off disk.
+// Included once inside mitsume_ggml, after DirectLMBlock. Rust has already
+// matched the entire header, config, vocabulary and length to the pinned
+// Medium bundle. Only backend-specific layouts are built here.
 
-inline bool LoadMozkeyQ8(const TensorMap& tensors, int layer, int dim,
-                         int qkv, int ffn, DirectLMBlock& block) {
+struct MozkeyQ8Matrix {
+  const uint8_t* peaks = nullptr;
+  const int8_t* values = nullptr;
+  size_t groups = 0;
+
+  bool Open(const MgTensorView& v, int n, int k) {
+    if (!v.data || n <= 0 || k <= 0 || n % 16 || k % 64 ||
+        v.dtype != 2 || v.ndim != 2 || v.shape[0] != n ||
+        v.shape[1] != int64_t{k / 64} * 66 ||
+        static_cast<size_t>(n) > SIZE_MAX / (k / 64) / 256) return false;
+    groups = static_cast<size_t>(n) * (k / 64);
+    if (v.nbytes != groups * 66) return false;
+    peaks = static_cast<const uint8_t*>(v.data);
+    values = reinterpret_cast<const int8_t*>(peaks + 2 * groups);
+    return true;
+  }
+
+  bool Scale(size_t i, float& step) const {
+    ggml_fp16_t half;
+    std::memcpy(&half, peaks + 2 * i, 2);
+    // Reject negative nonzero, NaN and infinity even under fast-math.
+    if (half >= 0x7c00 && half != 0x8000) return false;
+    step = half == 0x8000 ? 0.0f : ggml_fp16_to_fp32(half) / 127.0f;
+    return true;
+  }
+
+  // SME2 consumes BF16 through the original upstream packer. Only one
+  // matrix is reconstructed at a time. This cannot restore discarded bits.
+  bool Expand(std::vector<float>& out) const {
+    out.resize(groups * 64);
+    for (size_t i = 0; i < groups; ++i) {
+      float step;
+      if (!Scale(i, step)) return false;
+      for (size_t j = i * 64; j < (i + 1) * 64; ++j) {
+        out[j] = values[j] * step;
+      }
+    }
+    return true;
+  }
+};
+
+inline bool LoadMozkeyNorms(const TensorMap& tensors, int layer, int dim,
+                            std::vector<float>& w1, std::vector<float>& b1,
+                            std::vector<float>& w2, std::vector<float>& b2) {
   const std::string prefix = "blocks." + std::to_string(layer) + ".";
   const auto norm = [&](const char* name, std::vector<float>& dst) {
     const auto it = tensors.find(prefix + name);
     if (it == tensors.end()) return false;
     const auto& v = it->second;
-    if (v.dtype != 1 || v.ndim != 1 || v.shape[0] != dim ||
+    if (!v.data || v.dtype != 1 || v.ndim != 1 || v.shape[0] != dim ||
         v.nbytes != static_cast<size_t>(dim) * 2) return false;
     dst = view_to_f32(v);
     return true;
   };
+  return norm("ln1.weight", w1) && norm("ln1.bias", b1) &&
+         norm("ln2.weight", w2) && norm("ln2.bias", b2);
+}
+
+inline bool LoadMozkeyQ8(const TensorMap& tensors, int layer, int dim,
+                         int qkv, int ffn, bool sme2, DirectLMBlock& block) {
+  const std::string prefix = "blocks." + std::to_string(layer) + ".";
   const auto matrix = [&](const char* name, int n, int k, Sme2PackedWeight& dst) {
     const auto it = tensors.find(prefix + name);
-    if (it == tensors.end() || n <= 0 || k <= 0 || n % 16 || k % 64) return false;
-    const auto& v = it->second;
-    const size_t groups = static_cast<size_t>(n) * (k / 64);
-    if (v.dtype != 2 || v.ndim != 2 || v.shape[0] != n ||
-        v.shape[1] != k / 64 * 66 || v.nbytes != groups * 66) return false;
+    MozkeyQ8Matrix src;
+    if (it == tensors.end() || !src.Open(it->second, n, k)) return false;
+    if (sme2) {
+#ifdef MITSUME_HAVE_SME2_KAI
+      std::vector<float> weights;
+      if (!src.Expand(weights)) return false;
+      dst.pack_nxk_f32(weights.data(), n, k, true, false);
+      return dst.kind == Sme2PackedWeight::Kind::Sme2Bf16;
+#else
+      return false;
+#endif
+    }
     dst.kind = Sme2PackedWeight::Kind::Int8Q8;
     auto& mat = dst.int8_mat;
     dst.N = mat.N = n;
     dst.K = mat.K = k;
     mat.ng = k / 64;
     mat.n_tiles = n / 16;
-    mat.panels.resize(groups / 16);
-    const auto* raw = static_cast<const uint8_t*>(v.data);
-    // Row-major F16 block maxima, followed by row-major signed bytes.
+    mat.panels.resize(src.groups / 16);
     for (int row = 0; row < n; ++row) {
       const int lane = row % 16;
       for (int g = 0; g < mat.ng; ++g) {
-        auto& panel = mat.panels[(row / 16) * mat.ng + g];
+        auto& panel = mat.panels[static_cast<size_t>(row / 16) * mat.ng + g];
         const size_t i = static_cast<size_t>(row) * mat.ng + g;
-        ggml_fp16_t peak;
-        std::memcpy(&peak, raw + 2 * i, 2);
-        panel.d[lane] = ggml_fp16_to_fp32(peak) / 127.0f;
-        const auto* src = raw + 2 * groups + i * 64;
+        if (!src.Scale(i, panel.d[lane])) return false;
+        const auto* bytes = src.values + i * 64;
         auto* q = (lane < 8 ? panel.q_lo : panel.q_hi) + (lane % 8) * 4;
         int sum = 0;
         for (int j = 0; j < 16; ++j) {
-          std::memcpy(q + 32 * j, src + 4 * j, 4);
+          std::memcpy(q + 32 * j, bytes + 4 * j, 4);
           for (int b = 0; b < 4; ++b) sum += q[32 * j + b];
         }
         panel.wsum128[lane] = sum * 128;
@@ -52,10 +105,41 @@ inline bool LoadMozkeyQ8(const TensorMap& tensors, int layer, int dim,
     }
     return true;
   };
-  return norm("ln1.weight", block.ln1_w) && norm("ln1.bias", block.ln1_b) &&
-         norm("ln2.weight", block.ln2_w) && norm("ln2.bias", block.ln2_b) &&
+  return LoadMozkeyNorms(tensors, layer, dim, block.ln1_w, block.ln1_b,
+                          block.ln2_w, block.ln2_b) &&
          matrix("qkv.weight", qkv, dim, block.qkv) &&
          matrix("proj.weight", dim, dim, block.proj) &&
          matrix("fc1.weight", ffn, dim, block.fc1) &&
          matrix("fc2.weight", dim, ffn, block.fc2);
+}
+
+// ggml Q8_0 uses 32 values per block. The two halves of each stored B64
+// group share the same rounded scale. Leave hardware repacking to ggml.
+inline bool UploadMozkeyQ8(const TensorMap& tensors, int layer, const char* name,
+                           ggml_tensor* dst) {
+  struct Block {
+    ggml_fp16_t scale;
+    int8_t values[32];
+  };
+  static_assert(sizeof(Block) == 34 && offsetof(Block, values) == 2);
+  const auto it = tensors.find("blocks." + std::to_string(layer) + "." + name);
+  if (it == tensors.end() || !dst || dst->type != GGML_TYPE_Q8_0 ||
+      ggml_blck_size(dst->type) != 32 || ggml_type_size(dst->type) != sizeof(Block) ||
+      dst->ne[0] <= 0 || dst->ne[0] > INT32_MAX || dst->ne[1] <= 0 ||
+      dst->ne[1] > INT32_MAX || dst->ne[2] != 1 || dst->ne[3] != 1) return false;
+  MozkeyQ8Matrix src;
+  if (!src.Open(it->second, static_cast<int>(dst->ne[1]),
+                static_cast<int>(dst->ne[0]))) return false;
+  const size_t bytes = 2 * src.groups * sizeof(Block);
+  if (ggml_nbytes(dst) != bytes) return false;
+  std::vector<Block> blocks(2 * src.groups);
+  for (size_t i = 0; i < src.groups; ++i) {
+    float step;
+    if (!src.Scale(i, step)) return false;
+    blocks[2 * i].scale = blocks[2 * i + 1].scale = ggml_fp32_to_fp16(step);
+    std::memcpy(blocks[2 * i].values, src.values + i * 64, 32);
+    std::memcpy(blocks[2 * i + 1].values, src.values + i * 64 + 32, 32);
+  }
+  ggml_backend_tensor_set(dst, blocks.data(), 0, bytes);
+  return true;
 }
