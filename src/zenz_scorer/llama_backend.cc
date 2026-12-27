@@ -8,6 +8,7 @@
 
 #include "zenz/zenz_wire_protocol.h"
 #include "zenz_scorer/llama_http_client.h"
+#include "zenz_scorer/nagamochi_prompt.h"
 
 namespace mozc {
 namespace zenz_scorer {
@@ -39,8 +40,8 @@ PosixZenzResponse ConvertResponse(
 }  // namespace
 
 PosixZenzBackend CreateLlamaHttpBackend(LlamaBackendOptions options) {
-  return [options = std::move(options)](
-             const PosixZenzRequest& request) -> PosixZenzResponse {
+  return [options = std::move(options), slot = NagamochiSlot{}](
+             const PosixZenzRequest& request) mutable -> PosixZenzResponse {
     LlamaHttpCompletionRequest completion_request;
     completion_request.port = options.port;
     completion_request.api_key = options.api_key;
@@ -49,6 +50,11 @@ PosixZenzBackend CreateLlamaHttpBackend(LlamaBackendOptions options) {
     completion_request.max_output_chars = request.max_output_chars;
     completion_request.prompt = request.prompt;
     completion_request.cancellation_fd = request.peer_fd;
+    if constexpr (nagamochi::kDesktop) {
+      completion_request.slot = &slot;
+      completion_request.history_scope = request.history_scope;
+      completion_request.prepare_history = request.prepare_history;
+    }
     return ConvertResponse(
         PostLlamaHttpCompletion(completion_request));
   };

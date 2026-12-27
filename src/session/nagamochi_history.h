@@ -12,7 +12,7 @@
 namespace mozc::session {
 
 // Per Session, IME thread only. Never copy this into an undo snapshot, the
-// user dictionary or a log. Replay complete records into a fresh RWKV state.
+// user dictionary or a log. The selected records remain authoritative.
 class NagamochiHistory {
  public:
   // Only for inspecting a complete commit. Model input limits are independent.
@@ -22,8 +22,7 @@ class NagamochiHistory {
   // A fixed writing sample is a setting, never a history record.
   static constexpr size_t kMaxReferenceChars = 64;
   static bool IsValidReferenceText(std::string_view text);
-  // Add Topic after history selection. Do not evict context or replay a
-  // partial example if the complete sample does not fit.
+  // Add a complete Topic to a standalone query before budgeting history.
   static void AddReferenceText(std::string_view text, std::string* prompt);
 
   static bool StartsWithHonorific(std::string_view suffix);
@@ -38,7 +37,17 @@ class NagamochiHistory {
   uint64_t RecordCommit(std::string_view surface, std::string_view reading,
                         bool corrected, std::string_view personal_name = {});
   void Undo(uint64_t id);
-  void Clear() { records_.clear(); }
+  void Clear() {
+    records_.clear();
+    InvalidateScope();
+  }
+  // Call on the final, filtered prompt. Only a byte-identical history or
+  // whole-record extension may share a scope. A query is never retained.
+  uint64_t ScopeForPrompt(std::string_view prompt);
+  void InvalidateScope() {
+    scope_ = 0;
+    prefix_.clear();
+  }
   bool empty() const { return records_.empty(); }
 
   // A standalone query has no EOS. Invalid input fails closed.
@@ -48,7 +57,7 @@ class NagamochiHistory {
       std::string_view query, std::string_view reading = {},
       std::span<const std::string> conjugating_words = {},
       std::span<const std::string> noun_words = {},
-      bool* used_proxy = nullptr) const;
+      bool* used_proxy = nullptr, std::string_view reference_text = {}) const;
 
  private:
   enum class Kind { kText, kStandaloneName, kProxiedText };
@@ -61,6 +70,8 @@ class NagamochiHistory {
   };
   std::deque<RecordData> records_;
   uint64_t serial_ = 0;
+  uint64_t scope_ = 0;
+  std::string prefix_;
 };
 
 }  // namespace mozc::session

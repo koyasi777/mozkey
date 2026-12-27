@@ -29,10 +29,11 @@ TEST(NagamochiPromptTest, RejectsMissingAndOversizedRecords) {
   EXPECT_TRUE(Json("x" + eos).empty());
   EXPECT_TRUE(Json(eos + "x").empty());
   EXPECT_TRUE(Json("x" + eos + eos + "y").empty());
-  EXPECT_TRUE(Json(std::string(288, 'a') + eos + "q").empty());
-  EXPECT_TRUE(Json(std::string(881, 'a')).empty());
+  const std::string too_long(nagamochi::kMaxRecordBytes, 'a');
+  EXPECT_TRUE(Json(too_long + eos + "q").empty());
+  EXPECT_TRUE(Json(std::string(nagamochi::kMaxInputBytes + 1, 'a')).empty());
   std::string too_many;
-  for (int i = 0; i < 9; ++i) too_many += "a" + eos;
+  for (size_t i = 0; i <= nagamochi::kMaxRecords; ++i) too_many += "a" + eos;
   EXPECT_TRUE(Json(too_many + "q").empty());
 }
 
@@ -60,5 +61,96 @@ TEST(NagamochiPromptTest, AcceptsCompleteResponsesWithOrWithoutMetadata) {
     "stop_type": "eos", "truncated": false
   })"));
 }
+
+TEST(NagamochiPromptTest, PreparesHistoryWithFinalNumericEosAndNoQuery) {
+  const std::string eos(1, '\0');
+  const auto prepare = [](std::string_view text) {
+    return NagamochiPromptJson(
+        text, [](std::string_view s) { return std::string(s); }, true);
+  };
+  EXPECT_EQ(prepare("前" + eos + "次" + eos), R"(["前",3,"次",3])");
+  EXPECT_TRUE(prepare("前" + eos + "現在").empty());
+  EXPECT_TRUE(prepare("前" + eos + eos).empty());
+  const std::string longest(nagamochi::kMaxRecordBytes - 1, 'x');
+  EXPECT_FALSE(prepare(longest + eos).empty());
+  EXPECT_TRUE(prepare(longest + "x" + eos).empty());
+  std::string records;
+  for (size_t i = 0; i < nagamochi::kMaxRecords; ++i) records += "x" + eos;
+  EXPECT_FALSE(prepare(records).empty());
+  EXPECT_TRUE(prepare(records + "x" + eos).empty());
+  // Exercise both limits simultaneously in both kinds of requests.
+  std::string full;
+  for (int i = 0; i < 32; ++i) full += "abcdefghijk" + eos;
+  ASSERT_EQ(full.size(), 384u);
+  EXPECT_FALSE(prepare(full).empty());
+  EXPECT_TRUE(prepare("a" + full).empty());
+  EXPECT_FALSE(Json(full + "q").empty());
+  EXPECT_TRUE(Json("a" + full + "q").empty());
+}
+
+TEST(NagamochiPromptTest, ReportsOnlyConfirmedHitsAndExtensions) {
+  NagamochiSlot slot;
+  const std::string history("abc\0", 4);
+  const auto extended = history + history;
+  const char* ok = R"({"timings":{"cache_n":3}})";
+  NagamochiRequest first(&slot, 7001, 17, history + "a", false);
+  EXPECT_FALSE(first.reuse());
+  EXPECT_STREQ(first.Completed(ok), "ok_prepare");
+  NagamochiRequest base(&slot, 7001, 17, history, true);
+  EXPECT_STREQ(
+      base.Prepared(
+          R"({"truncated":false,"tokens_evaluated":3,"stop_type":"limit",)"
+          R"("timings":{"cache_n":0,"prompt_n":3}})"),
+      "prepared");
+  NagamochiRequest same(&slot, 7001, 17, history + "b", false);
+  EXPECT_TRUE(same.reuse());
+  EXPECT_STREQ(same.Completed(ok), "ok_reuse");
+  NagamochiRequest append(&slot, 7001, 17, extended + "c", false);
+  EXPECT_TRUE(append.reuse());
+  EXPECT_STREQ(append.Completed(ok), "ok_prepare");
+  NagamochiRequest prime(&slot, 7001, 17, extended, true);
+  EXPECT_STREQ(prime.Prepared(R"({"truncated":false,"tokens_evaluated":5,)"
+                              R"("timings":{"cache_n":3,"prompt_n":2}})"),
+               "prepared_delta");
+  EXPECT_EQ(slot.tokens, 5);
+  NagamochiRequest miss(&slot, 7001, 17, extended + "d", false);
+  EXPECT_STREQ(miss.Completed(ok), "ok_prepare");
+  EXPECT_EQ(slot.scope, 0);
+}
+
+TEST(NagamochiPromptTest, RejectsIncompleteOrInconsistentPreparations) {
+  NagamochiSlot slot;
+  const std::string h("abc\0", 4);
+  for (auto json :
+       {"{}", R"({"tokens_evaluated":3,"cache_n":0,"prompt_n":3})",
+        R"({"truncated":true,"tokens_evaluated":3,"cache_n":0,"prompt_n":3})",
+        R"({"truncated":false,"tokens_evaluated":3,"cache_n":2,"prompt_n":3})",
+        R"({"truncated":false,"tokens_evaluated":3,"cache_n":-1,"prompt_n":4})",
+        R"({"truncated":false,"tokens_evaluated":3,"cache_n":0})"}) {
+    slot = {17, 4, 3, 7001};
+    NagamochiRequest prime(&slot, 7001, 17, h, true);
+    EXPECT_EQ(prime.Prepared(json), nullptr);
+    EXPECT_EQ(slot.scope, 0);
+  }
+}
+
+TEST(NagamochiPromptTest, InvalidateOnBoundaryOrAbortedRequest) {
+  NagamochiSlot slot;
+  const std::string h("abc\0", 4);
+  auto eligible = [&](int port, uint64_t scope, const std::string& text) {
+    slot = {17, 4, 3, 7001};
+    NagamochiRequest request(&slot, port, scope, text, false);
+    EXPECT_EQ(slot.scope, 0);
+    return request.reuse();
+  };
+  EXPECT_FALSE(eligible(7002, 17, h + "q"));
+  EXPECT_FALSE(eligible(7001, 18, h + "q"));
+  EXPECT_FALSE(eligible(7001, 0, h + "q"));
+  EXPECT_FALSE(eligible(7001, 17, "q"));
+  EXPECT_FALSE(eligible(7001, 17, std::string("a\0q", 3)));
+  EXPECT_TRUE(eligible(7001, 17, h + "q"));
+  EXPECT_FALSE(NagamochiRequest(&slot, 7001, 17, h + "q", false).reuse());
+}
+
 }  // namespace
 }  // namespace mozc::zenz_scorer

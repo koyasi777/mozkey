@@ -23,8 +23,9 @@ inline constexpr bool kDesktop = false;
 // Only the scorer may map a boundary to a numeric token. Never parse a
 // token id, JSON or an arbitrary control sequence supplied by the user.
 inline constexpr char kBoundary = '\0';
-inline constexpr size_t kMaxRecords = 8;
-inline constexpr size_t kMaxHistoryBytes = 288;
+inline constexpr size_t kMaxRecordBytes = 288;  // including EOS
+inline constexpr size_t kMaxRecords = 32;
+inline constexpr size_t kMaxHistoryBytes = 384;
 inline constexpr size_t kMaxInputBytes = 880;  // 1024 - generation and margin
 inline constexpr int kEos = 3;
 

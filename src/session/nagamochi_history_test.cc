@@ -2,12 +2,22 @@
 #include "session/nagamochi_history.h"
 
 #include <string>
+#include <string_view>
 
 #include "testing/gunit.h"
 #include "zenz/nagamochi.h"
 
 namespace mozc::session {
 namespace {
+
+std::string FillBytes(size_t bytes) {
+  std::string text;
+  while (bytes >= 3) {
+    text += "あ";
+    bytes -= 3;
+  }
+  return text.append(bytes, 'a');
+}
 
 TEST(NagamochiHistoryTest, StageTwoQueryOmitsAbsentContext) {
   EXPECT_EQ(NagamochiHistory::Query("きょうとではたらく", "", ""),
@@ -29,15 +39,19 @@ TEST(NagamochiHistoryTest, ReferenceFollowsEosAndPrecedesBothContexts) {
   ASSERT_NE(correction, 0);
   const std::string prefix = "前文" + eos + "\uEE00キョウト\uEE01京都" + eos;
   for (const bool use_history : {false, true}) {
-    auto prompt = use_history ? history.WithHistory(query) : query;
-    NagamochiHistory::AddReferenceText("例文 参照", &prompt);
+    auto prompt = query;
+    if (use_history) {
+      prompt = history.WithHistory(query, {}, {}, {}, nullptr, "例文 参照");
+    } else {
+      NagamochiHistory::AddReferenceText("例文 参照", &prompt);
+    }
     EXPECT_EQ(prompt, (use_history ? prefix : std::string()) +
                           "\uEE04例文　参照\uEE02また\uEE07日\uEE00アウ\uEE01");
   }
   EXPECT_EQ(history.WithHistory(query), prefix + query);
   history.Undo(correction);
-  auto after_undo = history.WithHistory(query);
-  NagamochiHistory::AddReferenceText("参考", &after_undo);
+  const auto after_undo =
+      history.WithHistory(query, {}, {}, {}, nullptr, "参考");
   EXPECT_EQ(after_undo, "前文" + eos + "\uEE04参考" + query);
 }
 
@@ -72,27 +86,128 @@ TEST(NagamochiHistoryTest, ReferenceUsesUnicodeLimitAndRejectsUnsafeSettings) {
   }
 }
 
-TEST(NagamochiHistoryTest, ReferenceNeverEvictsHistoryOrCutsAnExample) {
-  NagamochiHistory history;
-  ASSERT_NE(history.Record("履歴"), 0);
-  const std::string marker_and_text = "\uEE04見本";
-  for (const size_t extra : {0u, 1u}) {
-    std::string prompt = history.WithHistory("q");
-    prompt.resize(nagamochi::kMaxInputBytes - marker_and_text.size() + extra, 'a');
-    const std::string before = prompt;
-    NagamochiHistory::AddReferenceText("見本", &prompt);
-    if (extra == 0) {
-      EXPECT_EQ(prompt.size(), nagamochi::kMaxInputBytes);
-      EXPECT_EQ(prompt, std::string("履歴") + '\0' + marker_and_text +
-                            before.substr(std::string("履歴").size() + 1));
-    } else {
-      EXPECT_EQ(prompt, before);
-    }
+TEST(NagamochiHistoryTest, ReservesCompleteNormalizedTopicBeforeHistory) {
+  NagamochiHistory h;
+  const std::string eos(1, '\0');
+  ASSERT_NE(h.Record("古"), 0);
+  ASSERT_NE(h.Record("新"), 0);
+  const auto with_topic = [&](std::string_view query, std::string_view text) {
+    return h.WithHistory(query, {}, {}, {}, nullptr, text);
+  };
+  const std::string topic = "\uEE04見　本";
+  const std::string both = "古" + eos + "新" + eos;
+  std::string query(nagamochi::kMaxInputBytes - both.size() - topic.size(), 'q');
+  const auto full = with_topic(query, "見 本");
+  EXPECT_EQ(full, both + topic + query);
+  EXPECT_EQ(full.size(), 880u);
+  const auto scope = h.ScopeForPrompt(full);
+  EXPECT_NE(scope, 0);
+  query += 'q';
+  const auto shorter = with_topic(query, "見 本");
+  EXPECT_EQ(shorter, "新" + eos + topic + query);
+  EXPECT_NE(h.ScopeForPrompt(shorter), scope);
+  for (const auto* invalid : {"", " 　", "user@example.org", "\uEE04"}) {
+    EXPECT_EQ(with_topic(query, invalid), both + query);
   }
-  auto proxy = NagamochiHistory::Query("きむらさん", {}, {});
-  const auto original = proxy;
-  NagamochiHistory::AddReferenceText("木村さん", &proxy);
-  EXPECT_EQ(proxy, original);
+  // The query itself takes precedence. Do not send part of a sample.
+  query.resize(nagamochi::kMaxInputBytes - topic.size(), 'q');
+  EXPECT_EQ(with_topic(query, "見 本"), topic + query);
+  query += 'q';
+  EXPECT_EQ(with_topic(query, "見 本"), both + query);
+  EXPECT_TRUE(with_topic("", "見本").empty());
+}
+
+TEST(NagamochiHistoryTest, FullReferenceKeepsMostRecentWholeRecords) {
+  NagamochiHistory h;
+  const auto query = NagamochiHistory::Query(
+      FillBytes(72), FillBytes(120), FillBytes(120));
+  const auto sample = FillBytes(192);  // 64 characters.
+  const auto record = FillBytes(36);
+  std::string prefix;
+  for (int i = 0; i < 10; ++i) {
+    ASSERT_NE(h.Record(record), 0);
+    if (i != 0) prefix += record + '\0';
+  }
+  EXPECT_EQ(h.WithHistory(query), record + '\0' + prefix + query);
+  EXPECT_EQ(h.WithHistory(query, {}, {}, {}, nullptr, sample),
+            prefix + "\uEE04" + sample + query);
+}
+
+TEST(NagamochiHistoryTest, ReferenceHonorsProxyProtection) {
+  NagamochiHistory h;
+  const auto proxy = NagamochiHistory::Query("きむらさん", {}, {});
+  EXPECT_EQ(h.WithHistory(proxy, {}, {}, {}, nullptr, "木村さん"), proxy);
+  ASSERT_NE(h.RecordCommit("昨日桜さんと", "きのうさくらさんと", true, "桜"), 0);
+  bool used = false;
+  const std::string prefix = std::string("昨日木村さんと") + '\0';
+  EXPECT_EQ(h.WithHistory("q", {}, {}, {}, &used, "木村さん"), prefix + "q");
+  EXPECT_TRUE(used);
+  EXPECT_EQ(h.WithHistory("q", {}, {}, {}, &used, "参考"),
+            prefix + "\uEE04参考q");
+  EXPECT_TRUE(used);
+  EXPECT_EQ(h.WithHistory(proxy, {}, {}, {}, &used, "参考"),
+            "\uEE04参考" + proxy);
+  EXPECT_FALSE(used);
+}
+
+TEST(NagamochiHistoryTest, OnlyConflictingOlderCorrectionsLoseTheirReading) {
+  NagamochiHistory h;
+  const std::string eos(1, '\0');
+  const auto key = NagamochiHistory::Query("いし", {}, {});
+  const auto other = NagamochiHistory::Query("いしゃ", {}, {});
+  ASSERT_NE(h.Record("医師", "いし"), 0);
+  ASSERT_NE(h.Record("医者", "いしゃ"), 0);
+  ASSERT_NE(h.RecordCommit("意思", "いし", false), 0);
+  const std::string context = other + "医者" + eos + "意思" + eos;
+  const std::string before = key + "医師" + eos + context;
+  EXPECT_EQ(h.WithHistory("q"), before + "q");
+  const auto original = h.ScopeForPrompt(before + "q");
+  const auto stone = h.Record("石", "イシ");
+  ASSERT_NE(stone, 0);
+  const std::string changed = "医師" + eos + context + key + "石" + eos;
+  EXPECT_EQ(h.WithHistory("q"), changed + "q");
+  const auto scope = h.ScopeForPrompt(changed + "q");
+  EXPECT_NE(scope, original);
+  EXPECT_EQ(h.ScopeForPrompt(h.WithHistory("r")), scope);
+  const auto doctor = h.Record("医師", "いし");
+  ASSERT_NE(doctor, 0);
+  EXPECT_EQ(h.WithHistory("q"), before + "石" + eos + key + "医師" + eos + "q");
+  h.Undo(doctor);
+  EXPECT_EQ(h.WithHistory("q"), changed + "q");
+  h.Undo(stone);
+  EXPECT_EQ(h.WithHistory("q"), before + "q");
+  EXPECT_NE(h.ScopeForPrompt(before + "q"), original);
+}
+
+TEST(NagamochiHistoryTest, OnlyEligibleCorrectionsCanOverrideOlderOnes) {
+  NagamochiHistory h;
+  const std::string eos(1, '\0');
+  const auto key = NagamochiHistory::Query("かなえ", {}, {});
+  ASSERT_NE(h.Record("かなえ", "かなえ"), 0);
+  const std::string first = key + "かなえ" + eos;
+  const auto name = h.RecordCommit("佳苗", "かなえ", true, "佳苗");
+  ASSERT_NE(name, 0);
+  const std::string nouns[] = {"かなえ"};
+  EXPECT_EQ(h.WithHistory("q"), first + "q");
+  EXPECT_EQ(h.WithHistory("q", "かなえ", {}, nouns), first + "佳苗" + eos + "q");
+  EXPECT_EQ(h.WithHistory("q", "かなえさん", {}, nouns),
+            "かなえ" + eos + key + "佳苗" + eos + "q");
+  h.Undo(name);
+  ASSERT_NE(h.Record("佳苗", "かなえ"), 0);
+  const std::string verbs[] = {"かなえる"};
+  EXPECT_EQ(h.WithHistory("q", "ゆめをかなえる", verbs), first + "q");
+}
+
+TEST(NagamochiHistoryTest, RemovingReadingDoesNotBackfillOldRecords) {
+  NagamochiHistory h;
+  const std::string eos(1, '\0');
+  const auto key = NagamochiHistory::Query("はし", {}, {});
+  ASSERT_NE(h.Record("旧"), 0);
+  ASSERT_NE(h.Record("橋", "はし"), 0);
+  ASSERT_NE(h.Record("箸", "はし"), 0);
+  const std::string latest = key + "箸" + eos;
+  const std::string query(nagamochi::kMaxInputBytes - 2 * latest.size(), 'q');
+  EXPECT_EQ(h.WithHistory(query), "橋" + eos + latest + query);
 }
 
 TEST(NagamochiHistoryTest, ConfirmationAndCorrectionAreDifferent) {
@@ -145,12 +260,21 @@ TEST(NagamochiHistoryTest, KeepsWholeRecordsOutsideSingleInflectionCollision) {
 
 TEST(NagamochiHistoryTest, ConjugationExclusionDoesNotExpandReplayBudget) {
   NagamochiHistory h;
-  std::string long_text;
-  for (int i = 0; i < 93; ++i) long_text += "あ";
-  ASSERT_NE(h.Record(long_text), 0);
+  // The oldest record would fit after the collision was removed.
+  ASSERT_NE(h.Record("旧"), 0);
+  const size_t remaining =
+      nagamochi::kMaxHistoryBytes -
+      NagamochiHistory::Query("かなえ", {}, {}).size() -
+      std::string("佳苗").size() - 1;
+  const auto front = FillBytes(remaining / 2 - 1);
+  const auto back = FillBytes(remaining - remaining / 2 - 1);
+  ASSERT_NE(h.Record(front), 0);
+  ASSERT_NE(h.Record(back), 0);
   ASSERT_NE(h.Record("佳苗", "かなえ"), 0);
   const std::string words[] = {"かなえる"};
-  EXPECT_EQ(h.WithHistory("q", "ゆめをかなえる", words), "q");
+  EXPECT_EQ(h.WithHistory("q").size(), nagamochi::kMaxHistoryBytes + 1);
+  EXPECT_EQ(h.WithHistory("q", "ゆめをかなえる", words),
+            front + '\0' + back + '\0' + "q");
   EXPECT_EQ(h.RecordCommit("佳苗", "user@example.org", false), 0);
   EXPECT_EQ(h.RecordCommit("佳苗", "\uEE00", false), 0);
   EXPECT_EQ(h.RecordCommit("佳苗", "", true), 0);
@@ -175,8 +299,7 @@ TEST(NagamochiHistoryTest, RejectsReservedSensitiveAndMalformedText) {
 
 TEST(NagamochiHistoryTest, TailKeepsGraphemesAndOriginalPrivacy) {
   NagamochiHistory h;
-  std::string tail;
-  for (int i = 0; i < 94; ++i) tail += "あ";
+  const std::string tail = FillBytes(nagamochi::kMaxRecordBytes - 6);
   const auto query = NagamochiHistory::Query("はし", {}, {});
   const std::string eos(1, '\0');
   // Five bytes remain. A separated combining mark or IVS would fit.
@@ -197,7 +320,7 @@ TEST(NagamochiHistoryTest, TailKeepsGraphemesAndOriginalPrivacy) {
 }
 
 TEST(NagamochiHistoryTest, TailKeepsWholeUnitsAtEveryByteBoundary) {
-  constexpr size_t kBudget = nagamochi::kMaxHistoryBytes - 1;
+  constexpr size_t kBudget = nagamochi::kMaxRecordBytes - 1;
   for (const std::string unit : {"ｶﾞ", "ﾊﾟ", "か\u3099", "e\u0301", "e\u0301\u0327",
                                  "1\u20E3", "\u1100\u1161\u11A8", "神\U000E0100",
                                  "👩‍💻"}) {
@@ -249,8 +372,7 @@ TEST(NagamochiHistoryTest, ProxiedSentenceForgetsOriginalReading) {
   EXPECT_EQ(h.RecordCommit("咲良さん", "さくらさん", true, "佳苗"), 0);
   EXPECT_EQ(h.RecordCommit("暗証番号は咲良", "さくら", true, "咲良"), 0);
   h.Clear();
-  std::string tail;
-  for (int i = 0; i < 94; ++i) tail += "あ";
+  const std::string tail = FillBytes(nagamochi::kMaxRecordBytes - 6);
   ASSERT_NE(h.RecordCommit("咲良" + tail, "さくら", false, "咲良"), 0);
   EXPECT_EQ(h.WithHistory("q", {}, {}, {}, &proxy), tail + eos + "q");
   EXPECT_FALSE(proxy);
@@ -285,17 +407,110 @@ TEST(NagamochiHistoryTest, EvictsWholeRecordsAndKeepsSessionsSeparate) {
   auto q = NagamochiHistory::Query("つぎ", {}, {});
   EXPECT_EQ(a.WithHistory(q).find("旧"), std::string::npos);
   EXPECT_EQ(b.WithHistory(q), q);
-  std::string long_text;
-  for (int i = 0; i < 93; ++i) long_text += "あ";
-  long_text += "a";
+  a.Clear();
+  const auto long_text = FillBytes(nagamochi::kMaxRecordBytes - 8);
   const auto id = a.Record(long_text + "こんにちは");
   ASSERT_NE(id, 0);
   EXPECT_EQ(a.WithHistory(q),
             long_text.substr(9) + "こんにちは" + std::string(1, '\0') + q);
   a.Undo(id);
   ASSERT_NE(a.Record(long_text), 0);
-  EXPECT_EQ(a.WithHistory(q).size(), 285 + q.size());
-  EXPECT_EQ(a.WithHistory(std::string(879,'b')), std::string(879,'b'));
+  EXPECT_EQ(a.WithHistory(q).size(), long_text.size() + 1 + q.size());
+  const std::string big_query(nagamochi::kMaxInputBytes - 1, 'b');
+  EXPECT_EQ(a.WithHistory(big_query), big_query);
 }
+
+TEST(NagamochiHistoryTest, RecordBoundStaysIndependentOfWindow) {
+  const std::string eos(1, '\0');
+  const auto value = FillBytes(150);
+  const auto key = FillBytes(150);
+  ASSERT_EQ(NagamochiHistory::Query(key, {}, {}).size() + value.size() + 1, 307u);
+  NagamochiHistory h;
+  ASSERT_NE(h.Record(value, key), 0);
+  EXPECT_EQ(h.WithHistory("q"), value + eos + "q");
+  // A correction at the exact record limit fits. One more byte demotes it.
+  const auto prefix = NagamochiHistory::Query(key, {}, {});
+  const auto exact = FillBytes(nagamochi::kMaxRecordBytes - prefix.size() - 1);
+  h.Clear();
+  ASSERT_NE(h.Record(exact, key), 0);
+  EXPECT_EQ(h.WithHistory("q"), prefix + exact + eos + "q");
+  h.Clear();
+  ASSERT_NE(h.Record(exact + "a", key), 0);
+  EXPECT_EQ(h.WithHistory("q"), exact + "a" + eos + "q");
+}
+
+TEST(NagamochiHistoryTest, WholeWindowAndScopeBoundaries) {
+  const std::string eos(1, '\0');
+  NagamochiHistory h;
+  const auto first = FillBytes(nagamochi::kMaxHistoryBytes / 2 - 1);
+  const auto second = FillBytes(nagamochi::kMaxHistoryBytes - first.size() - 2);
+  ASSERT_NE(h.Record(first), 0);
+  const auto scope = h.ScopeForPrompt(h.WithHistory("q"));
+  ASSERT_NE(scope, 0);
+  ASSERT_NE(h.Record(second), 0);
+  const auto window = first + eos + second + eos;
+  ASSERT_EQ(window.size(), 384u);
+  EXPECT_EQ(h.ScopeForPrompt(h.WithHistory("q")), scope);
+  std::string q(nagamochi::kMaxInputBytes - window.size(), 'q');
+  EXPECT_EQ(h.WithHistory(q), window + q);
+  q += 'q';
+  EXPECT_EQ(h.WithHistory(q), second + eos + q);
+  ASSERT_NE(h.Record("末"), 0);
+  EXPECT_EQ(h.WithHistory("q"), second + eos + "末" + eos + "q");
+  EXPECT_NE(h.ScopeForPrompt(h.WithHistory("q")), scope);
+}
+
+TEST(NagamochiHistoryTest, ScopeFollowsSelectedRecordsOnly) {
+  NagamochiHistory h;
+  const auto query = NagamochiHistory::Query("かなえさん", {}, {});
+  EXPECT_EQ(h.ScopeForPrompt(query), 0);
+  ASSERT_NE(h.Record("前文"), 0);
+  const auto first = h.ScopeForPrompt(h.WithHistory(query));
+  ASSERT_NE(first, 0);
+  const auto changed = h.WithHistory(NagamochiHistory::Query("あう", "また", "日"),
+                                     {}, {}, {}, nullptr, "見本");
+  EXPECT_EQ(h.ScopeForPrompt(changed), first);
+
+  ASSERT_NE(h.Record("佳苗", "かなえ"), 0);
+  ASSERT_NE(h.Record("後文"), 0);
+  EXPECT_EQ(h.ScopeForPrompt(h.WithHistory(query)), first);
+  const std::string verbs[] = {"かなえる"};
+  const auto filtered =
+      h.WithHistory(NagamochiHistory::Query("ゆめをかなえる", {}, {}),
+                    "ゆめをかなえる", verbs);
+  const auto second = h.ScopeForPrompt(filtered);
+  ASSERT_NE(second, 0);
+  EXPECT_NE(second, first);
+  EXPECT_NE(h.ScopeForPrompt(h.WithHistory(query)), second);
+}
+
+TEST(NagamochiHistoryTest, IdenticalBytesDoNotReviveRetiredScopes) {
+  NagamochiHistory h;
+  NagamochiHistory other;
+  ASSERT_NE(h.Record("前文"), 0);
+  ASSERT_NE(other.Record("前文"), 0);
+  const auto prompt = h.WithHistory("q");
+  const auto first = h.ScopeForPrompt(prompt);
+  ASSERT_NE(first, 0);
+  EXPECT_NE(other.ScopeForPrompt(other.WithHistory("q")), first);
+
+  // The appended record is undone before the next prompt is submitted.
+  const auto id = h.Record("追加");
+  ASSERT_NE(id, 0);
+  h.Undo(id);
+  ASSERT_EQ(h.WithHistory("q"), prompt);
+  const auto after_undo = h.ScopeForPrompt(prompt);
+  ASSERT_NE(after_undo, 0);
+  EXPECT_NE(after_undo, first);
+  EXPECT_EQ(h.ScopeForPrompt("q"), 0);
+  const auto after_bypass = h.ScopeForPrompt(prompt);
+  ASSERT_NE(after_bypass, 0);
+  EXPECT_NE(after_bypass, after_undo);
+
+  h.Clear();
+  ASSERT_NE(h.Record("前文"), 0);
+  EXPECT_NE(h.ScopeForPrompt(h.WithHistory("q")), after_bypass);
+}
+
 }  // namespace
 }  // namespace mozc::session

@@ -855,7 +855,7 @@ Windows / macOS で好みの表記を補正の手掛かりにするには、「�
 
 #### AI 補正の学習（確定履歴）
 
-「辞書」→「学習機能」を「有効」にし、「入力補助」→「AI 補正の学習（確定履歴）」→ **「直近の確定履歴を nagamochi の補正に使う」** をオンにすると、確定した表記や訂正が次の補正の手掛かりになります。既定はオフです。直近 8 件までを入力セッションごとにメモリに保持し、1 回の補正に最大 288 バイトの履歴を使います。オフにして適用すると一時履歴が消えます。モデルの重みは変わりません。
+「辞書」→「学習機能」を「有効」にし、「入力補助」→「AI 補正の学習（確定履歴）」→ **「直近の確定履歴を nagamochi の補正に使う」** をオンにすると、確定した表記や訂正が次の補正の手掛かりになります。既定はオフです。入力セッションごとに直近 32 件までをメモリに保持し、1 回の補正に最大 384 バイトの履歴を使います。「変換の参考文」を併用するときは、参考文が入るように古い履歴から省きます。同じ読みを異なる表記に訂正した場合、直近の訂正と異なる古い表記は、読みを付けずに文脈として使います。オフにして適用すると一時履歴が消えます。モデルの重みは変わりません。
 
 **C：確定した AI 補正を Mozc の変換履歴にも保存する** をオンにすると、明示的に確定した AI 補正を Mozc の通常変換にも生かせます。オフでも通常の変換履歴の設定は変わりません。
 
@@ -2511,7 +2511,7 @@ Reference text starts off and empty. Turning it off keeps the text in local sett
 
 #### AI correction learning (conversion history)
 
-Set **Dictionary → Adjust conversion based on previous input** to **Yes**, then enable **Advanced → AI correction learning (conversion history) → Use recent choices in nagamochi corrections**. This option is off by default. Recent commits and corrections guide subsequent requests. Mozkey keeps up to eight records in memory per input session and uses at most 288 bytes of history per request. Turn the option off and apply to clear this history. Model weights stay unchanged.
+Set **Dictionary → Adjust conversion based on previous input** to **Yes**, then enable **Advanced → AI correction learning (conversion history) → Use recent choices in nagamochi corrections**. This option is off by default. Recent commits and corrections guide subsequent requests. Mozkey keeps up to 32 records in memory per input session and uses at most 384 bytes of history per request. It omits older records as needed to make room for your reference text. If corrections for the same reading disagree, older spellings that differ from the latest correction remain as context without their reading. Turn the option off and apply to clear this history. Model weights stay unchanged.
 
 **C. Also save accepted AI corrections in Mozc conversion history** lets Mozc learn from explicitly committed AI corrections. Turning it off leaves ordinary Mozc learning unchanged.
 

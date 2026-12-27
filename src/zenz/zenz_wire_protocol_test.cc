@@ -42,6 +42,17 @@ TEST(ZenzWireProtocolTest, ResponseHeaderLayoutRemainsStable) {
   EXPECT_EQ(offsetof(ZenzWireResponseHeader, debug_size), 24);
 }
 
+TEST(ZenzWireProtocolTest, ScopedRequestsAreDesktopOnly) {
+  EXPECT_EQ(RequestKind(0, false), kZenzWireKindRequest);
+  EXPECT_FALSE(HasHistoryScope(kZenzWireKindRequest));
+  EXPECT_FALSE(HasHistoryScope(kZenzWireKindResponse));
+  EXPECT_FALSE(HasHistoryScope(99));
+  EXPECT_EQ(RequestKind(1, false), nagamochi::kDesktop ? 3 : 1);
+  EXPECT_EQ(RequestKind(1, true), nagamochi::kDesktop ? 4 : 1);
+  EXPECT_EQ(HasHistoryScope(kZenzWireKindScoped), nagamochi::kDesktop);
+  EXPECT_EQ(HasHistoryScope(kZenzWireKindPrepare), nagamochi::kDesktop);
+}
+
 }  // namespace
 }  // namespace zenz
 }  // namespace mozc

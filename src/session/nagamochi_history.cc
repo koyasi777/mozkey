@@ -2,6 +2,9 @@
 #include "session/nagamochi_history.h"
 
 #include <algorithm>
+#include <array>
+#include <atomic>
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <string>
@@ -66,7 +69,7 @@ bool IsTailContinuation(char32_t c) {
 }
 
 std::string SurfaceTail(std::string text) {
-  constexpr size_t kBudget = nagamochi::kMaxHistoryBytes - 1;  // EOS
+  constexpr size_t kBudget = nagamochi::kMaxRecordBytes - 1;  // EOS
   if (text.size() <= kBudget) return text;
   std::vector<std::string> units;
   Util::SplitStringToUtf8Graphemes(text, &units);
@@ -188,12 +191,12 @@ uint64_t NagamochiHistory::RecordCommit(
       Util::CharsLen(surface) <= kMaxCorrectionSurfaceChars) {
     const auto prefix = Query(reading, {}, {});
     if (!prefix.empty() &&
-        prefix.size() + record.size() + 1 <= nagamochi::kMaxHistoryBytes) {
+        prefix.size() + record.size() + 1 <= nagamochi::kMaxRecordBytes) {
       record.insert(0, prefix);
       surface_offset = prefix.size();
     }
   }
-  if (record.size() >= nagamochi::kMaxHistoryBytes) {
+  if (record.size() >= nagamochi::kMaxRecordBytes) {
     if (kind == Kind::kStandaloneName) return 0;
     record = SurfaceTail(std::move(record));
     if (record.empty()) return 0;
@@ -208,7 +211,7 @@ uint64_t NagamochiHistory::RecordCommit(
   record += nagamochi::kBoundary;
   std::string kanji_reading;
   if (kind != Kind::kProxiedText &&
-      reading.size() <= nagamochi::kMaxHistoryBytes &&
+      reading.size() <= nagamochi::kMaxRecordBytes &&
       Util::CharsLen(reading) >= 2 &&
       Util::IsScriptType(reading, Util::HIRAGANA) &&
       Util::IsScriptType(surface, Util::KANJI)) {
@@ -217,33 +220,73 @@ uint64_t NagamochiHistory::RecordCommit(
   if (kind == Kind::kStandaloneName && kanji_reading.empty()) return 0;
   records_.push_back({++serial_, std::move(record), std::move(kanji_reading),
                       kind, surface_offset});
-  if (records_.size() > nagamochi::kMaxRecords) records_.pop_front();
+  if (records_.size() > nagamochi::kMaxRecords) {
+    records_.pop_front();
+    InvalidateScope();
+  }
   return serial_;
 }
 
 void NagamochiHistory::Undo(uint64_t id) {
-  if (id && !empty() && records_.back().id == id) records_.pop_back();
+  if (id && !empty() && records_.back().id == id) {
+    records_.pop_back();
+    InvalidateScope();
+  }
+}
+
+uint64_t NagamochiHistory::ScopeForPrompt(std::string_view prompt) {
+  const size_t end = prompt.rfind(nagamochi::kBoundary);
+  if (end == prompt.npos || end + 1 >= prompt.size() ||
+      end + 1 > nagamochi::kMaxHistoryBytes) {
+    InvalidateScope();
+    return 0;
+  }
+  const std::string_view history = prompt.substr(0, end + 1);
+  if (!scope_ || !history.starts_with(prefix_)) {
+    // Not a capability or a session ID. Keep epochs distinct across sessions
+    // and seed on startup in case a scorer outlives its Mozc server.
+    static std::atomic<uint64_t> next{static_cast<uint64_t>(
+        std::chrono::steady_clock::now().time_since_epoch().count())};
+    do {
+      scope_ = next.fetch_add(1, std::memory_order_relaxed);
+    } while (!scope_);
+  }
+  prefix_.assign(history);
+  return scope_;
 }
 
 std::string NagamochiHistory::WithHistory(
     std::string_view query, std::string_view reading,
     std::span<const std::string> conjugating_words,
-    std::span<const std::string> noun_words, bool* used_proxy) const {
+    std::span<const std::string> noun_words, bool* used_proxy,
+    std::string_view reference_text) const {
   if (used_proxy) *used_proxy = false;
   if (query.empty() || query.size() > nagamochi::kMaxInputBytes ||
       query.find(nagamochi::kBoundary) != std::string_view::npos) return {};
+  // The sample belongs to this query, never to the reusable history prefix.
+  // Reserve its normalized bytes (including the marker) before selecting EOSes.
+  std::string tagged;
+  if (!reference_text.empty()) {
+    tagged.assign(query);
+    AddReferenceText(reference_text, &tagged);
+  }
+  const std::string_view request = tagged.empty() ? query : std::string_view(tagged);
   size_t bytes = 0;
   auto start = records_.end();
   while (start != records_.begin()) {
     auto previous = start - 1;
     const size_t next = bytes + previous->text.size();
     if (next > nagamochi::kMaxHistoryBytes ||
-        next + query.size() > nagamochi::kMaxInputBytes) break;
+        next + request.size() > nagamochi::kMaxInputBytes) break;
     start = previous;
     bytes = next;
   }
-  std::string result;
-  result.reserve(bytes + query.size());
+  struct Entry {
+    std::string_view correction;
+    std::string_view surface;
+  };
+  std::array<Entry, nagamochi::kMaxRecords> selected;
+  size_t count = 0;
   // Filter within the original bounded window. Skipping a collision must
   // never bring an older, previously out-of-budget record back into scope.
   for (; start != records_.end(); ++start) {
@@ -252,6 +295,7 @@ std::string NagamochiHistory::WithHistory(
       if (ContainsProxy(query) || ContainsProxy(reading)) continue;
       if (used_proxy) *used_proxy = true;
     }
+    bool keep_reading = true;
     if (start->kind == Kind::kStandaloneName) {
       // Only an exact, unique selected noun can use this record. Without
       // an honorific retain context but withhold the spelling correction.
@@ -261,24 +305,47 @@ std::string NagamochiHistory::WithHistory(
               noun_words.end()) {
         continue;
       }
-      const bool titled = StartsWithHonorific(reading.substr(pos + key.size()));
-      result.append(start->text, titled ? 0 : start->surface_offset);
+      keep_reading = StartsWithHonorific(reading.substr(pos + key.size()));
+    } else if (!key.empty() && reading.find(key) != reading.npos &&
+               reading.find(key) == reading.rfind(key) &&
+               std::any_of(conjugating_words.begin(), conjugating_words.end(),
+                           [key](const std::string& word) {
+                             return word.size() > key.size() &&
+                                    word.find(key) != word.npos;
+                           })) {
       continue;
     }
-    bool skip = false;
-    if (!key.empty() && !conjugating_words.empty() &&
-        reading.find(key) != std::string_view::npos &&
-        reading.find(key) == reading.rfind(key)) {
-      for (const std::string& word : conjugating_words) {
-        if (word.size() > key.size() && word.find(key) != std::string::npos) {
-          skip = true;
-          break;
-        }
+    const std::string_view text = start->text;
+    selected[count++] = {keep_reading ? text.substr(0, start->surface_offset)
+                                      : std::string_view{},
+                         text.substr(start->surface_offset)};
+  }
+
+  // Compare the encoded, normalized reading only with the latest eligible
+  // correction for that exact reading. Keep all surfaces and the stored
+  // records intact so that Undo can restore the previous preference.
+  std::string result;
+  result.reserve(bytes + request.size());
+  for (size_t i = 0; i < count; ++i) {
+    auto [correction, surface] = selected[i];
+    if (!correction.empty()) {
+      for (size_t j = count - 1; j > i; --j) {
+        if (selected[j].correction != correction) continue;
+        if (selected[j].surface != surface) correction = {};
+        break;
       }
     }
-    if (!skip) result += start->text;
+    result.append(correction);
+    result.append(surface);
   }
-  result.append(query);
+  // A sample mentioning the name proxy must not collide with a retained
+  // proxy or a literal occurrence in the replayed text.
+  if (request.size() != query.size() && ContainsProxy(reference_text) &&
+      ContainsProxy(result)) {
+    result.append(query);
+  } else {
+    result.append(request);
+  }
   return result;
 }
 

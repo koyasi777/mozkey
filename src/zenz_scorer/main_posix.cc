@@ -111,7 +111,8 @@ mozc::zenz_scorer::PosixScorerRuntimeOptions LoadRuntimeOptions(
       mozc::zenz_scorer::GetLinuxInferenceThreads(kDefaultThreads);
 #else
   options.llama_server.threads = kDefaultThreads;
-  options.llama_server.additional_args = {"--parallel", "1"};
+  options.llama_server.additional_args = {"--parallel", "1",
+                                          "--ctx-checkpoints", "2"};
 #endif
   // Disable the global RAM cache independently from per-request settings.
   options.llama_server.disable_global_prompt_cache = true;
@@ -130,7 +131,16 @@ int main() {
     std::cerr << "[mozc-zenz-scorer] executable_path_unavailable\n";
     return 1;
   }
+#ifdef MOZC_NAGAMOCHI_PROBE
+  // The harness copies this test-only scorer into a private temporary
+  // directory.
+  if (std::getenv("MOZKEY_NG3_PROBE_ISOLATED_V1") == nullptr) {
+    return 2;
+  }
+  const std::string socket_path = DirectoryName(executable_path) + "/ng3.sock";
+#else
   const std::string socket_path = mozc::zenz::GetZenzUnixSocketPath();
+#endif
   if (socket_path.empty()) {
     // Do not start the model or guard when the user runtime root is invalid.
     std::cerr << "[mozc-zenz-scorer] socket_path_unavailable\n";

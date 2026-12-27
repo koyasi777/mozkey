@@ -2321,6 +2321,7 @@ bool Session::PendingPersonalizationAllowed(const commands::Input& input) const 
 
 void Session::ClearNagamochiHistory() {
   nagamochi_history_.Clear();
+  if (zenz_live_corrector_) zenz_live_corrector_->CancelPreparation();
   nagamochi_last_commit_ = 0;
   nagamochi_rejected_key_.clear();
   nagamochi_rejected_value_.clear();
@@ -2360,6 +2361,8 @@ void Session::PrepareNagamochi(const commands::Input& input) {
   // A callback may omit the original context. A sensitive event suppresses
   // both reading and writing until a fresh composition begins.
   if (!MayUseNagamochi(input)) {
+    nagamochi_history_.InvalidateScope();
+    if (zenz_live_corrector_) zenz_live_corrector_->CancelPreparation();
     nagamochi_suppressed_ = true;
     nagamochi_rejected_key_.clear();
     nagamochi_rejected_value_.clear();
@@ -2404,6 +2407,7 @@ void Session::ObserveNagamochi(commands::Command* command) {
 void Session::RevertNagamochi(bool force) {
   if (force || !context_->GetConfig().preserve_learning_on_commit_undo()) {
     nagamochi_history_.Undo(nagamochi_last_commit_);
+    if (zenz_live_corrector_) zenz_live_corrector_->CancelPreparation();
   }
   nagamochi_last_commit_ = 0;
 }
@@ -4642,6 +4646,7 @@ bool Session::Undo(commands::Command* command) {
 
   if (!context_->GetConfig().preserve_learning_on_commit_undo()) {
     nagamochi_history_.Undo(undo_contexts_.back().nagamochi_commit);
+    if (zenz_live_corrector_) zenz_live_corrector_->CancelPreparation();
   }
   nagamochi_last_commit_ = 0;
   PopUndoContext();
@@ -8957,17 +8962,23 @@ bool Session::AdvancePendingZenzLiveCorrection(
     ZenzLiveRequest request;
     request.generation = pending_zenz_live_.generation;
     request.key = pending_zenz_live_.key;
+    std::string_view reference_text;
+    if (pending_zenz_live_.uses_reference_text) {
+      reference_text = config.nagamochi_reference_text();
+    }
     if (pending_zenz_live_.uses_nagamochi_history) {
       const auto& words = pending_zenz_live_.history_readings;
       request.prompt = nagamochi_history_.WithHistory(
           pending_zenz_live_.prompt, pending_zenz_live_.key, words.conjugating,
-          words.nouns, &pending_zenz_live_.used_history_proxy);
+          words.nouns, &pending_zenz_live_.used_history_proxy, reference_text);
     } else {
       request.prompt = pending_zenz_live_.prompt;
+      NagamochiHistory::AddReferenceText(reference_text, &request.prompt);
     }
-    if (pending_zenz_live_.uses_reference_text) {
-      NagamochiHistory::AddReferenceText(config.nagamochi_reference_text(),
-                                         &request.prompt);
+    if constexpr (nagamochi::kDesktop) {
+      request.history_scope = nagamochi_history_.ScopeForPrompt(
+          pending_zenz_live_.uses_nagamochi_history ? request.prompt
+                                                    : std::string_view{});
     }
     request.left_context = pending_zenz_live_.left_context;
     request.mozc_value = pending_zenz_live_.mozc_value;
@@ -12147,6 +12158,8 @@ bool Session::Convert(commands::Command* command, bool explicit_key) {
 bool Session::ConvertWithoutHistory(commands::Command* command) {
   nagamochi_suppressed_ = true;
   reference_text_suppressed_ = true;
+  nagamochi_history_.InvalidateScope();
+  if (zenz_live_corrector_) zenz_live_corrector_->CancelPreparation();
   CancelPendingLiveConversion();
   command->mutable_output()->set_consumed(true);
 

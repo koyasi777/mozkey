@@ -3,6 +3,7 @@
 #include <utility>
 
 #include "absl/log/log.h"
+#include "zenz/zenz_wire_protocol.h"
 
 namespace mozc {
 namespace session {
@@ -67,10 +68,17 @@ void ZenzLiveCorrector::Submit(ZenzLiveRequest request) {
   cv_.notify_one();
 }
 
+void ZenzLiveCorrector::CancelPreparation() {
+  std::lock_guard<std::mutex> lock(mu_);
+  if (preparing_) client_->RequestCancel();
+}
+
 void ZenzLiveCorrector::CancelPending() {
   std::lock_guard<std::mutex> lock(mu_);
   ++request_epoch_;
-  if (client_) {
+  // A consumed result may be dismissed as identical to Mozc. Its independent
+  // history preparation can finish until Submit, Stop or CancelPreparation.
+  if (client_ && (!preparing_ || latest_result_.has_value())) {
     client_->RequestCancel();
   }
   latest_request_.reset();
@@ -133,15 +141,40 @@ void ZenzLiveCorrector::WorkerLoop() {
       response = client_->Convert(*request);
     }
 
+    const size_t end = request->prompt.rfind(nagamochi::kBoundary);
+    const bool prepare = request->history_scope != 0 && response.ok &&
+                         response.debug == zenz::kPrepareAfterResult &&
+                         end < nagamochi::kMaxHistoryBytes &&
+                         end + 1 < request->prompt.size();
     {
       std::lock_guard<std::mutex> lock(mu_);
 
       // A cancellation or superseding submission must invalidate the result
       // even when an in-flight Convert() eventually returns. Generation alone
       // is insufficient here because a client may reuse it in a later submit.
-      if (!stop_ && request_epoch == request_epoch_) {
-        latest_result_ = std::move(response);
-      }
+      if (stop_ || request_epoch != request_epoch_) continue;
+      latest_result_ = std::move(response);
+      preparing_ = prepare;
+    }
+
+    // Publish the actual correction FIRST. No second worker, new timer or
+    // extra wait on the IME thread. A superseding request interrupts this
+    // optional transport via the existing latch. Do not reset it here.
+    if (prepare && !client_->IsCancelRequested() &&
+        !client_->IsStopRequested()) {
+      ZenzLiveRequest warm;
+      warm.generation = request->generation;
+      warm.pipe_name = request->pipe_name;
+      warm.timeout_msec = request->timeout_msec;
+      warm.history_scope = request->history_scope;
+      warm.prepare_history = true;
+      warm.prompt = request->prompt.substr(0, end + 1);
+      // Never publish the sampled token or a warm-up error as a correction.
+      (void)client_->Convert(warm);
+    }
+    if (prepare) {
+      std::lock_guard<std::mutex> lock(mu_);
+      preparing_ = false;
     }
   }
 }
