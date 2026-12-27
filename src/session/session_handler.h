@@ -111,6 +111,7 @@ class SessionHandler {
   bool SendCommand(commands::Command* command);
   // Syncs internal data to local file system and wait for finish.
   bool SyncData(commands::Command* command);
+  void ClearNagamochiHistory();
   bool ClearUserHistory(commands::Command* command);
   bool ClearUserPrediction(commands::Command* command);
   bool ClearUnusedUserPrediction(commands::Command* command);

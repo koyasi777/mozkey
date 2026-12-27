@@ -671,6 +671,17 @@ commands::Output::ConfigUpdateResult Client::CompareAndSetConfig(
   return output.config_update_result();
 }
 
+bool Client::ClearNagamochiHistory() {
+  // This operation is server-wide. Don't attach pending preferences, and
+  // require an explicit acknowledgement from the server.
+  commands::Input input;
+  input.set_id(id_);
+  input.set_type(commands::Input::CLEAR_NAGAMOCHI_HISTORY);
+  commands::Output output;
+  return Call(input, &output) && output.has_error_code() &&
+         output.error_code() == commands::Output::SESSION_SUCCESS;
+}
+
 bool Client::ClearUserHistory() {
   return CallCommand(commands::Input::CLEAR_USER_HISTORY);
 }

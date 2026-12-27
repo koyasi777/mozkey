@@ -41,9 +41,10 @@ namespace renderer {
 TEST(RendererStyleHandlerTest, RubyWindowStyleDefaults) {
   const RendererStyleHandler::RubyWindowStyle style;
   EXPECT_EQ(16u, style.corner_radius);
-  EXPECT_EQ(14u, style.horizontal_padding);
-  EXPECT_EQ(4u, style.vertical_padding);
-  EXPECT_EQ(4u, style.composition_gap);
+  EXPECT_EQ(16u, style.horizontal_padding);
+  EXPECT_EQ(3u, style.vertical_padding);
+  EXPECT_EQ(8u, style.composition_gap);
+  EXPECT_EQ(600u, style.font_weight);
 }
 
 TEST(RendererStyleHandlerTest, GetRendererStyle) {
@@ -289,6 +290,7 @@ TEST(RendererStyleHandlerTest, DefaultCornerRadiusAfterStyleReset) {
   RendererStyle style;
   RendererStyleHandler::GetDefaultRendererStyle(&style);
   EXPECT_TRUE(RendererStyleHandler::SetRendererStyle(style));
+  EXPECT_EQ(600u, RendererStyleHandler::GetRubyWindowStyle().font_weight);
   EXPECT_EQ(13u, RendererStyleHandler::GetCandidateWindowCornerRadius(
                      RendererStyleHandler::RendererStyleType::kCandidate));
   EXPECT_EQ(9u, RendererStyleHandler::GetCandidateWindowCornerRadius(

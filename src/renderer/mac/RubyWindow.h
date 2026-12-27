@@ -73,7 +73,7 @@ class RubyWindow : public RendererBaseWindow {
   WritingDirection writing_direction_ = WritingDirection::kHorizontal;
   int32_t fixed_maximum_width_ = 0;
   int32_t fixed_maximum_height_ = 0;
-  int32_t composition_gap_ = 4;
+  int32_t composition_gap_ = 8;
   int32_t text_top_offset_ = 0;
 };
 

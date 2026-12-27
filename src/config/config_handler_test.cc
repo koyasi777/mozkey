@@ -136,7 +136,7 @@ TEST_F(ConfigHandlerTest, Phase17DisabledOnlyRemainsDisabled) {
     EXPECT_EQ(cfg.disabled_local_lexicon_ids(0), "beta");
     EXPECT_TRUE(cfg.use_live_backspace_reading());
     EXPECT_TRUE(cfg.resume_live_conversion_after_backspace());
-    EXPECT_EQ(cfg.live_backspace_delay_msec(), 700);
+    EXPECT_EQ(cfg.live_backspace_delay_msec(), 600);
     cfg.set_use_live_conversion(!cfg.use_live_conversion());
     ConfigHandler::SetConfig(cfg);
   }
@@ -157,7 +157,7 @@ TEST_F(ConfigHandlerTest, Phase17NoPartialMigrationOrReactivation) {
     const auto cfg = ConfigHandler::GetCopiedConfig();
     EXPECT_EQ(cfg.local_lexicon_ids_size(), 0);
     EXPECT_EQ(cfg.disabled_local_lexicon_ids_size(), current ? 1 : 0);
-    EXPECT_EQ(cfg.live_backspace_delay_msec(), 700);
+    EXPECT_EQ(cfg.live_backspace_delay_msec(), 600);
   }
 }
 
@@ -227,7 +227,7 @@ TEST_F(ConfigHandlerTest, Phase13OldFlagsCannotOverrideMainSettings) {
   EXPECT_TRUE(cfg.use_live_backspace_reading());
   EXPECT_TRUE(cfg.resume_live_conversion_after_backspace());
   EXPECT_FALSE(cfg.has_live_backspace_delay_msec());
-  EXPECT_EQ(cfg.live_backspace_delay_msec(), 700);
+  EXPECT_EQ(cfg.live_backspace_delay_msec(), 600);
   EXPECT_TRUE(cfg.use_live_conversion());
   EXPECT_TRUE(cfg.use_dictionary_suggest());
   EXPECT_FALSE(cfg.use_mitsume_unified_ranking());
@@ -548,14 +548,18 @@ void ExpectMozkeyProductDefaults(const Config& config) {
   EXPECT_EQ(config.has_use_mitsume_unified_ranking(), kExpectMitsume);
   EXPECT_EQ(config.use_mitsume_unified_ranking(), kExpectMitsume);
   EXPECT_TRUE(config.use_live_conversion());
-  EXPECT_EQ(config.live_conversion_delay_msec(), 228);
+  EXPECT_EQ(config.live_conversion_delay_msec(), 200);
   EXPECT_FALSE(config.candidate_window_presentation().fixed_pages());
   EXPECT_EQ(config.candidate_window_presentation().scroll_margin(), 1u);
   EXPECT_EQ(config.live_conversion_min_key_length(), 2);
   EXPECT_TRUE(config.use_live_backspace_reading());
   EXPECT_TRUE(config.resume_live_conversion_after_backspace());
-  EXPECT_EQ(config.live_backspace_delay_msec(), 700u);
-  EXPECT_FALSE(config.show_live_conversion_ruby_window());
+  EXPECT_EQ(config.live_backspace_delay_msec(), 600u);
+  EXPECT_TRUE(config.show_live_conversion_ruby_window());
+  EXPECT_EQ(config.ruby_window_horizontal_padding(), 16u);
+  EXPECT_EQ(config.ruby_window_vertical_padding(), 3u);
+  EXPECT_EQ(config.ruby_window_composition_gap(), 8u);
+  EXPECT_EQ(config.ruby_window_font_weight(), 600u);
   EXPECT_TRUE(config.show_candidate_window_on_initial_conversion());
 
   EXPECT_TRUE(config.has_use_direct_commit());
@@ -576,9 +580,11 @@ void ExpectMozkeyProductDefaults(const Config& config) {
   EXPECT_TRUE(config.use_zenz_feedback_recording());
   EXPECT_TRUE(config.use_zenz_feedback_reuse());
 #if defined(_WIN32) || (defined(__APPLE__) && TARGET_OS_OSX)
+  EXPECT_TRUE(config.use_nagamochi_history());
   EXPECT_TRUE(config.has_use_zenz_feedback_promotion());
   EXPECT_FALSE(config.use_zenz_feedback_promotion());
 #else
+  EXPECT_FALSE(config.use_nagamochi_history());
   EXPECT_TRUE(config.use_zenz_feedback_promotion());
 #endif
   EXPECT_TRUE(config.use_zenz_mozc_history_learning());
@@ -1448,6 +1454,41 @@ TEST_F(ConfigHandlerTest, MissingConfigUsesMozkeyProductDefaults) {
   ExpectMozkeyProductDefaults(ConfigHandler::GetCopiedConfig());
 }
 
+TEST_F(ConfigHandlerTest, ExistingProfilesKeepNagamochiHistoryPolicy) {
+  TempDirectory dir = testing::MakeTempDirectoryOrDie();
+  const auto path = FileUtil::JoinPath(dir.path(), "history.db");
+  ConfigHandler::SetConfigFileNameForTesting(path);
+  Config old;
+  old.set_live_conversion_delay_msec(228);
+  old.set_live_backspace_delay_msec(700);
+  old.set_show_live_conversion_ruby_window(false);
+  old.set_ruby_window_horizontal_padding(14);
+  old.set_ruby_window_vertical_padding(4);
+  old.set_ruby_window_composition_gap(4);
+  old.set_ruby_window_font_weight(400);
+  ASSERT_OK(FileUtil::SetContents(path, old.SerializeAsString()));
+  ConfigHandler::Reload();
+  const Config loaded = ConfigHandler::GetCopiedConfig();
+  EXPECT_FALSE(loaded.has_use_nagamochi_history());
+  EXPECT_FALSE(loaded.use_nagamochi_history());
+  EXPECT_EQ(loaded.live_conversion_delay_msec(), 228u);
+  EXPECT_EQ(loaded.live_backspace_delay_msec(), 700u);
+  EXPECT_FALSE(loaded.show_live_conversion_ruby_window());
+  EXPECT_EQ(loaded.ruby_window_horizontal_padding(), 14u);
+  EXPECT_EQ(loaded.ruby_window_vertical_padding(), 4u);
+  EXPECT_EQ(loaded.ruby_window_composition_gap(), 4u);
+  EXPECT_EQ(loaded.ruby_window_font_weight(), 400u);
+  for (const bool enabled : {true, false}) {
+    old.set_use_nagamochi_history(enabled);
+    ASSERT_TRUE(ConfigHandler::SetConfig(old));
+    ConfigHandler::Reload();
+    EXPECT_EQ(ConfigHandler::GetCopiedConfig().use_nagamochi_history(), enabled);
+  }
+  ASSERT_OK(FileUtil::SetContents(path, std::string(1, '\x80')));
+  ConfigHandler::Reload();
+  EXPECT_FALSE(ConfigHandler::GetCopiedConfig().use_nagamochi_history());
+}
+
 TEST_F(ConfigHandlerTest, MitsumeProductDefaultAndExplicitPreferences) {
   TempDirectory temp_dir = testing::MakeTempDirectoryOrDie();
   const std::string file =
@@ -2168,7 +2209,7 @@ TEST_F(ConfigHandlerTest, GetDefaultConfig) {
       // "ア"
       {"ア", Config::FULL_WIDTH, Config::FULL_WIDTH},
       {"A", Config::FULL_WIDTH, Config::LAST_FORM},
-      {"0", Config::FULL_WIDTH, Config::LAST_FORM},
+      {"0", Config::LAST_FORM, Config::LAST_FORM},
       {"(){}[]", Config::FULL_WIDTH, Config::LAST_FORM},
       {".,", Config::FULL_WIDTH, Config::LAST_FORM},
       // "。、",
@@ -2194,6 +2235,35 @@ TEST_F(ConfigHandlerTest, GetDefaultConfig) {
 
 TEST_F(ConfigHandlerTest, ProductDefaultConfig) {
   ExpectMozkeyProductDefaults(ConfigHandler::GetProductDefaultConfig());
+}
+
+TEST_F(ConfigHandlerTest, NumberWidthsSurviveApplyAndReload) {
+  TempDirectory dir = testing::MakeTempDirectoryOrDie();
+  ConfigHandler::SetConfigFileNameForTesting(
+      FileUtil::JoinPath(dir.path(), "widths.db"));
+  const Config initial = ConfigHandler::GetCopiedConfig();
+  Config draft = ConfigHandler::GetProductDefaultConfig();
+  int digits = 0;
+  for (auto& rule : *draft.mutable_character_form_rules()) {
+    if (rule.group() != "0") continue;
+    ++digits;
+    EXPECT_EQ(rule.preedit_character_form(), Config::LAST_FORM);
+    EXPECT_EQ(rule.conversion_character_form(), Config::LAST_FORM);
+    rule.set_preedit_character_form(Config::HALF_WIDTH);
+    rule.set_conversion_character_form(Config::FULL_WIDTH);
+  }
+  ASSERT_EQ(digits, 1);
+  Config committed;
+  ASSERT_EQ(ConfigHandler::CompareAndSetConfig(initial, draft, &committed),
+            ConfigHandler::UpdateResult::kSuccess);
+  ConfigHandler::Reload();
+  const Config reloaded = ConfigHandler::GetCopiedConfig();
+  ASSERT_EQ(reloaded.character_form_rules_size(),
+            draft.character_form_rules_size());
+  for (int i = 0; i < draft.character_form_rules_size(); ++i) {
+    EXPECT_EQ(reloaded.character_form_rules(i).SerializeAsString(),
+              draft.character_form_rules(i).SerializeAsString());
+  }
 }
 
 TEST_F(ConfigHandlerTest, DefaultConfig) {
@@ -2549,7 +2619,7 @@ TEST_F(ConfigHandlerTest, CandidatePresentationDefaultsAndPersistence) {
   EXPECT_EQ(config.candidate_window_custom_corner_radius(), 13u);
   EXPECT_EQ(config.suggest_window_custom_corner_radius(), 9u);
   EXPECT_EQ(config.ruby_window_custom_corner_radius(), 16u);
-  EXPECT_EQ(config.ruby_window_vertical_padding(), 4u);
+  EXPECT_EQ(config.ruby_window_vertical_padding(), 3u);
   // Explicitly saved old corner values must not be migrated by default changes.
   config.set_candidate_window_custom_corner_radius(6);
   config.set_suggest_window_custom_corner_radius(6);
@@ -2596,7 +2666,7 @@ TEST_F(ConfigHandlerTest, CandidatePresentationDefaultsAndPersistence) {
   EXPECT_EQ(restored.candidate_window_presentation().scroll_margin(), 1u);
   EXPECT_FALSE(restored.has_suggest_window_presentation());
   EXPECT_EQ(restored.ruby_window_custom_corner_radius(), 16u);
-  EXPECT_EQ(restored.ruby_window_vertical_padding(), 4u);
+  EXPECT_EQ(restored.ruby_window_vertical_padding(), 3u);
 }
 
 }  // namespace

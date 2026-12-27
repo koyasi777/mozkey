@@ -1132,7 +1132,8 @@ HRESULT OnEndEditImpl(TipTextService* text_service, ITfContext* context,
                                           &input_scopes);
     TipInputModeManager* input_mode_manager =
         text_service->GetThreadContext()->GetInputModeManager();
-    const auto actions = input_mode_manager->OnChangeInputScope(input_scopes);
+    const auto actions =
+        input_mode_manager->OnChangeInputScope(result, input_scopes);
     if (actions == TipInputModeManager::kUpdateUI) {
       *update_ui = true;
     }

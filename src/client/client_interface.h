@@ -166,6 +166,7 @@ class ClientInterface {
   }
 
   // Clear history data
+  virtual bool ClearNagamochiHistory() = 0;
   virtual bool ClearUserHistory() = 0;
   virtual bool ClearUserPrediction() = 0;
   virtual bool ClearUnusedUserPrediction() = 0;

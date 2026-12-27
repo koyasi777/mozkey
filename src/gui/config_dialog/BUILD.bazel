@@ -266,6 +266,7 @@ mozc_cc_qt_library(
         "keybinding_editor_delegate.h",
         "keybinding_label.h",
         "keymap_editor.h",
+        "reference_text_edit.h",
         "roman_table_editor.h",
         ":uic_config_dialog",
         ":uic_generic_table_editor",
@@ -394,6 +395,28 @@ mozc_macos_qt_application(
         ":infolist_strings_ja",
     ],
     deps = [":config_dialog_main_lib"],
+)
+
+mozc_cc_test(
+    name = "reference_text_edit_test",
+    size = "small",
+    srcs = ["reference_text_edit_test.cc"],
+    tags = ["manual"],
+    deps = [":config_dialog"],
+)
+
+# Requires the desktop Qt runtime and a QPA platform plugin.
+mozc_cc_test(
+    name = "character_form_editor_test",
+    size = "small",
+    srcs = ["character_form_editor_test.cc"],
+    tags = ["manual"],
+    deps = [
+        ":config_dialog",
+        "//base:system_util",
+        "//config:config_handler",
+        "//protocol:config_cc_proto",
+    ],
 )
 
 # Requires the desktop Qt runtime and a QPA platform plugin.

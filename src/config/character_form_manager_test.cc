@@ -168,7 +168,9 @@ TEST_F(CharacterFormManagerTest, DefaultTest) {
             config::Config::FULL_WIDTH);
 
   EXPECT_EQ(manager->GetPreeditCharacterForm("012"),
-            config::Config::FULL_WIDTH);
+            config::Config::HALF_WIDTH);
+  manager->ConvertPreeditString("第１２回", &output);
+  EXPECT_EQ(output, "第12回");
 
   EXPECT_EQ(manager->GetPreeditCharacterForm("["), config::Config::FULL_WIDTH);
 

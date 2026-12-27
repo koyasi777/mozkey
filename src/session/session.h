@@ -327,6 +327,7 @@ class Session {
 
  private:
   friend class SessionTestPeer;
+  friend class SessionHistoryTestPeer;
 
   void PrepareNagamochi(const commands::Input& input);
   void ObserveNagamochi(commands::Command* command);

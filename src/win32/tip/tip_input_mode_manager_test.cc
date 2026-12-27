@@ -175,7 +175,8 @@ TEST(TipInputModeManagerTest, FocusMouseHoldDefersAutomaticModeChange) {
   EXPECT_FALSE(manager.GetEffectiveOpenClose());
   EXPECT_FALSE(manager.IsIndicatorVisible());
   scopes.clear();
-  EXPECT_EQ(manager.OnChangeInputScope(scopes), TipInputModeManager::kUpdateUI);
+  EXPECT_EQ(manager.OnChangeInputScope(S_OK, scopes),
+            TipInputModeManager::kUpdateUI);
   EXPECT_TRUE(manager.GetEffectiveOpenClose());
   EXPECT_FALSE(manager.IsIndicatorVisible());
   manager.MarkFocusIndicatorReady();
@@ -413,7 +414,8 @@ TEST(TipInputModeManagerTest, ChangeInputScope) {
 
   // InputScope: IS_KATAKANA_FULLWIDTH
   // This should change the mode and make indicator visible.
-  action = input_mode_manager.OnChangeInputScope(input_scope_full_katakana);
+  action = input_mode_manager.OnChangeInputScope(S_OK,
+                                                 input_scope_full_katakana);
   EXPECT_EQ(action, TipInputModeManager::kUpdateUI);
   EXPECT_TRUE(input_mode_manager.GetEffectiveOpenClose());
   EXPECT_EQ(input_mode_manager.GetEffectiveConversionMode(),
@@ -426,7 +428,7 @@ TEST(TipInputModeManagerTest, ChangeInputScope) {
   // InputScope: IS_EMAIL_SMTPEMAILADDRESS
   // This should change the mode and make indicator visible.
   std::vector<InputScope> input_scope_email = {IS_EMAIL_SMTPEMAILADDRESS};
-  action = input_mode_manager.OnChangeInputScope(input_scope_email);
+  action = input_mode_manager.OnChangeInputScope(S_OK, input_scope_email);
   EXPECT_EQ(action, TipInputModeManager::kUpdateUI);
   EXPECT_FALSE(input_mode_manager.GetEffectiveOpenClose());
   EXPECT_EQ(input_mode_manager.GetEffectiveConversionMode(),
@@ -441,7 +443,7 @@ TEST(TipInputModeManagerTest, ChangeInputScope) {
   // InputScope: IS_NUMBER
   // This should not change the mode and keep indicator invisible.
   std::vector<InputScope> input_scope_number = {IS_NUMBER};
-  action = input_mode_manager.OnChangeInputScope(input_scope_number);
+  action = input_mode_manager.OnChangeInputScope(S_OK, input_scope_number);
   EXPECT_EQ(action, TipInputModeManager::kDoNothing);
   EXPECT_FALSE(input_mode_manager.GetEffectiveOpenClose());
   EXPECT_EQ(input_mode_manager.GetEffectiveConversionMode(),
@@ -530,6 +532,29 @@ TEST(TipInputModeManagerTest, PrivateInputScopeOnSetFocusUpdatesUiOnly) {
   EXPECT_FALSE(input_mode_manager.IsIndicatorVisible());
 }
 
+TEST(TipInputModeManagerTest, FailedReadPreservesScopeUntilSuccessOrFocus) {
+  TipInputModeManager manager(GetThreadLocalMode());
+  manager.OnInitialize(true, kNativeHiragana);
+  const std::vector<InputScope> restricted = {IS_PRIVATE};
+  const std::vector<InputScope> empty;
+  manager.OnSetFocus(true, kNativeHiragana, restricted);
+  EXPECT_EQ(manager.OnChangeInputScope(E_FAIL, empty),
+            TipInputModeManager::kDoNothing);
+  EXPECT_EQ(manager.CachedInputScopesForVeto(), restricted);
+  EXPECT_TRUE(manager.IsPrivateInput());
+  EXPECT_EQ(manager.OnChangeInputScope(S_OK, empty),
+            TipInputModeManager::kUpdateUI);
+  EXPECT_TRUE(manager.CachedInputScopesForVeto().empty());
+  EXPECT_FALSE(manager.IsPrivateInput());
+
+  const std::vector<InputScope> pin = {IS_NUMERIC_PIN};
+  manager.OnChangeInputScope(S_OK, pin);
+  manager.OnChangeInputScope(E_FAIL, empty);
+  EXPECT_EQ(manager.CachedInputScopesForVeto(), pin);
+  manager.OnSetFocus(true, kNativeHiragana, empty);
+  EXPECT_TRUE(manager.CachedInputScopesForVeto().empty());
+}
+
 TEST(TipInputModeManagerTest, PrivateInputScopeChangeUpdatesUiOnly) {
   TipInputModeManager input_mode_manager(GetThreadLocalMode());
   input_mode_manager.OnInitialize(true, kNativeHiragana);
@@ -540,7 +565,7 @@ TEST(TipInputModeManagerTest, PrivateInputScopeChangeUpdatesUiOnly) {
   EXPECT_EQ(action, TipInputModeManager::kDoNothing);
 
   std::vector<InputScope> private_scopes = {IS_PRIVATE};
-  action = input_mode_manager.OnChangeInputScope(private_scopes);
+  action = input_mode_manager.OnChangeInputScope(S_OK, private_scopes);
   EXPECT_EQ(action, TipInputModeManager::kUpdateUI);
   EXPECT_TRUE(input_mode_manager.IsPrivateInput());
   EXPECT_TRUE(input_mode_manager.GetEffectiveOpenClose());
@@ -548,11 +573,11 @@ TEST(TipInputModeManagerTest, PrivateInputScopeChangeUpdatesUiOnly) {
             TipInputModeManager::kHiragana);
   EXPECT_FALSE(input_mode_manager.IsIndicatorVisible());
 
-  action = input_mode_manager.OnChangeInputScope(private_scopes);
+  action = input_mode_manager.OnChangeInputScope(S_OK, private_scopes);
   EXPECT_EQ(action, TipInputModeManager::kDoNothing);
   EXPECT_TRUE(input_mode_manager.IsPrivateInput());
 
-  action = input_mode_manager.OnChangeInputScope(normal_scopes);
+  action = input_mode_manager.OnChangeInputScope(S_OK, normal_scopes);
   EXPECT_EQ(action, TipInputModeManager::kUpdateUI);
   EXPECT_FALSE(input_mode_manager.IsPrivateInput());
   EXPECT_TRUE(input_mode_manager.GetEffectiveOpenClose());

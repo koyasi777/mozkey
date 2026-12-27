@@ -548,7 +548,7 @@ ConfigDialog::ConfigDialog()
   // These four conditions are specific to the legacy Linux model. Keep
   // them out of both the widget state and the nagamochi prompt.
   zenzLiveCorrectionSectionLabel->setText(
-      tr("AI live correction (nagamochi v1 Stage 2)"));
+      tr("AI live correction (nagamochi v1)"));
   zenzFeedbackLearningSectionLabel->setText(
       tr("AI correction learning (conversion history)"));
   zenzFeedbackLearningSubsectionLabel->setText(
@@ -605,9 +605,13 @@ ConfigDialog::ConfigDialog()
           nagamochiReferenceEdit, &QWidget::setEnabled);
   nagamochiReferenceEdit->setEnabled(
       nagamochiReferenceCheckBox->isChecked());
+  // This immediate action is independent of the unsaved checkbox state.
+  connect(clearNagamochiHistoryButton, &QPushButton::clicked, this,
+          &ConfigDialog::ClearNagamochiHistory);
 #else
   nagamochiReferenceWidget->hide();
   nagamochiHistoryCheckBox->hide();
+  clearNagamochiHistoryButton->hide();
   zenzLiveCorrectionProfileLineEdit->setMaxLength(128);
   zenzLiveCorrectionTopicLineEdit->setMaxLength(128);
   zenzLiveCorrectionStyleLineEdit->setMaxLength(128);
@@ -621,9 +625,8 @@ ConfigDialog::ConfigDialog()
   zenzLiveCorrectionRightContextLengthSpinBox->setSpecialValueText(
       tr("Do not use"));
 
-  zenzFeedbackMinKeyLengthSpinBox->setRange(1, 20);
-  zenzFeedbackMinKeyLengthSpinBox->setSingleStep(1);
-  zenzFeedbackMinKeyLengthSpinBox->setSuffix(tr(" characters or more"));
+  zenzFeedbackMinKeyLengthSpinBox->setToolTip(
+      zenzFeedbackMinKeyLengthCheckBox->toolTip());
 
   zenzFeedbackAutoBlockRejectThresholdSpinBox->setRange(1, 999);
   zenzFeedbackAutoBlockRejectThresholdSpinBox->setSingleStep(1);
@@ -910,6 +913,11 @@ ConfigDialog::ConfigDialog()
   };
   format_hint(zenzFeedbackReuseCheckBox, zenzFeedbackReuseHelpLabel);
   format_hint(zenzFeedbackAutoBlockCheckBox, zenzFeedbackAutoBlockHelpLabel);
+  // Only the two reject thresholds belong to auto-block. Short readings
+  // also affect reuse, so keep that row aligned with the two parent options.
+  const int block_indent = zenzFeedbackAutoBlockHelpLabel->contentsMargins().left();
+  zenzFeedbackAutoBlockRejectThresholdLabel->setIndent(block_indent);
+  zenzFeedbackAutoBlockMinimumRejectPercentageLabel->setIndent(block_indent);
 
   QObject::connect(mitsumeRankingCheckBox, &QCheckBox::toggled, this,
                    [this](bool on) {
@@ -979,6 +987,10 @@ ConfigDialog::ConfigDialog()
           SLOT(EnableApplyButton()));
   Connect(findChildren<QComboBox *>(), SIGNAL(currentIndexChanged(int)), this,
           SLOT(EnableApplyButton()));
+  // The character form delegate creates its combo box only during editing.
+  // Recompute the dirty state after the choice reaches the table model.
+  connect(characterFormEditor, &QTableWidget::itemChanged, this,
+          &ConfigDialog::EnableApplyButton);
   Connect(findChildren<QSpinBox *>(), SIGNAL(valueChanged(int)), this,
           SLOT(EnableApplyButton()));
   Connect(findChildren<QLineEdit *>(), SIGNAL(textEdited(QString)), this,
@@ -1211,7 +1223,7 @@ bool ConfigDialog::Update() {
     if (!nagamochiReferenceCheckBox->isChecked()) {
       warning += QLatin1Char('\n');
       warning += tr("To edit or clear the text, temporarily turn on "
-                    "“Use reference text for AI corrections”.");
+                    "“Register an example of your preferred spelling”.");
     }
     QMessageBox::warning(this, windowTitle(), warning);
     if (nagamochiReferenceCheckBox->isChecked()) {
@@ -2778,8 +2790,9 @@ void ShowZenzFeedbackManagementDialog(QWidget* parent,
             : StatusUiText(" / Auto-block off", " / 自動ブロック OFF");
     const QString min_key_status =
         reuse_policy.minimum_key_length_enabled
-            ? StatusUiText(" / Minimum length %1", " / 自動利用は %1 文字以上")
-                  .arg(reuse_policy.minimum_key_length)
+            ? StatusUiText(" / Skip readings of %1 characters or fewer",
+                           " / %1 文字以下は自動利用の対象外")
+                  .arg(reuse_policy.minimum_key_length - 1)
             : StatusUiText(" / No minimum length", " / 読み文字数制限 OFF");
     status_label->setText(
         StatusUiText("Showing %1 of %2%3%4%5", "表示 %1 件 / 全 %2 件%3%4%5")
@@ -4089,9 +4102,10 @@ class ConversionStatusPreviewWidget final : public QWidget {
         StatusUiText("AI applied", "AI 適用済み")};
     const char* words[4] = {"入力中", "Mozc", "AI…", "AI"};
     const char* symbols[4] = {"あ", "M", "…", "A"};
-    const uint32_t colors[4] = {
-        style_.reading_color(), style_.mozc_color(),
-        style_.zenz_pending_color(), style_.zenz_color()};
+    using DisplayStatus = renderer::ConversionDisplayStatus;
+    constexpr DisplayStatus statuses[4] = {
+        DisplayStatus::kReading, DisplayStatus::kMozc,
+        DisplayStatus::kZenzPending, DisplayStatus::kZenz};
     const auto shape = style_.shape();
     const auto mode = shape == config::Config::CONVERSION_STATUS_CIRCLE &&
                               style_.label() == config::Config::CONVERSION_STATUS_FULL_LABEL
@@ -4130,7 +4144,8 @@ class ConversionStatusPreviewWidget final : public QWidget {
       const QString title = mode == config::Config::CONVERSION_STATUS_COLOR_ONLY
           ? QString() : QString::fromUtf8(
                 mode == config::Config::CONVERSION_STATUS_SYMBOL ? symbols[state] : words[state]);
-      int w = std::clamp(static_cast<int>(style_.width()), 12, 240);
+      int w = std::clamp(renderer::ConversionStatusHorizontalMinimumWidth(
+                             statuses[state], style_), 12, 240);
       if (shape == config::Config::CONVERSION_STATUS_CIRCLE) {
         w = h;
       } else if (!title.isEmpty()) {
@@ -4161,7 +4176,7 @@ class ConversionStatusPreviewWidget final : public QWidget {
       }
       p.save();
       p.setOpacity(std::clamp(style_.opacity_percent(), 20u, 100u) / 100.0);
-      const uint32_t rgb = colors[state];
+      const uint32_t rgb = renderer::ConversionStatusColor(statuses[state], style_);
       const QColor base((rgb >> 16) & 255, (rgb >> 8) & 255, rgb & 255);
       QLinearGradient gradient(chip.topLeft(), chip.bottomLeft());
       gradient.setColorAt(0, base.lighter(113));
@@ -4766,10 +4781,11 @@ class RendererWindowAppearancePreview final : public QWidget {
     const int distance = get_value(prefix + "ShadowDistanceSpinBox",
                                    kind_ == Kind::kRuby ? 3 : 6);
     const int angle = get_value(prefix + "ShadowAngleDegreesSpinBox", 45);
-    int font_weight = 400;
+    int font_weight = kind_ == Kind::kRuby ? defaults.ruby_window_font_weight()
+                                          : kDefaultRendererFontWeight;
     if (const auto* combo = FindComboBox(
             settings_, (prefix + "FontWeightComboBox").toLatin1().constData())) {
-      font_weight = GetComboCurrentData(combo, 400);
+      font_weight = GetComboCurrentData(combo, font_weight);
     }
 
     QFont text_font = font();
@@ -4828,18 +4844,23 @@ class RendererWindowAppearancePreview final : public QWidget {
     // Native ruby spacing uses 144 DPI as its design baseline. Qt measures
     // here in logical pixels, so normalize the spacing for the preview.
 #ifdef __APPLE__
+    // RubyWindow.mm converts horizontal padding to Cocoa points. The
+    // vertical inset and the gap are already expressed in points.
     constexpr double ruby_dpi_factor = 72.0 / 144.0;
+    constexpr double ruby_vertical_factor = 1.0;
 #else
     const double ruby_dpi_factor =
         std::clamp(logicalDpiX() / 144.0, 0.5, 2.0);
+    const double ruby_vertical_factor = ruby_dpi_factor;
 #endif
     const double ruby_pad_x =
-        get_value("rubyWindowHorizontalPaddingSpinBox", 14) *
+        get_value("rubyWindowHorizontalPaddingSpinBox",
+                  defaults.ruby_window_horizontal_padding()) *
         size_factor * ruby_dpi_factor;
     const double ruby_pad_y =
         get_value("rubyWindowVerticalPaddingSpinBox",
                   defaults.ruby_window_vertical_padding()) *
-        size_factor * ruby_dpi_factor;
+        size_factor * ruby_vertical_factor;
     const double target_width = kind_ == Kind::kRuby
         ? ruby_metrics.horizontalAdvance(ruby_reading) + 2 * ruby_pad_x
         : 275.0 * size_factor;
@@ -4899,8 +4920,9 @@ class RendererWindowAppearancePreview final : public QWidget {
       painter.setPen(palette().color(QPalette::Text));
       // The reading overlay floats above the composition text. The gap is
       // the configured distance from the real composition, not inner padding.
-      const double gap = get_value("rubyWindowCompositionGapSpinBox", 4) *
-                         size_factor * ruby_dpi_factor;
+      const double gap = get_value("rubyWindowCompositionGapSpinBox",
+                                   defaults.ruby_window_composition_gap()) *
+                         size_factor * ruby_vertical_factor;
       QFont composition_font = font();
       composition_font.setPointSizeF(12.0);
       painter.setFont(composition_font);
@@ -6397,7 +6419,8 @@ void ConfigDialog::InitializeRendererAppearanceControls() {
   add_ruby_spacing_spin(
       0, tr("Horizontal padding"),
       tr("Space between the ruby text and the left and right window edges."),
-      "rubyWindowHorizontalPaddingSpinBox", 40, 14);
+      "rubyWindowHorizontalPaddingSpinBox", 40,
+      config::Config::default_instance().ruby_window_horizontal_padding());
   add_ruby_spacing_spin(
       1, tr("Vertical padding"),
       tr("Space between the ruby text and the top and bottom window edges."),
@@ -6406,7 +6429,8 @@ void ConfigDialog::InitializeRendererAppearanceControls() {
   add_ruby_spacing_spin(
       2, tr("Distance from input text"),
       tr("Distance between the ruby window and the text being composed."),
-      "rubyWindowCompositionGapSpinBox", 32, 4);
+      "rubyWindowCompositionGapSpinBox", 32,
+      config::Config::default_instance().ruby_window_composition_gap());
   ruby_spacing_layout->setColumnStretch(0, 1);
   body_layout->addWidget(ruby_spacing_box);
 
@@ -7333,8 +7357,10 @@ void ConfigDialog::ConvertFromProto(const config::Config &config) {
                use_zenz_mozc_history_learning);
   SET_CHECKBOX(zenzFeedbackMinKeyLengthCheckBox,
                use_zenz_feedback_min_key_length);
+  // Config stores the first eligible length (1..20). The dialog shows
+  // the last excluded length (0..19), preserving every existing setting.
   zenzFeedbackMinKeyLengthSpinBox->setValue(static_cast<int>(
-      std::clamp<uint32_t>(config.zenz_feedback_min_key_length(), 1, 20)));
+      std::clamp<uint32_t>(config.zenz_feedback_min_key_length(), 1, 20) - 1));
 
   const uint32_t zenz_auto_block_minimum_reject_count =
       config.has_zenz_auto_block_reject_threshold()
@@ -7744,7 +7770,7 @@ void ConfigDialog::ConvertToProto(config::Config *config) const {
   GET_CHECKBOX(zenzFeedbackMinKeyLengthCheckBox,
                use_zenz_feedback_min_key_length);
   config->set_zenz_feedback_min_key_length(
-      static_cast<uint32_t>(zenzFeedbackMinKeyLengthSpinBox->value()));
+      static_cast<uint32_t>(zenzFeedbackMinKeyLengthSpinBox->value() + 1));
   config->set_zenz_auto_block_reject_threshold(
       static_cast<uint32_t>(
           zenzFeedbackAutoBlockRejectThresholdSpinBox->value()));
@@ -8553,7 +8579,7 @@ void ConfigDialog::ConvertRendererAppearanceToProto(
                           kDefaultRendererFontWeight)));
   config->set_ruby_window_font_weight(static_cast<uint32_t>(
       GetComboCurrentData(FindComboBox(this, "rubyWindowFontWeightComboBox"),
-                          kDefaultRendererFontWeight)));
+                          config::Config::default_instance().ruby_window_font_weight())));
 
   if (const QSpinBox* spin = FindSpinBox(this, "candidateWindowCornerRadiusSpinBox")) {
     config->set_candidate_window_custom_corner_radius(
@@ -8705,7 +8731,7 @@ void ConfigDialog::ResetRendererAppearanceControls() {
   SetComboCurrentData(FindComboBox(this, "suggestWindowFontWeightComboBox"),
                       kDefaultRendererFontWeight);
   SetComboCurrentData(FindComboBox(this, "rubyWindowFontWeightComboBox"),
-                      kDefaultRendererFontWeight);
+                      config::Config::default_instance().ruby_window_font_weight());
 
   if (QSpinBox* spin = FindSpinBox(this, "candidateWindowCornerRadiusSpinBox")) {
     spin->setValue(config::Config::default_instance().candidate_window_custom_corner_radius());
@@ -8728,14 +8754,14 @@ void ConfigDialog::ResetRendererAppearanceControls() {
   }
   if (QSpinBox* spin =
           FindSpinBox(this, "rubyWindowHorizontalPaddingSpinBox")) {
-    spin->setValue(14);
+    spin->setValue(config::Config::default_instance().ruby_window_horizontal_padding());
   }
   if (QSpinBox* spin =
           FindSpinBox(this, "rubyWindowVerticalPaddingSpinBox")) {
     spin->setValue(config::Config::default_instance().ruby_window_vertical_padding());
   }
   if (QSpinBox* spin = FindSpinBox(this, "rubyWindowCompositionGapSpinBox")) {
-    spin->setValue(4);
+    spin->setValue(config::Config::default_instance().ruby_window_composition_gap());
   }
   SetComboCurrentData(FindComboBox(this, "rubyWindowPlacementModeComboBox"),
                       static_cast<int>(config::Config::RUBY_WINDOW_FOLLOW_PREEDIT));
@@ -9046,6 +9072,23 @@ void ConfigDialog::clicked(QAbstractButton *button) {
   }
 }
 
+void ConfigDialog::ClearNagamochiHistory() {
+  if (QMessageBox::question(
+          this, windowTitle(),
+          tr("Clear temporary nagamochi history for all input sessions now? "
+             "Mozc learning, saved feedback and reference text will be kept."),
+          QMessageBox::Ok | QMessageBox::Cancel, QMessageBox::Cancel) !=
+      QMessageBox::Ok) {
+    return;
+  }
+  if (!client_->CheckVersionOrRestartServer() ||
+      !client_->ClearNagamochiHistory()) {
+    QMessageBox::critical(
+        this, windowTitle(),
+        tr("Could not confirm that temporary nagamochi history was cleared."));
+  }
+}
+
 void ConfigDialog::ClearUserHistory() {
   if (QMessageBox::Ok !=
       QMessageBox::question(
@@ -9334,7 +9377,6 @@ void ConfigDialog::UpdateZenzFeedbackControls() {
   const bool automatic = zenzFeedbackReuseCheckBox->isChecked() || block;
   zenzFeedbackMinKeyLengthCheckBox->setEnabled(automatic);
   const bool min_key = automatic && zenzFeedbackMinKeyLengthCheckBox->isChecked();
-  zenzFeedbackMinKeyLengthLabel->setEnabled(min_key);
   zenzFeedbackMinKeyLengthSpinBox->setEnabled(min_key);
 }
 

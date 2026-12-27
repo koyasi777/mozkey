@@ -67,9 +67,11 @@ class TipRangeUtil {
                          std::wstring* text);
 
   // Retrieves the input scopes from |range| into |input_scopes|.
+  // Optional flag distinguishes E_FAIL at GetValue from earlier failures.
   // Returns the general result code.
   static HRESULT GetInputScopes(ITfRange* range, TfEditCookie read_cookie,
-                                std::vector<InputScope>* input_scopes);
+                                std::vector<InputScope>* input_scopes,
+                                bool* value_read_failed = nullptr);
 
   // Retrieves whether the specified |range| is for vertical writing or not.
   // Returns the general result code.

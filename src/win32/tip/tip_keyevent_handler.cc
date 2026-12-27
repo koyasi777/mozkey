@@ -411,6 +411,10 @@ void FillMozcContextForOnKey(
     bool& typing_sound_scope_blocked) {
   FillMozcContextCommon(text_service, context, mozc_context);
 
+  // Every physical key carries an explicit decision, even on a failed
+  // TSF read. A timer carries only focus and privacy information.
+  mozc_context->set_mitsume_context_policy(Context::MITSUME_BLOCKED);
+
   // The legacy generic surrounding-text read is performed by OnKey before the
   // fallback TestSendKey decision. Reuse that exact result here so moving the
   // read earlier does not add another synchronous TSF edit session.
@@ -459,6 +463,22 @@ void FillMozcContextForOnKey(
     return;
   }
 
+  if (generic_info->AllowsMitsume()) {
+    // A nonempty prefix can also contain the visible result committed by
+    // this key. Session validates that suffix when starting the next word.
+    const bool empty_preedit =
+        generic_info->in_composition && generic_preceding.empty();
+    mozc_context->set_mitsume_context_policy(
+        empty_preedit ? Context::MITSUME_CONTINUATION_ONLY
+                      : Context::MITSUME_ALLOWED);
+  } else if (generic_info->CanCheckMitsumePreedit(
+                 text_service->GetThreadContext()
+                     ->GetInputModeManager()
+                     ->CachedInputScopesForVeto())) {
+    // Keep the ordinary policy blocked, including for older servers.
+    mozc_context->set_mitsume_preedit_only(true);
+  }
+
   if (zenz_context_request.empty()) {
     return;
   }
@@ -483,8 +503,14 @@ void FillMozcContextForOnKey(
           native_lengths.following, &extended_info);
   const bool has_trusted_extended_info =
       has_extended_info && !extended_info.used_legacy_imm32_fallback;
-  // Reuse any veto from an already requested, trusted extended TSF read.
-  // This is audio-only; leave all conversion and context fields unchanged.
+  // An explicit sensitive scope observed during a transition always wins.
+  // An optional AI read cannot grant access or supply Mitsume with text.
+  if (has_trusted_extended_info &&
+      extended_info.scope_status ==
+          TipSurroundingTextInfo::ScopeStatus::kRestricted) {
+    mozc_context->set_mitsume_context_policy(Context::MITSUME_BLOCKED);
+    mozc_context->clear_mitsume_preedit_only();
+  }
   if (has_trusted_extended_info && extended_info.typing_sound_scope_blocked) {
     typing_sound_scope_blocked = true;
   }

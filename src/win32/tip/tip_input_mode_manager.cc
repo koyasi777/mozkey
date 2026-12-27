@@ -396,7 +396,10 @@ TipInputModeManager::Action TipInputModeManager::OnChangeConversionMode(
 }
 
 TipInputModeManager::Action TipInputModeManager::OnChangeInputScope(
-    absl::Span<const InputScope> input_scopes) {
+    HRESULT read_result, absl::Span<const InputScope> input_scopes) {
+  // A failed same-focus read must not erase a known restriction. A successful
+  // empty read or a new OnSetFocus still replaces the previous scope list.
+  if (FAILED(read_result)) return kDoNothing;
   const StatePair prev_effective = mozc_state_;
   const bool prev_private_input = IsPrivateInput();
 

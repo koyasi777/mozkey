@@ -43,6 +43,28 @@ TEST(ConversionStatusIndicatorTest, DefaultSettingsAndExplicitOverrides) {
   EXPECT_EQ(restored.conversion_status_indicator_style().zenz_color(),
             0x445566u);
 }
+TEST(ConversionStatusIndicatorTest, NarrowOnlyAppliedAiStandardPill) {
+  config::Config::ConversionStatusIndicatorStyle style;
+  const auto width = [&](ConversionDisplayStatus state) {
+    return ConversionStatusHorizontalMinimumWidth(state, style);
+  };
+  EXPECT_EQ(width(ConversionDisplayStatus::kReading), 56);
+  EXPECT_EQ(width(ConversionDisplayStatus::kMozc), 56);
+  EXPECT_EQ(width(ConversionDisplayStatus::kZenzPending), 56);
+  EXPECT_EQ(width(ConversionDisplayStatus::kZenz), 49);
+  EXPECT_EQ(style.width(), 56u);
+  style.set_width(84);
+  EXPECT_EQ(width(ConversionDisplayStatus::kZenz), 84);
+  style.set_width(56);  // The settings dialog saves explicit defaults too.
+  EXPECT_EQ(width(ConversionDisplayStatus::kZenz), 49);
+  style.set_shape(config::Config::CONVERSION_STATUS_ROUNDED_RECT);
+  EXPECT_EQ(width(ConversionDisplayStatus::kZenz), 56);
+  style.set_shape(config::Config::CONVERSION_STATUS_PILL);
+  style.set_label(config::Config::CONVERSION_STATUS_SYMBOL);
+  EXPECT_EQ(width(ConversionDisplayStatus::kZenz), 56);
+  style.set_label(config::Config::CONVERSION_STATUS_COLOR_ONLY);
+  EXPECT_EQ(width(ConversionDisplayStatus::kZenz), 56);
+}
 TEST(ConversionStatusIndicatorTest, VerticalFullLabelFontReductionScope) {
   config::Config::ConversionStatusIndicatorStyle style;
   // Default pill + full label: horizontal is unchanged, vertical is 2 DIPs less.
@@ -106,6 +128,50 @@ TEST(ConversionStatusIndicatorTest, ReadingIsNotMozcConversion) {
 TEST(ConversionStatusIndicatorTest, LiveMozcConversion) {
   auto out = PreeditOutput();
   out.set_live_conversion(true);
+  EXPECT_EQ(ResolveConversionDisplayStatus(out), ConversionDisplayStatus::kMozc);
+}
+TEST(ConversionStatusIndicatorTest, OrdinaryConversionAndClauseNavigation) {
+  auto out = PreeditOutput();
+  auto* preedit = out.mutable_preedit();
+  preedit->mutable_segment(0)->set_value("あ");
+  preedit->add_segment()->set_value("井");
+  // A composition split into two segments is not itself a conversion.
+  EXPECT_EQ(ResolveConversionDisplayStatus(out), ConversionDisplayStatus::kReading);
+  preedit->set_transliteration_scope(
+      commands::Preedit::TRANSLITERATION_SCOPE_FOCUSED);
+  for (int focus : {0, 1, 0}) {
+    preedit->set_highlighted_position(focus);
+    ASSERT_FALSE(out.live_conversion());
+    EXPECT_EQ(ResolveConversionDisplayStatus(out), ConversionDisplayStatus::kMozc);
+  }
+  preedit->clear_highlighted_position();
+  preedit->clear_transliteration_scope();
+  EXPECT_EQ(ResolveConversionDisplayStatus(out), ConversionDisplayStatus::kReading);
+}
+TEST(ConversionStatusIndicatorTest, LiveConversionToExplicitClauseSelection) {
+  auto out = PreeditOutput();
+  out.set_live_conversion(true);
+  out.mutable_preedit()->set_transliteration_scope(
+      commands::Preedit::TRANSLITERATION_SCOPE_WHOLE);
+  EXPECT_EQ(ResolveConversionDisplayStatus(out), ConversionDisplayStatus::kMozc);
+  out.set_live_conversion(false);
+  out.mutable_preedit()->set_transliteration_scope(
+      commands::Preedit::TRANSLITERATION_SCOPE_FOCUSED);
+  EXPECT_EQ(ResolveConversionDisplayStatus(out), ConversionDisplayStatus::kMozc);
+  out.set_zenz_live_correction_pending(true);
+  EXPECT_EQ(ResolveConversionDisplayStatus(out),
+            ConversionDisplayStatus::kZenzPending);
+}
+TEST(ConversionStatusIndicatorTest, PendingReadingAfterBackspace) {
+  auto out = PreeditOutput();
+  out.set_live_conversion(true);
+  out.set_live_conversion_pending(true);
+  out.mutable_preedit()->mutable_segment(0)->set_value("あい");
+  EXPECT_EQ(ResolveConversionDisplayStatus(out), ConversionDisplayStatus::kReading);
+  // A retained converted prefix can still be visible while editing the tail.
+  out.mutable_preedit()->mutable_segment(0)->set_value("愛");
+  out.mutable_preedit()->mutable_segment(0)->set_is_stable_mozc_clause(true);
+  out.mutable_preedit()->add_segment()->set_value("の");
   EXPECT_EQ(ResolveConversionDisplayStatus(out), ConversionDisplayStatus::kMozc);
 }
 TEST(ConversionStatusIndicatorTest, PendingHasPriorityOverApplied) {

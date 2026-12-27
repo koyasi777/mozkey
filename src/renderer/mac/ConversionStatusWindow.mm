@@ -186,7 +186,8 @@ bool ConversionStatusWindow::Update(const commands::RendererCommand& command,
   const CGFloat thickness = std::clamp<CGFloat>(style.height(), 12, 100);
   CGFloat h = thickness;
   CGFloat w = style.shape() == config::Config::CONVERSION_STATUS_CIRCLE
-      ? thickness : std::clamp<CGFloat>(style.width(), 12, 240);
+      ? thickness : std::clamp<CGFloat>(
+            ConversionStatusHorizontalMinimumWidth(state, style), 12, 240);
   const auto display_mode =
       style.shape() == config::Config::CONVERSION_STATUS_CIRCLE &&
       style.label() == config::Config::CONVERSION_STATUS_FULL_LABEL

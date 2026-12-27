@@ -139,7 +139,8 @@ class TipInputModeManager : public TipInputModeManagerImpl {
                     absl::Span<const InputScope> input_scopes);
   Action OnChangeOpenClose(bool new_open_close_mode);
   Action OnChangeConversionMode(DWORD new_conversion_mode);
-  Action OnChangeInputScope(absl::Span<const InputScope> input_scopes);
+  Action OnChangeInputScope(HRESULT read_result,
+                            absl::Span<const InputScope> input_scopes);
 
   // Returns an IME open/close state that is visible from the Mozc session.
   bool GetEffectiveOpenClose() const;
@@ -154,6 +155,11 @@ class TipInputModeManager : public TipInputModeManagerImpl {
   // This is a UI snapshot only. Learning-policy enforcement must continue to
   // use the synchronous per-key InputScope read.
   bool IsPrivateInput() const;
+
+  // May veto an otherwise eligible preedit. Never authorizes text access.
+  const std::vector<InputScope>& CachedInputScopesForVeto() const {
+    return input_scope_;
+  }
 
  private:
   bool use_global_mode_ = false;

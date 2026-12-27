@@ -199,9 +199,10 @@ TEST_F(RendererServerTest, UsesRubySpacingDefaultsWhenFieldsAreAbsent) {
   const RendererStyleHandler::RubyWindowStyle style =
       RendererStyleHandler::GetRubyWindowStyle();
   EXPECT_EQ(16u, style.corner_radius);
-  EXPECT_EQ(14u, style.horizontal_padding);
-  EXPECT_EQ(4u, style.vertical_padding);
-  EXPECT_EQ(4u, style.composition_gap);
+  EXPECT_EQ(16u, style.horizontal_padding);
+  EXPECT_EQ(3u, style.vertical_padding);
+  EXPECT_EQ(8u, style.composition_gap);
+  EXPECT_EQ(600u, style.font_weight);
 }
 
 TEST_F(RendererServerTest,
@@ -211,7 +212,7 @@ TEST_F(RendererServerTest,
   config::ConfigHandler::SetConfig(input);
 
   TestRendererServer server;
-  EXPECT_FALSE(RendererStyleHandler::GetRubyWindowStyle().enabled);
+  EXPECT_TRUE(RendererStyleHandler::GetRubyWindowStyle().enabled);
 }
 
 TEST_F(RendererServerTest, AppliesLiveConversionRubyVisibilityConfig) {
@@ -251,7 +252,7 @@ TEST_F(RendererServerTest, UsesFontWeightDefaultsWhenFieldsAreAbsent) {
       &suggestion_style));
   EXPECT_EQ(400, candidate_style.candidate_style().font_weight());
   EXPECT_EQ(400, suggestion_style.candidate_style().font_weight());
-  EXPECT_EQ(400u, RendererStyleHandler::GetRubyWindowStyle().font_weight);
+  EXPECT_EQ(600u, RendererStyleHandler::GetRubyWindowStyle().font_weight);
 }
 
 TEST_F(RendererServerTest, AppliesIndependentFontWeightsWithNormalization) {

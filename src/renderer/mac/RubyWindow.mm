@@ -432,8 +432,8 @@ void DrawVerticalAttributedString(
     backgroundColor_ = [NSColor colorWithCalibratedWhite:0.10 alpha:1.0];
     borderColor_ = NSColor.clearColor;
     cornerRadius_ = 5.0;
-    horizontalPadding_ = 7.0;
-    verticalPadding_ = 6.0;
+    horizontalPadding_ = 8.0;
+    verticalPadding_ = 3.0;
     verticalWriting_ = NO;
     verticalMetrics_ = VerticalRubyMetrics();
     maximumWidth_ = 0.0;

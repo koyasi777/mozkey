@@ -672,6 +672,8 @@ mozc_cc_test(
     ],
     deps = [
         ":keymap",
+        ":nagamochi_history",
+        ":session",
         ":session_handler",
         ":session_handler_test_util",
         "//base:clock",
