@@ -245,6 +245,13 @@ void Client::DumpQueryOfDeath() {
 
 void Client::DumpHistorySnapshot(const absl::string_view filename,
                                  const absl::string_view label) const {
+#if defined(_WIN32) && !defined(GOOGLE_JAPANESE_INPUT_BUILD)
+  // Replay data is for recovery only. Keep it out of diagnostics in both
+  // Windows layouts, including debug builds. DumpQueryOfDeath still resets it.
+  (void)filename;
+  (void)label;
+  return;
+#else
   const std::string snapshot_file =
       FileUtil::JoinPath(SystemUtil::GetUserProfileDirectory(), filename);
   // open with append mode
@@ -256,6 +263,7 @@ void Client::DumpHistorySnapshot(const absl::string_view filename,
     output << absl::StrCat(history_inputs_[i]);
   }
   output << "---- End history snapshot for " << label << std::endl;
+#endif
 }
 
 void Client::PlaybackHistory() {
@@ -270,7 +278,11 @@ void Client::PlaybackHistory() {
     history_inputs_[i].set_id(id_);
     typing_sound::ClearRequest(history_inputs_[i]);
     if (!Call(history_inputs_[i], &output)) {
+#if defined(_WIN32) && !defined(GOOGLE_JAPANESE_INPUT_BUILD)
+      LOG(ERROR) << "Playback failed.";
+#else
       LOG(ERROR) << "playback history failed: " << history_inputs_[i];
+#endif
       break;
     }
   }
@@ -754,12 +766,16 @@ bool Client::CallAndCheckVersion(const commands::Input &input,
 }
 
 bool Client::Call(const commands::Input &input, commands::Output *output) {
+#if defined(_WIN32) && !defined(GOOGLE_JAPANESE_INPUT_BUILD)
+  MOZC_VLOG(2) << "Command type: " << input.type();
+#else
   const bool has_config = input.has_config() || input.has_expected_config();
   if (has_config) {
     MOZC_VLOG(2) << "Config command: " << input.type();
   } else {
     MOZC_VLOG(2) << "commands::Input: " << std::endl << input;
   }
+#endif
 
   // don't repeat Call() if the status is either
   // SERVER_FATAL, SERVER_TIMEOUT, or SERVER_BROKEN_MESSAGE
@@ -842,12 +858,17 @@ bool Client::Call(const commands::Input &input, commands::Output *output) {
          server_status_ == SERVER_UNKNOWN /* during StartServer() */)
       << " " << server_status_;
 
+#if defined(_WIN32) && !defined(GOOGLE_JAPANESE_INPUT_BUILD)
+  MOZC_VLOG(2) << "Response type: " << input.type()
+               << ", error: " << output->error_code();
+#else
   if (has_config || output->has_config()) {
     MOZC_VLOG(2) << "Config response, command type: " << input.type()
                  << ", error: " << output->error_code();
   } else {
     MOZC_VLOG(2) << "commands::Output: " << std::endl << *output;
   }
+#endif
 
   return true;
 }
@@ -1001,7 +1022,11 @@ bool Client::LaunchTool(absl::string_view mode,
   // TODO(taku): better to validate the parameter more carefully.
   constexpr size_t kModeMaxSize = 32;
   if (mode.empty() || mode.size() >= kModeMaxSize) {
+#if defined(_WIN32) && !defined(GOOGLE_JAPANESE_INPUT_BUILD)
+    LOG(ERROR) << "Invalid tool mode";
+#else
     LOG(ERROR) << "Invalid mode: " << mode;
+#endif
     return false;
   }
 
@@ -1032,7 +1057,11 @@ bool Client::LaunchTool(absl::string_view mode,
     absl::StrAppend(&arg, " ", extra_arg);
   }
   if (!mozc::Process::SpawnMozcProcess(kMozcTool, arg)) {
+#if defined(_WIN32) && !defined(GOOGLE_JAPANESE_INPUT_BUILD)
+    LOG(ERROR) << "Cannot execute: " << kMozcTool;
+#else
     LOG(ERROR) << "Cannot execute: " << kMozcTool << " " << arg;
+#endif
     return false;
   }
 #endif  // _WIN32 || __linux__

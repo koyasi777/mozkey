@@ -1542,6 +1542,50 @@ TEST_F(SessionTest, NagamochiDisallowsLearningOnPrivateCommit) {
   EXPECT_TRUE(peer.zenz_feedback_store_().ListEntries().empty());
 }
 
+TEST_F(SessionTest, SecurityS3PrivateCommitRetiresHistoryScope) {
+  MockEngine engine;
+  auto converter = CreateEngineConverterMock(&engine);
+  Session session(engine);
+  SessionTestPeer peer(session);
+  config::Config cfg;
+  cfg.set_use_nagamochi_history(true);
+  cfg.set_use_nagamochi_reference_text(true);
+  cfg.set_nagamochi_reference_text("参考文");
+  cfg.set_use_live_conversion(false);
+  cfg.set_use_auto_conversion(false);
+  session.SetConfig(cfg);
+  InitSessionToConversionWithAiueo(&session, converter.get());
+  auto& history = peer.nagamochi_history_();
+  ASSERT_NE(history.Record("佳苗", "かなえ"), 0);
+  const auto prompt = history.WithHistory("q");
+  const auto scope = history.ScopeForPrompt(prompt);
+  ASSERT_NE(scope, 0);
+  ASSERT_EQ(history.ScopeForPrompt(prompt), scope);
+
+  commands::Command cmd;
+  SetSendCommandCommand(commands::SessionCommand::SUBMIT, &cmd);
+  cmd.mutable_input()->mutable_context()->set_is_private_input(true);
+  ASSERT_TRUE(session.SendCommand(&cmd));
+  EXPECT_RESULT("あいうえお", cmd);
+  EXPECT_FALSE(cmd.output().result().has_selected_alternative());
+  EXPECT_FALSE(peer.MayUseNagamochi(commands::Input()));
+  EXPECT_FALSE(peer.MayUseReferenceText(commands::Input()));
+  ASSERT_EQ(session.context().state(), ImeContext::PRECOMPOSITION);
+
+  // Resume on a real first key. The earlier normal choice survives, the
+  // private commit is absent, and even an identical prompt gets a new scope.
+  ASSERT_TRUE(SetSendKeyCommand("a", &cmd));
+  cmd.mutable_input()->mutable_context()->set_revision(42);
+  ASSERT_TRUE(session.SendKey(&cmd));
+  ASSERT_EQ(session.context().state(), ImeContext::COMPOSITION);
+  EXPECT_TRUE(peer.MayUseNagamochi(cmd.input()));
+  EXPECT_TRUE(peer.MayUseReferenceText(cmd.input()));
+  ASSERT_EQ(history.WithHistory("q"), prompt);
+  const auto next_scope = history.ScopeForPrompt(prompt);
+  EXPECT_NE(next_scope, 0);
+  EXPECT_NE(next_scope, scope);
+}
+
 TEST_F(SessionTest, ProtectedEventStopsPendingAndNewAiLearning) {
   for (int scenario = 0; scenario < 6; ++scenario) {
     SCOPED_TRACE(scenario);
@@ -17076,6 +17120,60 @@ TEST_F(MitsumeEditTest, SpaceConsumesPendingPreviewOnce) {
   EXPECT_NE(worker_->last_deadline, mitsume::Worker::Deadline{});
   EXPECT_SINGLE_SEGMENT("藍", command_);
   Fire(stale);
+  EXPECT_EQ(worker_->takes, 1);
+}
+
+TEST_F(MitsumeEditTest, SecurityS3SameReadingAcrossPrivateFocusChange) {
+  Init(true, 228);
+  ctx_.set_preceding_text("川に架かる");
+  Type("hashi");
+  ASSERT_TRUE(command_.output().has_callback());
+  const auto stale = command_.output().callback().session_command();
+  ASSERT_EQ(stale.type(), commands::SessionCommand::APPLY_LIVE_CONVERSION);
+  ASSERT_NE(worker_->active, 0);
+  ASSERT_EQ(worker_->last.left, "川に架かる");
+  const auto submits = worker_->submits;
+
+  ASSERT_TRUE(SendCommand(commands::SessionCommand::RESET_CONTEXT,
+                          session_.get(), &command_));
+  ASSERT_EQ(worker_->active, 0);
+  ctx_.set_revision(18);
+  ctx_.set_is_private_input(true);
+  Type("hashi");
+  ASSERT_EQ(session_->context().composer().GetQueryForConversion(), "はし");
+  EXPECT_EQ(worker_->submits, submits);
+  // The timer carries only the current revision, without the privacy flag.
+  Fire(stale);
+  EXPECT_FALSE(command_.output().has_result());
+  EXPECT_EQ(session_->context().state(), ImeContext::COMPOSITION);
+  EXPECT_EQ(worker_->submits, submits);
+  EXPECT_EQ(worker_->takes, 0);
+
+  ASSERT_TRUE(SendCommand(commands::SessionCommand::RESET_CONTEXT,
+                          session_.get(), &command_));
+  ctx_.set_revision(19);
+  ctx_.set_is_private_input(false);
+  ctx_.set_preceding_text("食事に使う");
+  Type("hashi");
+  ASSERT_TRUE(command_.output().has_callback());
+  const auto current = command_.output().callback().session_command();
+  ASSERT_EQ(current.live_conversion_key(), stale.live_conversion_key());
+  ASSERT_NE(current.live_conversion_generation(),
+            stale.live_conversion_generation());
+  const auto fresh = worker_->active;
+  ASSERT_GT(fresh, submits);
+  ASSERT_EQ(worker_->last.left, "食事に使う");
+  Fire(stale);
+  EXPECT_FALSE(command_.output().has_result());
+  ASSERT_EQ(worker_->active, fresh);
+  EXPECT_EQ(worker_->takes, 0);
+  Fire(current);
+  // The converter alone puts 橋 first. Only fresh evidence promotes 箸.
+  EXPECT_SINGLE_SEGMENT("箸", command_);
+  EXPECT_EQ(worker_->takes, 1);
+  Fire(stale);
+  EXPECT_FALSE(command_.output().has_result());
+  EXPECT_SINGLE_SEGMENT("箸", command_);
   EXPECT_EQ(worker_->takes, 1);
 }
 
@@ -34338,6 +34436,99 @@ TEST_F(SessionTest, NagamochiWorkerSeparatesReferenceAndHistory) {
     }
     if (reference && !bypass) expected += "\uEE04ご確認下さい。";
     EXPECT_EQ(state->last_prompt, expected + query);
+  }
+}
+
+TEST_F(SessionTest, SecurityS3ProtectedCallbackCancelsPersonalizedCorrection) {
+  enum class Veto { kPrivate, kPassword, kIncognito, kPrivateOnPoll };
+  for (const auto veto : {Veto::kPrivate, Veto::kPassword, Veto::kIncognito,
+                          Veto::kPrivateOnPoll}) {
+    SCOPED_TRACE(static_cast<int>(veto));
+    MockEngine engine;
+    auto converter = CreateEngineConverterMock(&engine);
+    Session session(engine);
+    SessionTestPeer peer(session);
+    InitSessionToPrecomposition(&session);
+    const auto configure = [&] {
+      auto cfg = session.context().GetConfig();
+      cfg.set_use_nagamochi_history(true);
+      cfg.set_use_nagamochi_reference_text(true);
+      cfg.set_nagamochi_reference_text("ご確認下さい。");
+      session.SetConfig(cfg);
+    };
+    auto cfg = session.context().GetConfig();
+    cfg.set_use_live_conversion(false);
+    session.SetConfig(cfg);
+    configure();
+    commands::Command command;
+    InsertCharacterString("きのうみかみあいにあった", "abcdefghijkl", &session,
+                          &command);
+    ASSERT_NO_FATAL_FAILURE(
+        ZenzNameProxySetupSession(&session, &peer, converter, &command));
+    configure();
+    ZenzV12PrepareVerifiedName(&peer);
+    ASSERT_NE(peer.nagamochi_history_().Record("前文"), 0);
+    ASSERT_NO_FATAL_FAILURE(ZenzV12Reschedule(&peer, &command));
+    ASSERT_TRUE(peer.pending_zenz_live_().uses_nagamochi_history);
+    ASSERT_TRUE(peer.pending_zenz_live_().uses_reference_text);
+    const auto baseline = peer.pending_zenz_live_().mozc_value;
+    ASSERT_FALSE(baseline.empty());
+    auto callback = command.output().callback().session_command();
+    auto state = std::make_shared<ZenzNameProxyTransportState>();
+    peer.zenz_live_corrector_() = std::make_unique<ZenzLiveCorrector>(
+        std::make_unique<ZenzNameProxySingleReplyClient>(
+            state, "昨日木村に会った"));
+
+    // A normal submission may already have reached the worker before a
+    // protected event. The reply must still be ignored on the next poll.
+    if (veto == Veto::kPrivateOnPoll) {
+      ASSERT_TRUE(ZenzNameProxySendSessionCallback(&session, callback, &command));
+      ASSERT_TRUE(peer.pending_zenz_live_().submitted);
+      ASSERT_TRUE(command.output().has_callback());
+      callback = command.output().callback().session_command();
+      ZenzNameProxyWaitForWorker(state.get());
+      ASSERT_EQ(state->calls.load(), 1);
+      std::lock_guard<std::mutex> lock(state->mutex);
+      EXPECT_EQ(state->last_prompt, std::string("前文") + '\0' +
+                                        "\uEE04ご確認下さい。" +
+                                        peer.pending_zenz_live_().prompt);
+    }
+
+    // Deliver the current generation with a veto at submission or poll.
+    command.Clear();
+    auto* input = command.mutable_input();
+    input->set_type(commands::Input::SEND_COMMAND);
+    *input->mutable_command() = callback;
+    switch (veto) {
+      case Veto::kPrivate:
+      case Veto::kPrivateOnPoll:
+        input->mutable_context()->set_is_private_input(true);
+        break;
+      case Veto::kPassword:
+        input->mutable_context()->set_input_field_type(
+            commands::Context::PASSWORD);
+        break;
+      case Veto::kIncognito:
+        input->mutable_config()->set_incognito_mode(true);
+        break;
+    }
+    ASSERT_TRUE(session.SendCommand(&command));
+    EXPECT_FALSE(peer.pending_zenz_live_().pending);
+    EXPECT_FALSE(command.output().zenz_live_correction_pending());
+    EXPECT_FALSE(command.output().zenz_live_correction_applied());
+    EXPECT_FALSE(command.output().has_result());
+    EXPECT_PREEDIT(baseline, command);
+    EXPECT_FALSE(peer.MayUseNagamochi(commands::Input()));
+    EXPECT_FALSE(peer.MayUseReferenceText(commands::Input()));
+
+    // A second delivery without context cannot revive the canceled work.
+    ASSERT_TRUE(ZenzNameProxySendSessionCallback(&session, callback, &command));
+    EXPECT_FALSE(peer.pending_zenz_live_().pending);
+    EXPECT_FALSE(command.output().zenz_live_correction_applied());
+    EXPECT_FALSE(command.output().has_result());
+    EXPECT_PREEDIT(baseline, command);
+    peer.zenz_live_corrector_().reset();
+    EXPECT_EQ(state->calls.load(), veto == Veto::kPrivateOnPoll ? 1 : 0);
   }
 }
 

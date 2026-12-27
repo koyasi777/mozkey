@@ -101,7 +101,7 @@ bool Win32Server::IsAvailable() const {
 }
 
 bool Win32Server::ExecCommand(const commands::RendererCommand& command) {
-  MOZC_VLOG(2) << command;
+  MOZC_VLOG(2) << "Renderer command: " << command.type();
 
   switch (command.type()) {
     case commands::RendererCommand::NOOP:

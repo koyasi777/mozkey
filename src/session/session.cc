@@ -2605,7 +2605,7 @@ bool Session::SendCommand(commands::Command* command) {
       break;
     }
     default:
-      LOG(WARNING) << "Unknown command" << *command;
+      LOG(WARNING) << "Unknown session command";
       result = DoNothing(command);
       break;
   }
@@ -3619,9 +3619,8 @@ bool Session::SendKeyPrecompositionState(commands::Command* command) {
 #if defined(_WIN32) && defined(MOZC_LEFT_CONTEXT_DEBUG)
     const commands::Context& client_context = command->input().context();
     if (client_context.has_preceding_text()) {
-      MozcLeftContextDebugOutput(absl::StrCat(
-          "[mozc-left-context] session preceding_text=[",
-          client_context.preceding_text(), "]"));
+      MozcLeftContextDebugOutput(
+          "[mozc-left-context] session context has preceding_text");
     } else {
       MozcLeftContextDebugOutput(
           "[mozc-left-context] session context has no preceding_text");
@@ -10126,7 +10125,7 @@ bool Session::InsertCharacter(commands::Command* command) {
   nagamochi_rejected_key_.clear();
   nagamochi_rejected_value_.clear();
   if (!command->input().has_key()) {
-    LOG(ERROR) << "No key event: " << command->input();
+    LOG(ERROR) << "No key event";
     return false;
   }
 
