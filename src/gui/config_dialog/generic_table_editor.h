@@ -32,6 +32,8 @@
 
 #include <QAbstractButton>
 #include <QDialog>
+#include <QScopeGuard>
+#include <QTableWidget>
 #include <QWidget>
 #include <cstddef>
 #include <istream>
@@ -67,6 +69,21 @@ class GenericTableEditorDialog : public QDialog,
   virtual void OnEditMenuAction(QAction *action);
 
  protected:
+  // A single setItem() in the sorted column can move a partially filled row.
+  // Keep the current sort indicator unless the caller explicitly clears it.
+  [[nodiscard]] auto SuspendSorting() {
+    QTableWidget *table = mutable_table_widget();
+    const bool enabled = table->isSortingEnabled();
+    if (enabled) {
+      table->setSortingEnabled(false);
+    }
+    return qScopeGuard([table, enabled] {
+      if (enabled) {
+        table->setSortingEnabled(true);
+      }
+    });
+  }
+
   std::string *mutable_table();
   QTableWidget *mutable_table_widget();
   QMenu *mutable_edit_menu();

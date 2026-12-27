@@ -427,6 +427,8 @@ bool KeyMapEditorDialog::LoadFromStream(std::istream *is) {
     return false;
   }
 
+  // Restore the selected column and direction only after all rows are complete.
+  const auto pause = SuspendSorting();
   int row = 0;
   mutable_table_widget()->setRowCount(0);
   mutable_table_widget()->verticalHeader()->hide();

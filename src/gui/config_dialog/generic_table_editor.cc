@@ -169,35 +169,25 @@ void GenericTableEditorDialog::DeleteSelectedItems() {
 void GenericTableEditorDialog::InsertEmptyItem(int row) {
   editorTableWidget->verticalHeader()->hide();
 
-  // It is important to disable auto-sorting before we programmatically edit
-  // multiple items. Otherwise, one single edit of cell such as
-  //   editorTableWidget->setItem(row, col, data);
-  // will cause auto-sorting and the target row will be moved to different
-  // place.
-  const bool sorting_enabled = editorTableWidget->isSortingEnabled();
-  if (sorting_enabled) {
-    editorTableWidget->setSortingEnabled(false);
-  }
+  {
+    const bool sorting_enabled = editorTableWidget->isSortingEnabled();
+    const auto pause = SuspendSorting();
+    editorTableWidget->insertRow(row);
+    for (size_t i = 0; i < column_size_; ++i) {
+      editorTableWidget->setItem(row, i, new QTableWidgetItem(QString()));
+    }
+    QTableWidgetItem *item = editorTableWidget->item(row, 0);
+    if (item != nullptr) {
+      editorTableWidget->setCurrentItem(item);
+      editorTableWidget->scrollToItem(item, QAbstractItemView::PositionAtCenter);
+      editorTableWidget->editItem(item);
+    }
 
-  editorTableWidget->insertRow(row);
-  for (size_t i = 0; i < column_size_; ++i) {
-    editorTableWidget->setItem(row, i, new QTableWidgetItem(QString()));
-  }
-  QTableWidgetItem *item = editorTableWidget->item(row, 0);
-  if (item != nullptr) {
-    editorTableWidget->setCurrentItem(item);
-    editorTableWidget->scrollToItem(item, QAbstractItemView::PositionAtCenter);
-    editorTableWidget->editItem(item);
-  }
-
-  // Restore auto-sorting setting if necessary.
-  if (sorting_enabled) {
-    // From the usability perspective, auto-sorting should be disabled until
-    // a user explicitly enables it again by clicking the table header.
-    // To achieve it, set -1 to the |logicalIndex| in setSortIndicator.
-    editorTableWidget->horizontalHeader()->setSortIndicator(-1,
-                                                            Qt::AscendingOrder);
-    editorTableWidget->setSortingEnabled(true);
+    // Keep the new row in place until the user clicks a header again.
+    if (sorting_enabled) {
+      editorTableWidget->horizontalHeader()->setSortIndicator(
+          -1, Qt::AscendingOrder);
+    }
   }
 
   UpdateMenuStatus();
