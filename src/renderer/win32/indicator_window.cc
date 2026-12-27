@@ -70,15 +70,13 @@ typedef ::mozc::commands::RendererCommand::ApplicationInfo ApplicationInfo;
 // 96 DPI is the default DPI in Windows.
 constexpr int kDefaultDPI = 96;
 
-// As Discussed in b/2317702, UI windows are disabled by default because it is
-// hard for a user to find out what caused the problem than finding that the
-// operations seems to be disabled on the UI window when
-// SPI_GETACTIVEWINDOWTRACKING is enabled.
-// TODO(yukawa): Support mouse operations before we add a GUI feature which
-//     requires UI interaction by mouse and/or touch. (b/2954874)
-typedef CWinTraits<WS_POPUP | WS_DISABLED, WS_EX_LAYERED | WS_EX_TOOLWINDOW |
-                                               WS_EX_TOPMOST | WS_EX_NOACTIVATE>
-    IndicatorWindowTraits;
+// Pass mouse input through the entire layered window, including the shadow.
+// The indicator can appear between the two clicks of a double-click.
+// WS_DISABLED is toggled separately for active window tracking (b/2317702).
+using IndicatorWindowTraits =
+    CWinTraits<WS_POPUP | WS_DISABLED,
+               WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOOLWINDOW |
+                   WS_EX_TOPMOST | WS_EX_NOACTIVATE>;
 
 struct Sprite {
   wil::unique_hbitmap bitmap;

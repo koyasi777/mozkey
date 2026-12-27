@@ -250,6 +250,20 @@ mozc_cc_library(
     ],
 )
 
+mozc_cc_test(
+    name = "indicator_window_test",
+    srcs = ["indicator_window_test.cc"],
+    tags = MOZC_TAGS.WIN_ONLY,
+    target_compatible_with = ["@platforms//os:windows"],
+    deps = [
+        ":indicator_window",
+        "//base:const",
+        "//bazel/win32:user32",
+        "//testing:gunit_main",
+        "//testing:mozctest",
+    ],
+)
+
 mozc_cc_library(
     name = "text_renderer",
     srcs = ["text_renderer.cc"],
