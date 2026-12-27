@@ -1,5 +1,5 @@
 name: 変換・入力の問題 / Conversion issue
-description: 入力、変換、ライブ変換、Zenz 補正に関する問題を報告
+description: 入力、変換、ライブ変換、AI 補正に関する問題を報告
 title: 'Conversion issue: '
 labels: ['conversion']
 
@@ -12,7 +12,7 @@ body:
         例:
         - 変換結果がおかしい
         - ライブ変換の挙動がおかしい
-        - Zenz 補正の結果がおかしい
+        - AI 補正の結果がおかしい
         - 変換履歴・フィードバックの反映がおかしい
         - 句読点単打確定の挙動がおかしい
         - 意図しない文字が出力される
@@ -51,7 +51,7 @@ body:
       options:
         - 通常変換 / Normal conversion
         - ライブ変換 / Live conversion
-        - Zenz 補正 / Zenz correction
+        - AI 補正 / AI correction
         - 変換履歴・フィードバック / User history and feedback
         - 句読点単打確定 / Punctuation confirmation
         - ルビウィンドウ / Ruby window
@@ -83,7 +83,7 @@ body:
       label: 関連しそうな設定
       value: |
         - ライブ変換 / Live conversion: on / off
-        - Zenz 補正 / Zenz correction: on / off
+        - AI 補正 / AI correction: on / off
         - 遅延付きライブ変換 / Delayed live conversion: on / off
         - 句読点単打確定 / Punctuation single-key confirmation: on / off
         - その他:

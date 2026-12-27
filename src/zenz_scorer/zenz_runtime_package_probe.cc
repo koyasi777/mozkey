@@ -36,9 +36,11 @@ constexpr uint32_t kMaximumOutputChars = 4;
 // readiness window so it can observe the socket after a near-deadline success.
 constexpr int kStartupTimeoutMsec = 240000;
 
+// One synthetic correction and one fresh query. Include the embedded
+// record boundary in the counted wire payload.
 constexpr char kProbePrompt[] =
-    "\xEE\xB8\x82\xEE\xB8\x80\xE3\x83\x86\xE3\x82\xB9\xE3\x83\x88"
-    "\xEE\xB8\x81";
+    "\uEE00テスト\uEE01テスト\0"
+    "\uEE00テスト\uEE01";
 
 class ScopedFd final {
  public:
@@ -187,7 +189,7 @@ int AssertUnavailable() {
       ::mozc::zenz::GetZenzUnixSocketPath();
 
   if (socket_path.empty()) {
-    std::cerr << "Zenz socket path is empty\n";
+    std::cerr << "AI socket path is empty\n";
     return 1;
   }
 
@@ -197,7 +199,7 @@ int AssertUnavailable() {
   if (fd >= 0) {
     ::close(fd);
     std::cerr
-        << "A Zenz scorer is already accepting connections. "
+        << "An AI scorer is already accepting connections. "
         << "Refusing to risk testing the wrong process.\n";
     return 1;
   }
@@ -219,7 +221,7 @@ int SendProbeRequest() {
       ::mozc::zenz::GetZenzUnixSocketPath();
 
   if (socket_path.empty()) {
-    std::cerr << "Zenz socket path is empty\n";
+    std::cerr << "AI socket path is empty\n";
     return 1;
   }
 
@@ -254,14 +256,14 @@ int SendProbeRequest() {
 
   if (!WriteAll(fd.get(), &request, sizeof(request)) ||
       !WriteAll(fd.get(), prompt.data(), prompt.size())) {
-    std::cerr << "Failed to write Zenz request\n";
+    std::cerr << "Failed to write AI request\n";
     return 1;
   }
 
   ZenzWireResponseHeader response = {};
 
   if (!ReadAll(fd.get(), &response, sizeof(response))) {
-    std::cerr << "Failed to read Zenz response header\n";
+    std::cerr << "Failed to read AI response header\n";
     return 1;
   }
 
@@ -269,7 +271,7 @@ int SendProbeRequest() {
       response.version != kZenzWireVersion ||
       response.kind != kZenzWireKindResponse ||
       response.generation != kGeneration) {
-    std::cerr << "Invalid Zenz response header\n";
+    std::cerr << "Invalid AI response header\n";
     return 1;
   }
 
@@ -277,7 +279,7 @@ int SendProbeRequest() {
 
   if (response.value_size > kMaxPayloadBytes ||
       response.debug_size > kMaxPayloadBytes) {
-    std::cerr << "Zenz response payload is unexpectedly large\n";
+    std::cerr << "AI response payload is unexpectedly large\n";
     return 1;
   }
 
@@ -288,7 +290,7 @@ int SendProbeRequest() {
        !ReadAll(fd.get(), value.data(), value.size())) ||
       (!debug.empty() &&
        !ReadAll(fd.get(), debug.data(), debug.size()))) {
-    std::cerr << "Failed to read Zenz response payload\n";
+    std::cerr << "Failed to read AI response payload\n";
     return 1;
   }
 
@@ -299,8 +301,8 @@ int SendProbeRequest() {
     std::cout << "Response debug = " << debug << '\n';
   }
 
-  if (response.status != kZenzWireStatusOk) {
-    std::cerr << "Packaged scorer returned non-OK status\n";
+  if (response.status != kZenzWireStatusOk || value.empty()) {
+    std::cerr << "Packaged scorer returned non-OK status or empty result\n";
     return 1;
   }
 

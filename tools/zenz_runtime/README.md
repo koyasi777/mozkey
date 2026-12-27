@@ -1,23 +1,54 @@
-# Mozkey Zenz llama.cpp runtime lock
+# Mozkey nagamochi llama.cpp runtime lock
 
-This is a **checked, explicit pin**, not a moving upstream dependency.  It
-separately records Windows (`v0.7.0` at integration time) and macOS (`b10268`
-at integration time), because the two platforms currently ship different
-upstream revisions.  It does not update either platform by itself.
+Windows and macOS use the model, patches and platform-specific runtime pins
+in `src/zenz_runtime/llama_runtime.lock.json`. The development target is
+llama.cpp v0.7.0 on both systems. Keep the locked server versions and
+existing packaging directories. Linux still uses its older model and scorer.
 
-**Authoritative current release pin:**
-`src/zenz_runtime/llama_runtime.lock.json`.
+## Stage the GGUF
+
+Run at the repository root in an isolated development worktree. The download
+option explicitly permits a build-time request to the pinned Hugging Face
+revision. Supply an existing file instead for an offline build.
+
+```sh
+python tools/zenz_runtime/stage_nagamochi.py --download
+# Or
+python tools/zenz_runtime/stage_nagamochi.py --source /path/to/model-Q5_K_M.gguf
+```
+
+The staging tool checks the byte length, SHA-256 and GGUF architecture before
+publishing to the ignored Windows model location. It will reuse a verified
+file and refuse to overwrite a different file. A run without options only
+verifies that location. The installed IME does not fetch any assets.
+
+On macOS, pass the verified file to the existing Universal builder or let
+that builder obtain the same pinned model. The separately built Universal
+server and build contract must also be staged. See
+[macOS packaging](../../src/mac/installer/zenz_runtime/README.md).
+
+```sh
+export MOZKEY_ZENZ_MODEL_SOURCE="$PWD/src/win32/installer/zenz_runtime/models/nagamochi-v1-stage2-Q5_K_M.gguf"
+runtime="$(mktemp -d)"
+zsh -f src/mac/installer/zenz_runtime/build_universal_runtime.zsh "$runtime"
+zsh -f src/mac/installer/zenz_runtime/stage_runtime_assets.zsh "$runtime"
+```
+
+Before testing an IME, run the integrity checks below and
+`python -B tools/zenz_runtime/probe_nagamochi.py` on the native platform.
+The probe exercises the isolated server. Also test the scorer, package and
+full input path independently. Never mix the version 1 scorer with version 2
+history requests.
 
 ## Read-only integrity audit
 
 ```powershell
-cd C:\Users\Makoto\dev\mozc
 python tools/zenz_runtime/runtime_lock.py check
 python -m unittest discover -s tools/zenz_runtime -p 'test_*.py' -v
 ```
 
 The check verifies the tracked Windows x64/ARM64 executable hashes and PE
-architectures, tracked model hash, tracked tokenizer and dual-liveness patches,
+architectures, staged model hash, tracked tokenizer and dual-liveness patches,
 and the current pinned versions/hashes in Windows CI, Windows lifecycle audit,
 Windows contract and notices, and three macOS build/staging/package scripts plus
 macOS source README.  It is **read-only**, runs on any Python 3.10+ system, and

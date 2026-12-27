@@ -472,9 +472,9 @@ bool PosixZenzScorerServer::HandleClient(int client_fd,
     return true;
   }
 
-  if (header.magic != kZenzWireMagic ||
-      header.version != kZenzWireVersion ||
-      header.kind != kZenzWireKindRequest) {
+  if (header.magic != kZenzWireMagic || header.version != kZenzWireVersion ||
+      (header.kind != kZenzWireKindRequest &&
+       !zenz::HasHistoryScope(header.kind))) {
     SendResponse(client_fd, header.generation,
                  ErrorResponse("bad_request_header"));
     return true;
@@ -501,6 +501,16 @@ bool PosixZenzScorerServer::HandleClient(int client_fd,
 
   const Deadline request_deadline =
       Clock::now() + std::chrono::milliseconds(request.timeout_msec);
+  if (zenz::HasHistoryScope(header.kind)) {
+    if (!ReadAll(client_fd, &request.history_scope,
+                 sizeof(request.history_scope), request_deadline, &timed_out) ||
+        !request.history_scope) {
+      SendResponse(client_fd, request.generation,
+                   ErrorResponse("invalid_scope"));
+      return true;
+    }
+    request.prepare_history = header.kind == zenz::kZenzWireKindPrepare;
+  }
   if (!ReadAll(client_fd, request.prompt.data(), header.prompt_size,
                request_deadline, &timed_out)) {
     SendResponse(client_fd, request.generation,

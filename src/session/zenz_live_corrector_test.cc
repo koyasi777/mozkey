@@ -7,6 +7,7 @@
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <string>
 #include <thread>
 #include <utility>
 #include <vector>
@@ -276,6 +277,106 @@ TEST(ZenzLiveCorrectorTest, CancelBeforeTransportRegistrationIsNotLost) {
   auto second = WaitForResult(&corrector, 302);
   ASSERT_TRUE(second.has_value());
   EXPECT_TRUE(fake->WasNotified());
+}
+
+class HistoryPreparingClient final : public ZenzClient {
+ public:
+  bool IsAvailable() const override { return true; }
+
+  ZenzLiveResponse Convert(const ZenzLiveRequest& request) override {
+    ZenzLiveResponse response;
+    response.generation = request.generation;
+    response.ok = true;
+    if (!request.prepare_history) {
+      response.debug = "ok_prepare";
+      response.value = request.key;
+      return response;
+    }
+
+    ScopedInterrupt interrupt(*this, [this] {
+      std::lock_guard<std::mutex> lock(mu_);
+      cv_.notify_all();
+    });
+    std::unique_lock<std::mutex> lock(mu_);
+    preparations_.push_back(request);
+    cv_.notify_all();
+    cv_.wait_for(lock, std::chrono::seconds(5),
+                 [this] { return IsCancelRequested() || IsStopRequested(); });
+    if (IsCancelRequested()) ++cancelled_;
+    response.value = "must-never-be-published";
+    return response;
+  }
+
+  std::optional<ZenzLiveRequest> WaitForPreparation(size_t count) {
+    std::unique_lock<std::mutex> lock(mu_);
+    if (!cv_.wait_for(lock, std::chrono::seconds(5),
+                      [&] { return preparations_.size() >= count; })) {
+      return std::nullopt;
+    }
+    return preparations_[count - 1];
+  }
+
+  int cancelled() const { return cancelled_; }  // Only after Stop() joins.
+
+ private:
+  std::mutex mu_;
+  std::condition_variable cv_;
+  std::vector<ZenzLiveRequest> preparations_;
+  int cancelled_ = 0;
+};
+
+TEST(ZenzLiveCorrectorTest, PublishesBeforePreparingOnlySelectedHistory) {
+  auto client = std::make_unique<HistoryPreparingClient>();
+  auto* fake = client.get();
+  ZenzLiveCorrector corrector(std::move(client));
+  const std::string eos(1, '\0');
+  const std::string history = "前文" + eos + "\uEE00カナエ\uEE01佳苗" + eos;
+  auto request = SyntheticRequest(401);
+  request.history_scope = 123;
+  request.pipe_name = "test-pipe";
+  request.timeout_msec = 250;
+  request.prompt = history + "\uEE04見本\uEE02左\uEE07右\uEE00カナエサン\uEE01";
+  corrector.Submit(request);
+
+  const auto warm = fake->WaitForPreparation(1);
+  ASSERT_TRUE(warm.has_value());
+  const auto result = corrector.TakeResult(request.generation);
+  ASSERT_TRUE(result.has_value());
+  EXPECT_EQ(result->value, request.key);
+  EXPECT_EQ(warm->prompt, history);
+  EXPECT_EQ(warm->history_scope, request.history_scope);
+  EXPECT_EQ(warm->pipe_name, request.pipe_name);
+  EXPECT_EQ(warm->timeout_msec, request.timeout_msec);
+  EXPECT_TRUE(warm->key.empty());
+
+  // A new submission must interrupt preparation even with a reused generation.
+  corrector.CancelPending();  // Same-as-Mozc cleanup after taking the result.
+  EXPECT_FALSE(fake->IsCancelRequested());
+  request.key = "next";
+  corrector.Submit(request);
+  ASSERT_TRUE(fake->WaitForPreparation(2).has_value());
+  const auto next = corrector.TakeResult(request.generation);
+  ASSERT_TRUE(next.has_value());
+  EXPECT_EQ(next->value, request.key);
+  corrector.Stop();
+  EXPECT_EQ(fake->cancelled(), 1);
+}
+
+TEST(ZenzLiveCorrectorTest, DisablingHistoryKeepsPublishedResult) {
+  auto client = std::make_unique<HistoryPreparingClient>();
+  auto* fake = client.get();
+  ZenzLiveCorrector corrector(std::move(client));
+  auto request = SyntheticRequest(402);
+  request.history_scope = 124;
+  request.prompt.assign("a\0b", 3);
+  corrector.Submit(request);
+  ASSERT_TRUE(fake->WaitForPreparation(1).has_value());
+  corrector.CancelPreparation();
+  const auto result = corrector.TakeResult(request.generation);
+  ASSERT_TRUE(result.has_value());
+  EXPECT_EQ(result->value, request.key);
+  corrector.Stop();
+  EXPECT_EQ(fake->cancelled(), 1);
 }
 
 }  // namespace

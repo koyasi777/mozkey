@@ -60,8 +60,8 @@ Default: 700 ms (0.7 seconds).</source>
         <translation>Mitsume で Mozc の文脈判断を強化する</translation>
     </message>
     <message>
-        <source>Use the local model to choose spellings and segment boundaries based on what you are typing and the preceding text. Works with or without live conversion and can be combined with Zenz live correction. Unavailable with automatic conversion.</source>
-        <translation>入力中の文字列や直前の文章をもとに、「写真を撮る」「休暇を取る」のように文脈に合う表記や文節の区切りを優先します。ライブ変換のオン・オフにかかわらず使え、Zenz ライブ補正とも併用できます。自動変換が有効な場合は使用できません。</translation>
+        <source>Use the local model to choose spellings and segment boundaries based on what you are typing and the preceding text. Works with or without live conversion and can be combined with AI live correction. Unavailable with automatic conversion.</source>
+        <translation>入力中の文字列や直前の文章をもとに、「写真を撮る」「休暇を取る」のように文脈に合う表記や文節の区切りを優先します。ライブ変換のオン・オフにかかわらず使え、AI ライブ補正とも併用できます。自動変換が有効な場合は使用できません。</translation>
     </message>
     <message>
         <source>Commit with candidate shortcut</source>
@@ -89,19 +89,16 @@ Default: 700 ms (0.7 seconds).</source>
         <translation>変換確定直後の取り消しによる学習削除</translation>
     </message>
     <message>
-        <location filename="config_dialog.ui" line="0"/>
-        <source>When Revert, Undo, or an equivalent cancellation occurs immediately after a conversion is confirmed, delete the Mozc and Zenz learning recorded by that confirmation. The standard Backspace key invokes Revert; custom key assignments are respected. CancelLastLearning always cancels the most recent reversible learning, regardless of this setting. Deleting text and restoring preedit are unaffected. On by default.</source>
-        <translation>有効にすると、変換確定直後に Revert（標準キー設定では Backspace）や Undo などの取り消し操作を行った場合、その確定で記録した Mozc・Zenz の学習を削除します。カスタムキー設定では割り当てた操作に従います。「直前の学習だけを取り消す」はこの設定に関係なく、取り消し可能な直前の学習を削除します。文字の削除や未確定状態への復元動作は変わりません。初期値はオンです。</translation>
+        <source>When Revert, Undo, or an equivalent cancellation occurs immediately after a conversion is confirmed, delete the Mozc and AI learning recorded by that confirmation. The standard Backspace key invokes Revert; custom key assignments are respected. CancelLastLearning always cancels the most recent reversible learning, regardless of this setting. Deleting text and restoring preedit are unaffected. On by default.</source>
+        <translation>有効にすると、変換確定直後に Revert（標準キー設定では Backspace）や Undo などの取り消し操作を行った場合、その確定で記録した Mozc・AI の学習を削除します。カスタムキー設定では割り当てた操作に従います。「直前の学習だけを取り消す」はこの設定に関係なく、取り消し可能な直前の学習を削除します。文字の削除や未確定状態への復元動作は変わりません。初期値はオンです。</translation>
     </message>
     <message>
-        <location filename="config_dialog.ui" line="0"/>
-        <source>Zenz による絵文字変換を抑制する</source>
-        <translation>Zenz による絵文字変換を抑制する</translation>
+        <source>Prevent AI corrections from adding, changing or removing emoji</source>
+        <translation>AI 補正で絵文字の追加・変更・削除を防ぐ</translation>
     </message>
     <message>
-        <location filename="config_dialog.ui" line="0"/>
-        <source>Zenz は入力した読みや文脈に応じて絵文字を生成することがあります。有効にすると、絵文字の追加・変更・削除を伴う Zenz の変換結果を採用せず、通常の Mozc 変換結果を使用します。通常の Mozc の絵文字候補の表示や手動選択には影響しません。初期値はオンです。</source>
-        <translation>Zenz は入力した読みや文脈に応じて絵文字を生成することがあります。有効にすると、絵文字の追加・変更・削除を伴う Zenz の変換結果を採用せず、通常の Mozc 変換結果を使用します。通常の Mozc の絵文字候補の表示や手動選択には影響しません。初期値はオンです。</translation>
+        <source>Keep the Mozc result when AI changes emoji. You can still select emoji from the normal candidate list.</source>
+        <translation>絵文字を変える補正は採用せず、Mozc の結果を使います。通常の絵文字候補の表示や手動選択には影響しません。</translation>
     </message>
     <message>
         <location filename="config_dialog.ui" line="0"/>
@@ -500,9 +497,8 @@ Default: 700 ms (0.7 seconds).</source>
         <translation>未使用の履歴を削除</translation>
     </message>
     <message>
-        <location filename="config_dialog.ui" line="0"/>
-        <source>Configure and manage Zenz learning under [Advanced] -&gt; [Zenz Learning].</source>
-        <translation>※Zenz学習は、〔入力補助〕→〔Zenz 学習〕で設定・管理できます。</translation>
+        <source>Manage AI correction learning and saved feedback under Advanced.</source>
+        <translation>AI 補正の学習と保存済みフィードバックは「入力補助」で管理できます。</translation>
     </message>
     <message>
         <location filename="config_dialog.ui" line="0"/>
@@ -520,9 +516,8 @@ Default: 700 ms (0.7 seconds).</source>
         <translation>シークレットモード</translation>
     </message>
     <message>
-        <location filename="config_dialog.ui" line="1134"/>
-        <source>Temporarily disable conversion personalization (including Zenz learning), history-based suggestions and user dictionary</source>
-        <translation>一時的に学習機能(Zenz学習含む)、入力履歴からのサジェスト機能、ユーザ辞書機能を無効にする</translation>
+        <source>Temporarily disable conversion personalization (including AI learning), history-based suggestions and user dictionary</source>
+        <translation>AI 補正の学習を含む変換の個人設定、入力履歴からのサジェスト、ユーザー辞書を一時的に無効にする</translation>
     </message>
     <message>
         <location filename="config_dialog.ui" line="1175"/>
@@ -651,49 +646,36 @@ Default: 700 ms (0.7 seconds).</source>
         <translation>ライブ変換</translation>
     </message>
     <message>
-        <location filename="config_dialog.ui" line="0"/>
-        <source>Zenz ライブ補正</source>
-        <translation>Zenz ライブ補正</translation>
+        <source>AI live correction</source>
+        <translation>AI ライブ補正</translation>
     </message>
     <message>
-        <location filename="config_dialog.ui" line="0"/>
-        <source>Zenz 補正中の文字</source>
-        <translation>Zenz 補正中の文字</translation>
+        <source>Text corrected by AI</source>
+        <translation>AI 補正中の文字</translation>
     </message>
     <message>
-        <location filename="config_dialog.ui" line="0"/>
-        <source>Zenz 補正結果が返るまでライブ変換結果（Mozc）を表示しない</source>
-        <translation>Zenz 補正結果が返るまでライブ変換結果（Mozc）を表示しない</translation>
+        <source>Wait for AI correction before showing the Mozc result</source>
+        <translation>AI の補正が終わるまで Mozc の結果を表示しない</translation>
     </message>
     <message>
-        <location filename="config_dialog.ui" line="0"/>
-        <source>Zenz 補正が実行される場合、補正結果が確定するまで通常の Mozc ライブ変換結果を表示しません。Zenz が採用されなかった場合は Mozc 結果を表示します。</source>
-        <translation>Zenz 補正が実行される場合、補正結果が確定するまで通常の Mozc ライブ変換結果を表示しません。Zenz が採用されなかった場合は Mozc 結果を表示します。</translation>
+        <source>Keep the current text visible during correction. If the correction is skipped or rejected, show the Mozc result.</source>
+        <translation>補正を待つ間は入力中の文字をそのまま表示します。補正を採用しなかった場合は Mozc の結果を表示します。</translation>
     </message>
     <message>
-        <location filename="config_dialog.ui" line="0"/>
-        <source>Zenz 補正開始後の最大待機時間</source>
-        <translation>Zenz 補正開始後の最大待機時間</translation>
+        <source>Maximum wait</source>
+        <translation>補正の最大待ち時間</translation>
     </message>
     <message>
-        <location filename="config_dialog.ui" line="0"/>
-        <source>「通常のライブ変換結果を表示しない」が有効な場合、Zenz 補正要求の送信後、この時間以内に結果が返らなければ、その回の Zenz 補正を中止して通常の Mozc ライブ変換結果を表示します。</source>
-        <translation>「通常のライブ変換結果を表示しない」が有効な場合、Zenz 補正要求の送信後、この時間以内に結果が返らなければ、その回の Zenz 補正を中止して通常の Mozc ライブ変換結果を表示します。</translation>
+        <source>If the model takes longer than this, stop waiting and show the Mozc result.</source>
+        <translation>補正を待つ場合、この時間内に結果が届かなければ補正を中止し、Mozc の結果を表示します。</translation>
     </message>
     <message>
-        <location filename="config_dialog.ui" line="0"/>
-        <source>Zenz 補正結果の採用条件</source>
-        <translation>Zenz 補正結果の採用条件</translation>
+        <source>When to accept AI corrections</source>
+        <translation>AI 補正の採用条件</translation>
     </message>
     <message>
-        <location filename="config_dialog.ui" line="0"/>
-        <source>Zenz 条件フィールド</source>
-        <translation>Zenz 条件フィールド</translation>
-    </message>
-    <message>
-        <location filename="config_dialog.ui" line="0"/>
-        <source>Zenz 学習</source>
-        <translation>Zenz 学習</translation>
+        <source>Context for AI correction</source>
+        <translation>AI 補正に使う文脈</translation>
     </message>
     <message>
         <location filename="config_dialog.ui" line="0"/>
@@ -776,24 +758,20 @@ Default: 700 ms (0.7 seconds).</source>
         <translation>例: 専門用語を優先</translation>
     </message>
     <message>
-        <location filename="config_dialog.ui" line="0"/>
-        <source>クライアントからカーソル右側テキストが渡された場合、U+EE07 right context として Zenzai v3.2 のプロンプトに含めます。</source>
-        <translation>クライアントからカーソル右側テキストが渡された場合、U+EE07 right context として Zenzai v3.2 のプロンプトに含めます。</translation>
+        <source>Include text to the right of the cursor when the application makes it available.</source>
+        <translation>アプリから取得できた場合に限り、カーソルの右側の文章も AI 補正の手掛かりにします。</translation>
     </message>
     <message>
-        <location filename="config_dialog.ui" line="0"/>
-        <source>Zenz 右文脈を使用する</source>
-        <translation>Zenz 右文脈を使用する</translation>
+        <source>Use text after the cursor</source>
+        <translation>カーソルの右側の文章も利用する</translation>
     </message>
     <message>
-        <location filename="config_dialog.ui" line="0"/>
-        <source>Zenz 右文脈として使う最大文字数です。</source>
-        <translation>Zenz 右文脈として使う最大文字数です。</translation>
+        <source>Limit the amount of text used from the right of the cursor.</source>
+        <translation>カーソルの右側から利用する文字数の上限です。</translation>
     </message>
     <message>
-        <location filename="config_dialog.ui" line="0"/>
-        <source>Zenz 右文脈長</source>
-        <translation>Zenz 右文脈長</translation>
+        <source>Maximum characters after the cursor</source>
+        <translation>右側の最大文字数</translation>
     </message>
     <message>
         <location filename="config_dialog.ui" line="0"/>
@@ -806,39 +784,26 @@ Default: 700 ms (0.7 seconds).</source>
         <translation>使わない</translation>
     </message>
     <message>
-        <location filename="config_dialog.ui" line="0"/>
-        <source>Zenz 補正結果の採用/却下をローカルに保存し、次回以降の補正や候補順位に反映します。確定した内容は、通常の変換履歴にも反映される場合があります。</source>
-        <translation>Zenz 補正結果の採用/却下をローカルに保存し、次回以降の補正や候補順位に反映します。確定した内容は、通常の変換履歴にも反映される場合があります。</translation>
+        <source>Hide a correction when both rejection thresholds are met for its reading, context class and result. It can reappear if the rejection rate drops. Ordinary candidates are kept.</source>
+        <translation>読み・文脈クラス・補正結果が同じ場合に、却下の回数と割合の両方が基準に達すると表示を抑えます。条件を満たさなくなると自動で解除します。通常の候補は削除しません。</translation>
     </message>
     <message>
-        <location filename="config_dialog.ui" line="0"/>
-        <source>Zenz 補正結果をローカル学習する</source>
-        <translation>Zenz 補正結果をローカル学習する</translation>
+        <source>Automatically block rejected AI corrections</source>
+        <translation>却下した AI 補正を自動的にブロックする</translation>
     </message>
     <message>
-        <location filename="config_dialog.ui" line="0"/>
-        <source>同じ読み・同じ文脈クラス・同じ Zenz 補正について、拒否回数と拒否割合の両方が設定値以上になった場合に表示を抑制します。自動ブロック中も Zenz の内部生成と最終確定との比較を続け、一致が増えて拒否割合が下がれば自動解除します。通常の Mozc 候補から削除する機能ではありません。</source>
-        <translation>同じ読み・同じ文脈クラス・同じ Zenz 補正について、拒否回数と拒否割合の両方が設定値以上になった場合に表示を抑制します。自動ブロック中も Zenz の内部生成と最終確定との比較を続け、一致が増えて拒否割合が下がれば自動解除します。通常の Mozc 候補から削除する機能ではありません。</translation>
-    </message>
-    <message>
-        <location filename="config_dialog.ui" line="0"/>
-        <source>Zenz 補正と異なる結果で確定した場合、その補正を自動ブロックする</source>
-        <translation>Zenz 補正と異なる結果で確定した場合、その補正を自動ブロックする</translation>
-    </message>
-    <message>
-        <location filename="config_dialog.ui" line="0"/>
-        <source>自動ブロック判定に必要な最低拒否回数です。拒否割合の条件も同時に満たした場合だけ自動ブロックします。設定変更は既存の Zenz 学習データにも動的に反映されます。</source>
-        <translation>自動ブロック判定に必要な最低拒否回数です。拒否割合の条件も同時に満たした場合だけ自動ブロックします。設定変更は既存の Zenz 学習データにも動的に反映されます。</translation>
+        <source>If you commit a different result, the AI correction counts as rejected.</source>
+        <translation>AI 補正とは異なる結果で確定した場合に、却下として数えます。</translation>
     </message>
     <message>
         <location filename="config_dialog.ui" line="0"/>
         <source>自動ブロックの最低拒否回数</source>
-        <translation>自動ブロックの最低拒否回数</translation>
+        <translation>自動ブロックに必要な却下回数</translation>
     </message>
     <message>
         <location filename="config_dialog.ui" line="0"/>
         <source>自動ブロック判定に必要な最低拒否回数です。</source>
-        <translation>自動ブロック判定に必要な最低拒否回数です。</translation>
+        <translation>自動ブロックに必要な最小の却下回数です。</translation>
     </message>
     <message>
         <location filename="config_dialog.ui" line="0"/>
@@ -848,32 +813,22 @@ Default: 700 ms (0.7 seconds).</source>
     <message>
         <location filename="config_dialog.ui" line="0"/>
         <source>採用回数と通常拒否回数の合計に占める拒否の最低割合です。最低拒否回数の条件も同時に満たした場合だけ自動ブロックします。</source>
-        <translation>採用回数と通常拒否回数の合計に占める拒否の最低割合です。最低拒否回数の条件も同時に満たした場合だけ自動ブロックします。</translation>
+        <translation>採用と却下の合計に占める却下の割合です。却下回数と却下率の両方が基準に達すると自動ブロックします。</translation>
     </message>
     <message>
         <location filename="config_dialog.ui" line="0"/>
         <source>自動ブロックの最低拒否割合</source>
-        <translation>自動ブロックの最低拒否割合</translation>
+        <translation>自動ブロックに必要な却下率</translation>
     </message>
     <message>
         <location filename="config_dialog.ui" line="0"/>
         <source>自動ブロック判定に必要な最低拒否割合です。拒否割合は「通常拒否 ÷ (採用 + 通常拒否)」で計算します。</source>
-        <translation>自動ブロック判定に必要な最低拒否割合です。拒否割合は「通常拒否 ÷ (採用 + 通常拒否)」で計算します。</translation>
+        <translation>却下率は、採用と却下の合計に占める却下の割合です。</translation>
     </message>
     <message>
         <location filename="config_dialog.ui" line="0"/>
         <source> % 以上</source>
         <translation> % 以上</translation>
-    </message>
-    <message>
-        <location filename="config_dialog.ui" line="0"/>
-        <source>Zenz 学習データ</source>
-        <translation>Zenz 学習データ</translation>
-    </message>
-    <message>
-        <location filename="config_dialog.ui" line="0"/>
-        <source>保存された Zenz 学習データを確認、検索、インポート、エクスポート、削除します。通常の変換履歴に反映済みの学習は、この画面の削除対象には含まれません。</source>
-        <translation>保存された Zenz 学習データを確認、検索、インポート、エクスポート、削除します。通常の変換履歴に反映済みの学習は、この画面の削除対象には含まれません。</translation>
     </message>
     <message>
         <location filename="config_dialog.ui" line="0"/>
@@ -909,6 +864,142 @@ Default: 700 ms (0.7 seconds).</source>
         <location filename="config_dialog.ui" line="0"/>
         <source>Could not open the dictionary cost inspector.</source>
         <translation>辞書コスト検索を起動できませんでした。</translation>
+    </message>
+    <message>
+        <source>Correct live conversions with AI</source>
+        <translation>ライブ変換の結果を AI で補正する</translation>
+    </message>
+    <message>
+        <source>The local model checks the result of live conversion. You can also run a manual correction with an assigned key when this is off.</source>
+        <translation>ライブ変換後に端末内の AI モデルで表記を見直します。オフでもキー設定から手動補正を実行できます。</translation>
+    </message>
+    <message>
+        <source>Correction delay</source>
+        <translation>補正開始までの時間</translation>
+    </message>
+    <message>
+        <source>Set the delay between live conversion and AI correction. Set to 0 ms to start immediately.</source>
+        <translation>ライブ変換から AI 補正を開始するまでの時間です。0 ms にするとすぐに開始します。</translation>
+    </message>
+    <message>
+        <source>Minimum reading length</source>
+        <translation>補正を開始する最小文字数</translation>
+    </message>
+    <message>
+        <source>A shorter reading length allows more corrections but may increase mistakes.</source>
+        <translation>短くすると補正の機会が増えますが、意図しない補正が起こりやすくなります。</translation>
+    </message>
+    <message>
+        <source>Require an exact reading match (experimental)</source>
+        <translation>厳密な読み保持（実験的）</translation>
+    </message>
+    <message>
+        <source>Check the reading by reverse conversion. If a match cannot be confirmed, use the Mozc result. This may exclude valid corrections or increase latency.</source>
+        <translation>補正候補を逆変換して元の読みと照合します。一致を確認できなければ Mozc の結果を使います。正しい候補が除外されたり、処理に時間がかかったりすることがあります。</translation>
+    </message>
+    <message>
+        <source>These settings apply to both manual and live correction.</source>
+        <translation>手動補正とライブ補正に共通の設定です。</translation>
+    </message>
+    <message>
+        <source>AI correction learning</source>
+        <translation>AI 補正の学習</translation>
+    </message>
+    <message>
+        <source>Also save accepted AI corrections in Mozc conversion history</source>
+        <translation>確定した AI 補正を Mozc の変換履歴にも保存する</translation>
+    </message>
+    <message>
+        <source>Mozc learns explicitly accepted corrections. No entries are saved during private, protected or incognito input, or when conversion learning is read-only or off.</source>
+        <translation>明示的に確定した補正を Mozc が学習します。履歴学習が読み取り専用・無効の場合や、シークレットモード・保護入力では記録しません。</translation>
+    </message>
+    <message>
+        <source>Saved feedback and manual blocks</source>
+        <translation>保存済みフィードバックと手動ブロック</translation>
+    </message>
+    <message>
+        <source>Acceptances, rejections and manual blocks are stored separately from Mozc conversion history.</source>
+        <translation>補正の採用・却下と手動ブロックは Mozc の変換履歴とは別に保存します。</translation>
+    </message>
+    <message>
+        <source>Save accepted and rejected corrections on this device</source>
+        <translation>AI 補正の採用・却下を端末に保存する</translation>
+    </message>
+    <message>
+        <source>Save decisions independently of reuse, automatic blocking and Mozc learning. Existing records remain available when saving is off.</source>
+        <translation>再利用、自動ブロック、Mozc の学習とは個別に設定できます。記録をオフにしても保存済みの履歴は利用できます。</translation>
+    </message>
+    <message>
+        <source>How to use saved feedback</source>
+        <translation>〈保存した履歴の利用方法〉</translation>
+    </message>
+    <message>
+        <source>Automatically reuse accepted AI corrections</source>
+        <translation>採用した AI 補正を自動的に再利用する</translation>
+    </message>
+    <message>
+        <source>A previous correction may favor the wrong spelling when words sound alike.</source>
+        <translation>同音異義語などで、意図しない表記が優先されることがあります。</translation>
+    </message>
+    <message>
+        <source>Prioritize accepted corrections in the candidate list or apply them without running AI again.</source>
+        <translation>採用した補正を候補の上位に移したり、AI の推論を省いてそのまま適用したりします。</translation>
+    </message>
+    <message>
+        <source>Both thresholds must be met. Changes apply to existing feedback as well.</source>
+        <translation>却下回数と却下率の両方が基準に達すると自動ブロックします。変更は既存の記録にも反映されます。</translation>
+    </message>
+    <message>
+        <source>Skip reuse and automatic blocking for short readings</source>
+        <translation>短い読みでは再利用と自動ブロックを行わない</translation>
+    </message>
+    <message>
+        <source>Skip ranking changes, reuse and automatic blocking below this length. Recording settings and manual blocks still apply.</source>
+        <translation>短い読みでは候補順位の調整、保存済み補正の再利用、自動ブロックを行いません。記録の設定と手動ブロックは有効です。</translation>
+    </message>
+    <message>
+        <source>Minimum length for feedback</source>
+        <translation>対象とする読みの最小文字数</translation>
+    </message>
+    <message>
+        <source>Saved data</source>
+        <translation>保存済みデータ</translation>
+    </message>
+    <message>
+        <source>Review, search, import, export or delete saved decisions and manual blocks. This does not manage temporary model history or Mozc conversion history.</source>
+        <translation>採用・却下・手動ブロックの記録を確認、検索、入出力、削除できます。モデルの一時履歴や Mozc の変換履歴は対象外です。</translation>
+    </message>
+    <message>
+        <source>AI correction personalization</source>
+        <translation>AI 補正のパーソナライズ</translation>
+    </message>
+    <message>
+        <source>Enter a short example with your preferred spellings. Avoid sensitive information.</source>
+        <translation>好みの表記を含む短い例文を入力してください。機密情報や個人情報は入力しないでください。</translation>
+    </message>
+    <message>
+        <source>Use reference text for AI corrections</source>
+        <translation>変換の参考文を使う</translation>
+    </message>
+    <message>
+        <source>Use this example for manual and live AI corrections.</source>
+        <translation>手動補正とライブ補正で参考にします。</translation>
+    </message>
+    <message>
+        <source>Reference text for AI corrections</source>
+        <translation>変換の参考文</translation>
+    </message>
+    <message>
+        <source>Example: ご確認いただき、ありがとうございます。</source>
+        <translation>例：ご確認いただき、ありがとうございます。</translation>
+    </message>
+    <message>
+        <source>Use recent choices in nagamochi corrections</source>
+        <translation>直近の確定履歴を nagamochi の補正に使う</translation>
+    </message>
+    <message>
+        <source>Requires conversion learning in Dictionary. Recent choices stay in memory for this input session. Turn off and apply to clear them.</source>
+        <translation>「辞書」の学習機能が「有効」のとき、直近の確定履歴を一時的に使います。オフにして適用すると消去します。</translation>
     </message>
 </context>
 <context>
@@ -1082,6 +1173,38 @@ Default: 700 ms (0.7 seconds).</source>
 </context>
 <context>
     <name>mozc::gui::ConfigDialog</name>
+    <message>
+        <source>AI correction learning (conversion history)</source>
+        <translation>AI 補正の学習（確定履歴）</translation>
+    </message>
+    <message>
+        <source>AI correction learning (accepted and rejected corrections)</source>
+        <translation>AI 補正の学習（採用・却下履歴）</translation>
+    </message>
+    <message>
+        <source>Feedback and manual blocks</source>
+        <translation>フィードバック・手動ブロック</translation>
+    </message>
+    <message>
+        <source>Manage AI correction personalization, learning and saved feedback under Advanced.</source>
+        <translation>AI 補正のパーソナライズ、学習、保存済みフィードバックは「入力補助」で管理できます。</translation>
+    </message>
+    <message>
+        <source>Temporarily disable conversion personalization (including AI reference text and recent choices), history-based suggestions and the user dictionary.</source>
+        <translation>変換の個人設定（AI 補正に使う参考文や確定履歴を含む）、入力履歴からのサジェスト、ユーザー辞書を一時的に無効にする</translation>
+    </message>
+    <message>
+        <source>The reference text contains unsupported characters or potentially sensitive information. Edit or clear it before saving.</source>
+        <translation>変換の参考文に使用できない文字や機密情報の可能性がある内容が含まれています。参考文を修正または消去してから保存してください。</translation>
+    </message>
+    <message>
+        <source>To edit or clear the text, temporarily turn on “Use reference text for AI corrections”.</source>
+        <translation>修正または消去するには、「変換の参考文を使う」を一時的にオンにしてください。</translation>
+    </message>
+    <message>
+        <source>nagamochi uses at most 40 characters after the cursor, even if the saved limit is higher.</source>
+        <translation>設定値が 40 文字を超えていても、nagamochi が利用するのはカーソルの右側から最大 40 文字です。</translation>
+    </message>
     <message>
         <source>Do not change</source>
         <translation>変更しない</translation>
@@ -1496,9 +1619,8 @@ Default: 700 ms (0.7 seconds).</source>
         <translation>設定の反映に失敗しました</translation>
     </message>
     <message>
-        <location filename="config_dialog.cc" line="718"/>
-        <source>This operation clears Mozc conversion learning, including learning reflected from accepted Zenz results. Input history data and Zenz learning data itself are not cleared. To remove input history data, use &quot;Suggestion&quot; -&gt; &quot;Clear all history&quot;. To manage Zenz learning data, use &quot;Advanced&quot; -&gt; &quot;Zenz Learning&quot;. Do you want to continue?</source>
-        <translation>Mozcの変換学習がリセットされます。Zenzの結果からMozcに反映された変換学習も対象です。入力履歴データとZenz学習データそのものはリセットされません。入力履歴データの削除は「サジェスト→全入力履歴を削除」、Zenz学習データの管理は「入力補助→Zenz 学習」から行えます。実行しますか？</translation>
+        <source>Clear Mozc conversion learning and any temporary AI history? This includes AI corrections learned by Mozc. Suggestion history and saved correction feedback are kept. Manage them under Suggestion and Advanced, respectively.</source>
+        <translation>Mozc の変換学習と AI の一時履歴を消去しますか？ Mozc が学習した AI 補正も対象です。入力履歴と保存済みフィードバックは残ります。それぞれ「サジェスト」と「入力補助」で管理できます。</translation>
     </message>
     <message>
         <location filename="config_dialog.cc" line="776"/>
@@ -1507,8 +1629,8 @@ Default: 700 ms (0.7 seconds).</source>
     </message>
     <message>
         <location filename="config_dialog.cc" line="742"/>
-        <source>Do you want to clear all history data?</source>
-        <translation>すべての入力履歴が削除されます。実行しますか？</translation>
+        <source>Clear suggestion history and any temporary AI history? Saved correction feedback is kept.</source>
+        <translation>入力履歴と AI の一時履歴を消去しますか？ 保存済みのフィードバックは残ります。</translation>
     </message>
     <message>
         <location filename="config_dialog.cc" line="764"/>
@@ -1970,9 +2092,8 @@ The current Windows default IME override will be saved so it can be restored lat
     </message>
 
     <message>
-        <location filename="config_dialog.cc" line="0"/>
-        <source>Zenz correction maximum wait must be at least 50 ms.</source>
-        <translation>Zenz 補正開始後の最大待機時間は 50 ms 以上にしてください。</translation>
+        <source>AI correction maximum wait must be at least 50 ms.</source>
+        <translation>AI 補正の最大待ち時間は 50 ms 以上にしてください。</translation>
     </message>
     <message>
         <location filename="config_dialog.cc" line="0"/>
@@ -2101,6 +2222,26 @@ The active input method may require a sign-out or restart to update.</source>
     <message>
         <source>URL copied: %1</source>
         <translation>URLをコピーしました：%1</translation>
+    </message>
+    <message>
+        <source>AI live correction (nagamochi v1 Stage 2)</source>
+        <translation>AI ライブ補正（nagamochi v1 Stage 2）</translation>
+    </message>
+    <message>
+        <source>Immediately</source>
+        <translation>即時</translation>
+    </message>
+    <message>
+        <source> characters</source>
+        <translation> 文字</translation>
+    </message>
+    <message>
+        <source>Do not use</source>
+        <translation>使わない</translation>
+    </message>
+    <message>
+        <source> characters or more</source>
+        <translation> 文字以上</translation>
     </message>
 </context>
 <context>

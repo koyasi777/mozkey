@@ -74,6 +74,7 @@
 #include "session/zenz_prompt_builder.h"
 #include "session/zenz_text_privacy_analyzer.h"
 #include "transliteration/transliteration.h"
+#include "zenz/nagamochi.h"
 
 #ifdef __APPLE__
 #include <TargetConditionals.h>  // for TARGET_OS_IPHONE
@@ -279,7 +280,6 @@ constexpr uint32_t kDefaultZenzLiveCorrectionDelayMsec = 700;
 constexpr uint32_t kDefaultZenzLiveCorrectionTimeoutMsec = 180;
 constexpr uint32_t kDefaultZenzLiveCorrectionPollMsec = 24;
 constexpr uint32_t kDefaultZenzLiveCorrectionMinKeyLength = 2;
-constexpr uint32_t kDefaultZenzDeferredPresentationTimeoutMsec = 300;
 constexpr uint32_t kMinZenzDeferredPresentationTimeoutMsec = 50;
 constexpr uint32_t kMaxZenzDeferredPresentationTimeoutMsec = 3000;
 constexpr uint32_t kMaxZenzLiveCorrectionRightContextLength = 128;
@@ -1157,8 +1157,8 @@ bool TryApplySingleVerifiedNameProxy(
     absl::string_view original_key, absl::string_view mozc_value,
     absl::string_view left_context, absl::string_view right_context,
     ZenzProtectedPromptResult* protected_prompt) {
-  constexpr absl::string_view kProxyReading = "きむら";
-  constexpr absl::string_view kProxySurface = "木村";
+  constexpr auto kProxyReading = NagamochiHistory::kProxyReading;
+  constexpr auto kProxySurface = NagamochiHistory::kProxySurface;
   if (protected_prompt == nullptr || protected_prompt->placeholder_count != 0 ||
       protected_prompt->protected_spans.size() != 1 ||
       protected_prompt->key != original_key) {
@@ -1188,11 +1188,7 @@ bool TryApplySingleVerifiedNameProxy(
   // Do not proxy a name followed by an honorific in the original reading.
   const absl::string_view suffix =
       original_key.substr(name.source_key_offset + name.key.size());
-  for (absl::string_view honorific : {"さん", "さま", "ちゃん", "くん"}) {
-    if (absl::StartsWith(suffix, honorific)) {
-      return false;
-    }
-  }
+  if (NagamochiHistory::StartsWithHonorific(suffix)) return false;
   protected_prompt->key.replace(name.source_key_offset, name.key.size(),
                                 std::string(kProxyReading));
   name.placeholder = std::string(kProxySurface);
@@ -1274,11 +1270,7 @@ uint32_t GetZenzLiveCorrectionTimeoutMsec(const config::Config& config) {
 
 uint32_t GetZenzDeferredPresentationTimeoutMsec(
     const config::Config& config) {
-  const uint32_t value =
-      config.has_zenz_deferred_presentation_timeout_msec()
-          ? config.zenz_deferred_presentation_timeout_msec()
-          : kDefaultZenzDeferredPresentationTimeoutMsec;
-  return std::clamp(value,
+  return std::clamp(config.zenz_deferred_presentation_timeout_msec(),
                     kMinZenzDeferredPresentationTimeoutMsec,
                     kMaxZenzDeferredPresentationTimeoutMsec);
 }
@@ -1308,7 +1300,7 @@ uint32_t GetZenzLiveCorrectionRightContextLength(
 }
 
 // Incognito prevents reading as well as writing persistent Zenz observations.
-// Keep this independent from the three user-facing learning switches.
+// Keep this independent of the learning preferences.
 bool IsZenzPersistentPersonalizationContextAllowed(const ImeContext& context) {
   return !context.GetConfig().incognito_mode() &&
          !context.GetRequest().is_incognito_mode();
@@ -1317,24 +1309,6 @@ bool IsZenzPersistentPersonalizationContextAllowed(const ImeContext& context) {
 bool CanReuseZenzFeedbackAutomatically(const ImeContext& context) {
   return context.GetConfig().use_zenz_feedback_reuse() &&
          IsZenzPersistentPersonalizationContextAllowed(context);
-}
-
-// Private input is read-only, whereas incognito cannot even read user feedback.
-// Password fields must never generate persisted learning observations.
-bool CanPersistZenzLearningFromInput(const ImeContext& context) {
-  return IsZenzPersistentPersonalizationContextAllowed(context) &&
-         !context.client_context().is_private_input() &&
-         context.composer().GetInputFieldType() != commands::Context::PASSWORD;
-}
-
-bool CanRecordZenzFeedback(const ImeContext& context) {
-  return context.GetConfig().use_zenz_feedback_recording() &&
-         CanPersistZenzLearningFromInput(context);
-}
-
-bool CanLearnZenzToMozcHistory(const ImeContext& context) {
-  return context.GetConfig().use_zenz_mozc_history_learning() &&
-         CanPersistZenzLearningFromInput(context);
 }
 
 ZenzFeedbackReusePolicy GetZenzFeedbackReusePolicy(
@@ -1357,9 +1331,6 @@ bool StartsWithString(absl::string_view text, absl::string_view prefix) {
   return text.size() >= prefix.size() &&
          text.substr(0, prefix.size()) == prefix;
 }
-
-constexpr size_t kMaxZenzLiveCorrectionKeyChars = 64;
-constexpr size_t kMaxZenzLiveCorrectionValueChars = 128;
 
 struct ZenzTextPrivacyDecision {
   bool allow = false;
@@ -1423,7 +1394,8 @@ bool ContainsJapaneseScriptSignal(
   return false;
 }
 ZenzTextPrivacyDecision EvaluateZenzLiveKeyPrivacy(
-    absl::string_view key) {
+    absl::string_view key,
+    size_t max_chars = NagamochiHistory::kMaxCorrectionReadingChars) {
   if (key.empty()) {
     return {false, "empty_key"};
   }
@@ -1439,8 +1411,7 @@ ZenzTextPrivacyDecision EvaluateZenzLiveKeyPrivacy(
     }
   }
 
-  if (Util::CharsLen(key) >
-      kMaxZenzLiveCorrectionKeyChars) {
+  if (Util::CharsLen(key) > max_chars) {
     return {false, "key_too_long"};
   }
 
@@ -1465,7 +1436,8 @@ ZenzTextPrivacyDecision EvaluateZenzLiveKeyPrivacy(
   return {true, "allow"};
 }
 ZenzTextPrivacyDecision EvaluateZenzLiveValuePrivacy(
-    absl::string_view value) {
+    absl::string_view value,
+    size_t max_chars = NagamochiHistory::kMaxCorrectionSurfaceChars) {
   if (value.empty()) {
     return {false, "empty_value"};
   }
@@ -1481,8 +1453,7 @@ ZenzTextPrivacyDecision EvaluateZenzLiveValuePrivacy(
     }
   }
 
-  if (Util::CharsLen(value) >
-      kMaxZenzLiveCorrectionValueChars) {
+  if (Util::CharsLen(value) > max_chars) {
     return {false, "value_too_long"};
   }
 
@@ -1983,6 +1954,8 @@ void MergeCommandResult(const commands::Result& step_result,
     return;
   }
 
+  // A merged output no longer describes a single verified conversion.
+  accumulated_result->clear_selected_alternative();
   if (step_result.has_key()) {
     accumulated_result->set_key(
         absl::StrCat(accumulated_result->key(), step_result.key()));
@@ -2141,6 +2114,7 @@ void Session::PushUndoSnapshot(std::unique_ptr<ImeContext> snapshot) {
     entry.live_conversion = std::move(state);
   }
 
+  pushed_undo_this_event_ = true;
   undo_contexts_.push_back(std::move(entry));
 
   // If the stack size exceeds the limitation, purge the oldest entries.
@@ -2280,11 +2254,175 @@ void Session::EnsureIMEIsOn() {
   }
 }
 
+// Private input can reuse feedback but cannot generate new observations.
+bool Session::CanPersistZenzLearningFromInput() const {
+  return !zenz_learning_suppressed_ &&
+         IsZenzPersistentPersonalizationContextAllowed(*context_) &&
+         !context_->client_context().is_private_input() &&
+         context_->client_context().input_field_type() !=
+             commands::Context::PASSWORD &&
+         context_->composer().GetInputFieldType() != commands::Context::PASSWORD;
+}
+
+bool Session::CanRecordZenzFeedback() const {
+  return context_->GetConfig().use_zenz_feedback_recording() &&
+         CanPersistZenzLearningFromInput();
+}
+
+bool Session::CanLearnZenzToMozcHistory() const {
+  return context_->GetConfig().use_zenz_mozc_history_learning() &&
+         CanPersistZenzLearningFromInput();
+}
+
+bool Session::NagamochiContextAllowed(const commands::Input& input) const {
+  const auto& config = context_->GetConfig();
+  const auto& client = context_->client_context();
+  const auto& now = input.context();
+  // The explicit "convert without history" action opts out of both inputs.
+  // The dictionary's learning level only controls session history.
+  return nagamochi::kDesktop && !config.presentation_mode() &&
+         !input.config().incognito_mode() && !input.config().presentation_mode() &&
+         (!client.has_revision() || !now.has_revision() ||
+          client.revision() == now.revision()) &&
+         context_->composer().source_text().empty() &&
+         context_->composer().GetHandwritingCompositions().empty() &&
+         IsZenzPersistentPersonalizationContextAllowed(*context_) &&
+         !client.is_private_input() && !now.is_private_input() &&
+         client.input_field_type() == commands::Context::NORMAL &&
+         now.input_field_type() == commands::Context::NORMAL &&
+         context_->composer().GetInputFieldType() == commands::Context::NORMAL &&
+         context_->converter().conversion_preferences().use_history;
+}
+
+bool Session::MayUseNagamochi(const commands::Input& input) const {
+  const auto& config = context_->GetConfig();
+  const auto& local = input.config();
+  return !nagamochi_suppressed_ && config.use_nagamochi_history() &&
+         config.history_learning_level() == config::Config::DEFAULT_HISTORY &&
+         local.history_learning_level() == config::Config::DEFAULT_HISTORY &&
+         (!local.has_use_nagamochi_history() || local.use_nagamochi_history()) &&
+         NagamochiContextAllowed(input);
+}
+
+bool Session::MayUseReferenceText(const commands::Input& input) const {
+  const auto& config = context_->GetConfig();
+  // Only the saved setting supplies text. An event can veto, never opt in.
+  return !reference_text_suppressed_ && config.use_nagamochi_reference_text() &&
+         !config.nagamochi_reference_text().empty() &&
+         (!input.config().has_use_nagamochi_reference_text() ||
+          input.config().use_nagamochi_reference_text()) &&
+         NagamochiContextAllowed(input);
+}
+
+bool Session::PendingPersonalizationAllowed(const commands::Input& input) const {
+  return (!pending_zenz_live_.uses_nagamochi_history || MayUseNagamochi(input)) &&
+         (!pending_zenz_live_.uses_reference_text || MayUseReferenceText(input));
+}
+
+void Session::ClearNagamochiHistory() {
+  nagamochi_history_.Clear();
+  if (zenz_live_corrector_) zenz_live_corrector_->CancelPreparation();
+  nagamochi_last_commit_ = 0;
+  nagamochi_rejected_key_.clear();
+  nagamochi_rejected_value_.clear();
+  if (pending_zenz_live_.pending && pending_zenz_live_.uses_nagamochi_history) {
+    CancelPendingZenzLiveCorrection(/*preserve_presentation=*/true);
+  }
+}
+
+void Session::PrepareNagamochi(const commands::Input& input) {
+  pushed_undo_this_event_ = false;
+  if (!nagamochi::kDesktop) return;
+  if (context_->state() == ImeContext::PRECOMPOSITION ||
+      context_->state() == ImeContext::DIRECT) {
+    nagamochi_suppressed_ = false;
+    reference_text_suppressed_ = false;
+    nagamochi_password_ = false;
+    zenz_learning_suppressed_ = false;
+    nagamochi_rejected_key_.clear();
+    nagamochi_rejected_value_.clear();
+  }
+  if (input.context().input_field_type() == commands::Context::PASSWORD ||
+      context_->client_context().input_field_type() == commands::Context::PASSWORD ||
+      context_->composer().GetInputFieldType() == commands::Context::PASSWORD) {
+    nagamochi_password_ = true;
+  }
+  if (nagamochi_password_ || input.context().is_private_input() ||
+      input.config().incognito_mode() || !CanPersistZenzLearningFromInput()) {
+    zenz_learning_suppressed_ = true;
+    // Drop an undecided comparison, including the punctuation-commit path.
+    // A previous completed observation still owns its undo window.
+    if (pending_zenz_feedback_.action ==
+            PendingZenzFeedback::Action::kCompareFinalCommit &&
+        !pending_zenz_feedback_.has_final_committed_value) {
+      pending_zenz_feedback_ = PendingZenzFeedback();
+    }
+  }
+  // A callback may omit the original context. A sensitive event suppresses
+  // both reading and writing until a fresh composition begins.
+  if (!MayUseNagamochi(input)) {
+    nagamochi_history_.InvalidateScope();
+    if (zenz_live_corrector_) zenz_live_corrector_->CancelPreparation();
+    nagamochi_suppressed_ = true;
+    nagamochi_rejected_key_.clear();
+    nagamochi_rejected_value_.clear();
+  }
+  if (!MayUseReferenceText(input)) reference_text_suppressed_ = true;
+  if (pending_zenz_live_.pending &&
+      (nagamochi_password_ || !PendingPersonalizationAllowed(input))) {
+    CancelPendingZenzLiveCorrection(/*preserve_presentation=*/true);
+  }
+}
+
+void Session::ObserveNagamochi(commands::Command* command) {
+  if (!command->output().has_result()) return;
+  auto* result = command->mutable_output()->mutable_result();
+  const bool verified = result->has_selected_alternative();
+  const bool correction = result->selected_alternative() ||
+      (!nagamochi_rejected_key_.empty() && result->key() == nagamochi_rejected_key_ &&
+       result->value() != nagamochi_rejected_value_);
+  nagamochi_rejected_key_.clear();
+  nagamochi_rejected_value_.clear();
+  result->clear_selected_alternative();
+  nagamochi_last_commit_ = 0;
+  if (!verified || !MayUseNagamochi(command->input()) ||
+      !command->output().consumed() || result->type() != commands::Result::STRING ||
+      result->cursor_offset() != 0 ||
+      !EvaluateZenzLiveKeyPrivacy(result->key(), NagamochiHistory::kMaxCommitChars)
+           .allow ||
+      !EvaluateZenzLiveValuePrivacy(result->value(), NagamochiHistory::kMaxCommitChars)
+           .allow) {
+    return;
+  }
+  // Only the final committed span, never the pending display, a rejected
+  // result, a prediction with an untyped suffix or the surrounding text.
+  nagamochi_last_commit_ = nagamochi_history_.RecordCommit(
+      result->value(), result->key(), correction,
+      context_->converter().CommittedPersonalName(*result));
+  if (pushed_undo_this_event_ && HasUndoContext()) {
+    undo_contexts_.back().nagamochi_commit = nagamochi_last_commit_;
+  }
+}
+
+void Session::RevertNagamochi(bool force) {
+  if (force || !context_->GetConfig().preserve_learning_on_commit_undo()) {
+    nagamochi_history_.Undo(nagamochi_last_commit_);
+    if (zenz_live_corrector_) zenz_live_corrector_->CancelPreparation();
+  }
+  nagamochi_last_commit_ = 0;
+}
+
 bool Session::SendCommand(commands::Command* command) {
   UpdateTime();
   UpdatePreferences(command);
   if (!command->input().has_command()) {
     return false;
+  }
+  const auto type = command->input().command().type();
+  if (type != commands::SessionCommand::APPLY_LIVE_CONVERSION &&
+      type != commands::SessionCommand::APPLY_ZENZ_LIVE_CORRECTION &&
+      type != commands::SessionCommand::RESUME_COMMAND_SEQUENCE) {
+    PrepareNagamochi(command->input());
   }
   TransformInput(command->mutable_input());
 
@@ -2481,6 +2619,7 @@ bool Session::SendCommand(commands::Command* command) {
   SetTransliterationPresentationScope(command);
   AttachMacCommandBindings(command);
   MaybeSetUndoStatus(command);
+  if (result) ObserveNagamochi(command);
   return result;
 }
 
@@ -2557,7 +2696,8 @@ bool Session::TestSendKey(commands::Command* command) {
       // Match the cross-state Cancel fallback in SendKeyPrecompositionState
       // without modifying the pending learning or undo history.
       if (!IsWindowsCapsShiftText(key) ||
-          ((HasUndoContext() || pending_direct_commit_learning_.pending ||
+          ((HasUndoContext() || nagamochi_last_commit_ != 0 ||
+            pending_direct_commit_learning_.pending ||
             pending_zenz_feedback_.pending) &&
            IsCancelKeyForCompositionOrConversion(key))) {
         return pass_through();
@@ -2649,6 +2789,11 @@ bool Session::SendKey(commands::Command* command) {
       !CanHandleMacCommand(input.key(), input.context())) {
     command->mutable_output()->set_consumed(false);
     return true;
+  }
+  // The first key needs the new client snapshot in SendKeyPrecompositionState.
+  // During conversion, keep the original snapshot to detect a focus change.
+  if (context_->state() != ImeContext::PRECOMPOSITION) {
+    PrepareNagamochi(input);
   }
   const auto previous_ticket = pending_mitsume_ ? pending_mitsume_->ticket : 0;
   // With a TSF caret inside the composition, preceding_text can end in
@@ -2748,6 +2893,7 @@ bool Session::SendKey(commands::Command* command) {
   SetTransliterationPresentationScope(command);
   AttachMacCommandBindings(command);
   MaybeSetUndoStatus(command);
+  if (result) ObserveNagamochi(command);
   return result;
 }
 
@@ -2954,6 +3100,7 @@ bool Session::ResumeCommandSequence(commands::Command* command) {
       return IgnoreStaleDelayedLiveConversion(command);
     }
   }
+  PrepareNagamochi(command->input());
   keymap::CommandSequence remaining = std::move(pending_command_sequence_);
   pending_command_sequence_.clear();
   command_sequence_waits_for_reconversion_ = false;
@@ -3443,7 +3590,7 @@ bool Session::SendKeyPrecompositionState(commands::Command* command) {
       return Revert(command);
     }
 
-    if ((pending_direct_commit_learning_.pending ||
+    if ((nagamochi_last_commit_ != 0 || pending_direct_commit_learning_.pending ||
          pending_zenz_feedback_.pending) &&
         IsCancelKeyForCompositionOrConversion(command->input().key())) {
       // A direct-commit punctuation/symbol or accepted Zenz result may have
@@ -3451,6 +3598,7 @@ bool Session::SendKeyPrecompositionState(commands::Command* command) {
       // context. A cancel-like key such as Ctrl+Z should still cancel all
       // pending learning/feedback, while the key itself is echoed back so
       // that the application can undo the visible text.
+      RevertNagamochi();
       DiscardPendingDirectCommitLearning(
           "precomposition_cancel_key_after_direct_commit_learning");
       DiscardPendingZenzFeedback(
@@ -3488,6 +3636,7 @@ bool Session::SendKeyPrecompositionState(commands::Command* command) {
 #endif  // defined(_WIN32) && defined(MOZC_LEFT_CONTEXT_DEBUG)
   }
 
+  PrepareNagamochi(command->input());
   return ExecuteCommandSequence(command_sequence, command);
 }
 
@@ -4064,6 +4213,7 @@ bool Session::EchoBackAndClearUndoContext(commands::Command* command) {
   // Pass-through keys end the short reversible window. Cancel-like fallbacks
   // are handled before reaching this method in SendKeyPrecompositionState().
   if (!IsPureModifierKeyEvent(key_event)) {
+    nagamochi_last_commit_ = 0;
     ConfirmPendingDirectCommitLearning("echo_back_after_direct_commit");
     ConfirmPendingZenzFeedback();
     ClearUndoContext();
@@ -4101,6 +4251,7 @@ bool Session::CancelLastLearning(commands::Command* command) {
 
   // Bypass the retention preference only for this explicit command.  Preserve
   // the Undo snapshot so the user may still restore the text independently.
+  RevertNagamochi(/*force=*/true);
   DiscardPendingDirectCommitLearning("explicit_cancel_last_learning", true);
   DiscardPendingZenzFeedback("explicit_cancel_last_learning", true);
   if (ShouldRevertConverterOnUndo()) {
@@ -4115,6 +4266,7 @@ bool Session::CancelLastLearning(commands::Command* command) {
 }
 
 bool Session::Revert(commands::Command* command) {
+  if (context_->state() == ImeContext::PRECOMPOSITION) RevertNagamochi();
   DiscardPendingDirectCommitLearning(
       "revert_after_direct_commit_learning");
   DiscardPendingZenzFeedback("revert_after_pending_feedback");
@@ -4145,6 +4297,7 @@ bool Session::Revert(commands::Command* command) {
 }
 
 bool Session::ResetContext(commands::Command* command) {
+  ClearNagamochiHistory();
   DiscardMitsume();
   ConfirmPendingDirectCommitLearning(
       "reset_context_after_direct_commit_learning");
@@ -4237,6 +4390,22 @@ void Session::SetConfigInternal(std::shared_ptr<const config::Config> config,
                                 bool immutable_snapshot) {
   DiscardMitsume();
   DCHECK(config);
+  if (nagamochi::kDesktop &&
+      (!config->use_nagamochi_history() || config->incognito_mode() ||
+       config->presentation_mode() ||
+       config->history_learning_level() != config::Config::DEFAULT_HISTORY)) {
+    ClearNagamochiHistory();
+  }
+  const auto& previous = context_->GetConfig();
+  if (nagamochi::kDesktop &&
+      (previous.use_nagamochi_history() != config->use_nagamochi_history() ||
+       previous.use_nagamochi_reference_text() !=
+           config->use_nagamochi_reference_text() ||
+       (pending_zenz_live_.uses_reference_text &&
+        (previous.nagamochi_reference_text() != config->nagamochi_reference_text() ||
+         config->incognito_mode() || config->presentation_mode())))) {
+    CancelPendingZenzLiveCorrection(/*preserve_presentation=*/true);
+  }
   ClearUndoContext();
   CancelLiveBackspace();
   if (config->use_auto_conversion() || suppress_live_conversion_) {
@@ -4266,6 +4435,12 @@ void Session::SetConfigInternal(std::shared_ptr<const config::Config> config,
 void Session::SetRequest(std::shared_ptr<const commands::Request> request) {
   DiscardMitsume();
   DCHECK(request);
+  if (request->is_incognito_mode()) {
+    ClearNagamochiHistory();
+    if (pending_zenz_live_.uses_reference_text) {
+      CancelPendingZenzLiveCorrection(/*preserve_presentation=*/true);
+    }
+  }
   ClearUndoContext();
   if (request.get() != &context_->GetRequest()) InvalidateLocalWork();
   context_->SetRequest(std::move(request));
@@ -4469,6 +4644,11 @@ bool Session::Undo(commands::Command* command) {
     }
   }
 
+  if (!context_->GetConfig().preserve_learning_on_commit_undo()) {
+    nagamochi_history_.Undo(undo_contexts_.back().nagamochi_commit);
+    if (zenz_live_corrector_) zenz_live_corrector_->CancelPreparation();
+  }
+  nagamochi_last_commit_ = 0;
   PopUndoContext();
 
   if (result_size > 0) {
@@ -5311,6 +5491,16 @@ bool Session::MaybeStartLiveConversionInternal(
         std::move(pending_live_conversion_suggestion_context);
     AttachCachedLiveConversionSuggestionCandidateWindow(
         command->mutable_output(), &command->input());
+  }
+
+  // The old generation was already cancelled. Preserve a contextual Mozc
+  // choice even if the model would receive no history. Explicit invocations
+  // use ForceZenzLiveCorrection and remain available.
+  if (nagamochi::kDesktop && allow_zenz_live_correction &&
+      context_->GetConfig().use_zenz_live_correction() &&
+      context_->GetConfig().use_nagamochi_history() &&
+      context_->converter().HasSelectedContextualHistory()) {
+    return true;
   }
 
   if (allow_zenz_live_correction &&
@@ -6279,6 +6469,7 @@ bool Session::ApplyDelayedLiveConversion(commands::Command* command) {
   if (current_key != pending_live_conversion_key_) {
     return IgnoreStaleDelayedLiveConversion(command);
   }
+  PrepareNagamochi(command->input());
 
   const size_t length = context_->composer().GetLength();
   const bool should_skip_live_conversion =
@@ -6333,7 +6524,7 @@ void Session::RecordZenzLiveCorrectionAccepted(
     absl::string_view key,
     absl::string_view left_context,
     absl::string_view value) {
-  if (!CanRecordZenzFeedback(*context_)) {
+  if (!CanRecordZenzFeedback()) {
     return;
   }
 
@@ -6385,7 +6576,7 @@ bool Session::MaybeLearnZenzCandidateToMozcHistory(
     absl::string_view key,
     absl::string_view value,
     std::vector<uint64_t>* revert_ids) {
-  if (!CanLearnZenzToMozcHistory(*context_)) {
+  if (!CanLearnZenzToMozcHistory()) {
     return false;
   }
 
@@ -6453,7 +6644,7 @@ int Session::MaybeLearnZenzReverseSegmentsToMozcHistory(
 int Session::MaybeLearnZenzProjectedSegmentsToMozcHistory(
     const std::vector<ZenzProjectedLearningSegment>& segments,
     std::vector<uint64_t>* revert_ids) {
-  if (!CanLearnZenzToMozcHistory(*context_)) {
+  if (!CanLearnZenzToMozcHistory()) {
     return 0;
   }
   if (context_->composer().GetInputFieldType() ==
@@ -6588,7 +6779,7 @@ void Session::ApplyPendingZenzAcceptedMozcHistoryLearning() {
   // Mark this commit point exactly once. If privacy/configuration now denies
   // learning, never re-attempt it when the rollback window later closes.
   pending_zenz_feedback_.mozc_history_learning_applied = true;
-  if (!CanLearnZenzToMozcHistory(*context_)) {
+  if (!CanLearnZenzToMozcHistory()) {
     return;
   }
   std::vector<uint64_t>* revert_ids =
@@ -6653,8 +6844,8 @@ void Session::SetPendingZenzFeedbackAccepted(
     absl::string_view key,
     absl::string_view context_class,
     absl::string_view value) {
-  const bool record_feedback = CanRecordZenzFeedback(*context_);
-  const bool learn_mozc_history = CanLearnZenzToMozcHistory(*context_);
+  const bool record_feedback = CanRecordZenzFeedback();
+  const bool learn_mozc_history = CanLearnZenzToMozcHistory();
   if (!record_feedback && !learn_mozc_history) {
     return;
   }
@@ -7191,11 +7382,12 @@ void Session::SetPendingZenzFeedbackComparison(
     absl::string_view value,
     absl::string_view reason,
     bool require_final_committed_key_match) {
-  if (!CanRecordZenzFeedback(*context_)) {
-    return;
-  }
-
-  if (key.empty() || value.empty()) {
+  const bool remember_rejection =
+      reason != "auto_block_shadow_compare" &&
+      MayUseNagamochi(commands::Input::default_instance());
+  const bool record_feedback = CanRecordZenzFeedback();
+  if ((!remember_rejection && !record_feedback) || key.empty() ||
+      value.empty()) {
     return;
   }
 
@@ -7217,6 +7409,15 @@ void Session::SetPendingZenzFeedbackComparison(
         value_privacy.reason,
         " ",
         ZenzRedactedTextStats("value", value)));
+    return;
+  }
+
+  // A single choice can guide the next prompt and update saved feedback.
+  if (remember_rejection) {
+    nagamochi_rejected_key_.assign(key);
+    nagamochi_rejected_value_.assign(value);
+  }
+  if (!record_feedback) {
     return;
   }
 
@@ -7289,6 +7490,10 @@ void Session::ObservePendingZenzFeedbackCommittedResult(
     return;
   }
 
+  if (!CanRecordZenzFeedback()) {
+    pending_zenz_feedback_ = PendingZenzFeedback();
+    return;
+  }
   pending_zenz_feedback_.has_final_committed_value = true;
   pending_zenz_feedback_.final_committed_value =
       command.output().result().value();
@@ -7343,7 +7548,7 @@ void Session::ConfirmPendingZenzFeedback() {
           confirmed_count,
           " context_class=", pending_zenz_feedback_.context_class));
     } else if (pending_zenz_feedback_.mozc_history_learning_requested &&
-               CanLearnZenzToMozcHistory(*context_)) {
+               CanLearnZenzToMozcHistory()) {
       // Compatibility path for callers that prepare a pending acceptance
       // without a commit-point callback. C remains authoritative here.
       const int projected_segment_learning_count =
@@ -7371,7 +7576,9 @@ void Session::ConfirmPendingZenzFeedback() {
     }
   } else if (pending_zenz_feedback_.action ==
              PendingZenzFeedback::Action::kCompareFinalCommit &&
-             CanRecordZenzFeedback(*context_)) {
+             context_->GetConfig().use_zenz_feedback_recording()) {
+    // The observed commit already passed its input-scope check. A new key
+    // may belong to a different field when it closes the undo window.
     if (!pending_zenz_feedback_.has_final_committed_value) {
       ZenzDebugOutput(absl::StrCat(
           "[zenz-feedback] neutralize pending comparison without final commit ",
@@ -7821,10 +8028,10 @@ bool Session::RevealDeferredZenzLiveConversion(
   return true;
 }
 
-void Session::CancelPendingZenzLiveCorrection() {
+void Session::CancelPendingZenzLiveCorrection(bool preserve_presentation) {
   ++zenz_live_generation_;
   pending_zenz_live_ = PendingZenzLiveCorrection();
-  ClearDeferredZenzLivePresentation();
+  if (!preserve_presentation) ClearDeferredZenzLivePresentation();
 
   if (zenz_live_corrector_ != nullptr) {
     zenz_live_corrector_->CancelPending();
@@ -7852,6 +8059,12 @@ void Session::ClearZenzLiveCorrectionState() {
 }
 
 bool Session::MayUseLocalZenz(const commands::Input& input) const {
+  if (nagamochi_password_ ||
+      input.context().input_field_type() == commands::Context::PASSWORD ||
+      context_->client_context().input_field_type() == commands::Context::PASSWORD ||
+      context_->composer().GetInputFieldType() == commands::Context::PASSWORD) {
+    return false;
+  }
   if (!context_->converter().HasLocalLexiconView()) return true;
   const auto& config = context_->GetConfig();
   const auto& client = context_->client_context();
@@ -7880,7 +8093,10 @@ bool Session::MaybeApplyZenzFeedbackLiveCorrection(
   if (!MayUseLocalZenz(command->input())) return false;
   const config::Config& config = context_->GetConfig();
 
-  if (!CanReuseZenzFeedbackAutomatically(*context_)) {
+  // Block-only mode must reach inference. Its result is checked against
+  // the saved rejections in ApplyZenzLiveCorrectionResult.
+  if (!config.use_zenz_feedback_promotion() ||
+      !CanReuseZenzFeedbackAutomatically(*context_)) {
     return false;
   }
 
@@ -8143,7 +8359,10 @@ bool Session::ForceZenzLiveCorrection(
   // Explicit user action. Build a regular Mozc conversion as the baseline,
   // then run the existing asynchronous Zenz validation/adoption pipeline.
   // A manual request must never convert or export a password preedit.
-  if (context_->composer().GetInputFieldType() == commands::Context::PASSWORD) {
+  if (nagamochi_password_ ||
+      command->input().context().input_field_type() == commands::Context::PASSWORD ||
+      context_->client_context().input_field_type() == commands::Context::PASSWORD ||
+      context_->composer().GetInputFieldType() == commands::Context::PASSWORD) {
     return DoNothing(command);
   }
   const bool local = context_->state() == ImeContext::CONVERSION &&
@@ -8362,14 +8581,6 @@ bool Session::MaybeScheduleZenzLiveCorrection(
   const std::string& right_context_for_prompt =
       assembled_context.right.prompt_context;
 
-  ZenzPromptOptions prompt_options;
-  prompt_options.left_context = left_context_for_prompt;
-  prompt_options.right_context = right_context_for_prompt;
-  prompt_options.profile = config.zenz_live_correction_profile();
-  prompt_options.topic = config.zenz_live_correction_topic();
-  prompt_options.style = config.zenz_live_correction_style();
-  prompt_options.settings = config.zenz_live_correction_settings();
-
   ZenzProtectedPromptInput protected_prompt_input;
   protected_prompt_input.key = live_conversion_key_;
   protected_prompt_input.protected_spans = live_conversion_protected_spans_;
@@ -8379,9 +8590,22 @@ bool Session::MaybeScheduleZenzLiveCorrection(
       live_conversion_key_, live_conversion_value_, left_context_for_prompt,
       right_context_for_prompt, &protected_prompt);
 
-  ZenzPromptBuilder prompt_builder;
-  const std::string prompt =
-      prompt_builder.Build(protected_prompt.key, prompt_options);
+  std::string prompt;
+  if constexpr (nagamochi::kDesktop) {
+    prompt = NagamochiHistory::Query(protected_prompt.key,
+                                     left_context_for_prompt,
+                                     right_context_for_prompt);
+    if (prompt.empty()) return false;
+  } else {
+    ZenzPromptOptions options;
+    options.left_context = left_context_for_prompt;
+    options.right_context = right_context_for_prompt;
+    options.profile = config.zenz_live_correction_profile();
+    options.topic = config.zenz_live_correction_topic();
+    options.style = config.zenz_live_correction_style();
+    options.settings = config.zenz_live_correction_settings();
+    prompt = ZenzPromptBuilder().Build(protected_prompt.key, options);
+  }
 
   ++zenz_live_generation_;
 
@@ -8397,7 +8621,19 @@ bool Session::MaybeScheduleZenzLiveCorrection(
   pending_zenz_live_.symbol_style_source =
       live_conversion_preedit_.empty() ? live_conversion_key_
                                        : live_conversion_preedit_;
-  pending_zenz_live_.prompt = prompt;
+  pending_zenz_live_.prompt = std::move(prompt);
+  pending_zenz_live_.uses_nagamochi_history =
+      !bypass_automatic_feedback && MayUseNagamochi(command->input());
+  pending_zenz_live_.uses_reference_text =
+      !bypass_automatic_feedback && MayUseReferenceText(command->input());
+  pending_zenz_live_.used_history_proxy = false;
+  pending_zenz_live_.history_readings = {};
+  if (pending_zenz_live_.uses_nagamochi_history && !nagamochi_history_.empty() &&
+      protected_prompt.key == live_conversion_key_) {
+    auto& words = pending_zenz_live_.history_readings;
+    words = context_->converter().GetSelectedHistoryReadings(live_conversion_key_);
+    if (forced) words.conjugating.clear();
+  }
   pending_zenz_live_.prompt_reading = protected_prompt.key;
   pending_zenz_live_.proper_name_proxy_active = proper_name_proxy_active;
   pending_zenz_live_.protected_spans = protected_prompt.protected_spans;
@@ -8693,6 +8929,10 @@ bool Session::ApplyZenzLiveCorrection(commands::Command* command) {
     return IgnoreStaleDelayedLiveConversion(command);
   }
 
+  PrepareNagamochi(command->input());
+  if (!pending_zenz_live_.pending) {
+    return OutputCurrentLiveConversionAfterZenzStop(command, "input_scope_changed");
+  }
   return AdvancePendingZenzLiveCorrection(
       command, /*refresh_output_on_submit=*/true);
 }
@@ -8702,7 +8942,8 @@ bool Session::AdvancePendingZenzLiveCorrection(
     const bool refresh_output_on_submit) {
   command->mutable_output()->set_consumed(true);
 
-  if (pending_zenz_live_.local_view != context_->converter().HasLocalLexiconView() ||
+  if (!PendingPersonalizationAllowed(command->input()) ||
+      pending_zenz_live_.local_view != context_->converter().HasLocalLexiconView() ||
       !MayUseLocalZenz(command->input())) {
     CancelPendingZenzLiveCorrection();
     return OutputCurrentLiveConversionAfterZenzStop(command, "local_scope_changed");
@@ -8721,7 +8962,24 @@ bool Session::AdvancePendingZenzLiveCorrection(
     ZenzLiveRequest request;
     request.generation = pending_zenz_live_.generation;
     request.key = pending_zenz_live_.key;
-    request.prompt = pending_zenz_live_.prompt;
+    std::string_view reference_text;
+    if (pending_zenz_live_.uses_reference_text) {
+      reference_text = config.nagamochi_reference_text();
+    }
+    if (pending_zenz_live_.uses_nagamochi_history) {
+      const auto& words = pending_zenz_live_.history_readings;
+      request.prompt = nagamochi_history_.WithHistory(
+          pending_zenz_live_.prompt, pending_zenz_live_.key, words.conjugating,
+          words.nouns, &pending_zenz_live_.used_history_proxy, reference_text);
+    } else {
+      request.prompt = pending_zenz_live_.prompt;
+      NagamochiHistory::AddReferenceText(reference_text, &request.prompt);
+    }
+    if constexpr (nagamochi::kDesktop) {
+      request.history_scope = nagamochi_history_.ScopeForPrompt(
+          pending_zenz_live_.uses_nagamochi_history ? request.prompt
+                                                    : std::string_view{});
+    }
     request.left_context = pending_zenz_live_.left_context;
     request.mozc_value = pending_zenz_live_.mozc_value;
     request.pipe_name = config.zenz_live_correction_pipe_name();
@@ -8851,7 +9109,8 @@ bool Session::AdvancePendingZenzLiveCorrection(
 bool Session::ApplyZenzLiveCorrectionResult(
     const ZenzLiveResponse& response,
     commands::Command* command) {
-  if (pending_zenz_live_.local_view != context_->converter().HasLocalLexiconView() ||
+  if (!PendingPersonalizationAllowed(command->input()) ||
+      pending_zenz_live_.local_view != context_->converter().HasLocalLexiconView() ||
       !MayUseLocalZenz(command->input())) {
     CancelPendingZenzLiveCorrection();
     return OutputCurrentLiveConversionAfterZenzStop(command, "local_scope_changed");
@@ -8889,10 +9148,19 @@ bool Session::ApplyZenzLiveCorrectionResult(
         " context_class=", pending_zenz_live_.context_class));
   }
 
+  // A historical proxy has no restoration target in the current conversion.
+  if (pending_zenz_live_.used_history_proxy &&
+      (absl::StrContains(zenz_value, NagamochiHistory::kProxySurface) ||
+       absl::StrContains(zenz_value, NagamochiHistory::kProxyReading) ||
+       absl::StrContains(zenz_value, "キムラ"))) {
+    CancelPendingZenzLiveCorrection();
+    return OutputCurrentLiveConversionAfterZenzStop(command, "history_proxy_echo");
+  }
+
   if (pending_zenz_live_.proper_name_proxy_active) {
     // A single validated proxy must survive exactly once. The model may
     // otherwise delete or duplicate the surrogate, so fail closed.
-    constexpr absl::string_view kProxySurface = "木村";
+    constexpr auto kProxySurface = NagamochiHistory::kProxySurface;
     if (CountSurfaceOccurrences(zenz_value, kProxySurface) != 1) {
       CancelPendingZenzLiveCorrection();
       return OutputCurrentLiveConversionAfterZenzStop(
@@ -9130,7 +9398,7 @@ bool Session::ApplyZenzLiveCorrectionResult(
       } else {
         feedback_decision.reason = "feedback_bypassed";
       }
-    } else if (config.use_zenz_feedback_reuse()) {
+    } else if (CanReuseZenzFeedbackAutomatically(*context_)) {
       feedback_decision = zenz_feedback_store_.Decide(
           pending_zenz_live_.key, context_class, zenz_value,
           GetZenzFeedbackReusePolicy(config));
@@ -9287,7 +9555,7 @@ bool Session::BlockVisibleZenzCorrection(commands::Command* command) {
   // A deliberate user hard-block is independent of automatic recording
   // and automatic reuse, but never bypasses the privacy gate.
   const bool can_persist =
-      CanPersistZenzLearningFromInput(*context_) &&
+      CanPersistZenzLearningFromInput() &&
       EvaluateZenzLiveKeyPrivacy(key).allow &&
       EvaluateZenzLiveValuePrivacy(value).allow;
   const bool saved =
@@ -9396,6 +9664,11 @@ bool Session::CommitZenzLiveCorrectionResult(commands::Command* command) {
 
   ClearLiveConversionState();
   CommitStringDirectly(key, value, command);
+  if (MayUseNagamochi(command->input()) && command->output().has_result() &&
+      command->output().result().key() == key &&
+      command->output().result().value() == value) {
+    command->mutable_output()->mutable_result()->set_selected_alternative(false);
+  }
   ApplyPendingZenzAcceptedMozcHistoryLearning();
   return true;
 }
@@ -9849,6 +10122,9 @@ void Session::RefreshClientContextAfterCommitForNextInput(
 }
 
 bool Session::InsertCharacter(commands::Command* command) {
+  nagamochi_last_commit_ = 0;
+  nagamochi_rejected_key_.clear();
+  nagamochi_rejected_value_.clear();
   if (!command->input().has_key()) {
     LOG(ERROR) << "No key event: " << command->input();
     return false;
@@ -10324,6 +10600,11 @@ bool Session::InsertCharacter(commands::Command* command) {
     ClearLiveConversionState();
     CommitStringDirectly(commit.key, commit.value, command);
     if (accept_zenz) {
+      if (MayUseNagamochi(command->input()) && command->output().has_result() &&
+          command->output().result().key() == commit.key &&
+          command->output().result().value() == commit.value) {
+        command->mutable_output()->mutable_result()->set_selected_alternative(false);
+      }
       ApplyPendingZenzAcceptedMozcHistoryLearning();
     }
     return true;
@@ -10850,6 +11131,9 @@ void Session::CommitStringDirectly(absl::string_view key,
 
   commands::Result* result = command->mutable_output()->mutable_result();
   DCHECK(result != nullptr);
+  // Direct input may extend an earlier conversion on the same key event.
+  // Its learning marker covers only the original span, not the joined result.
+  result->clear_selected_alternative();
   result->set_type(commands::Result::STRING);
   result->mutable_key()->append(key);
   result->mutable_value()->append(preedit);
@@ -11765,6 +12049,7 @@ bool Session::DeleteCandidateFromHistory(commands::Command* command) {
   if (!context_->mutable_converter()->DeleteCandidateFromHistory(id)) {
     return DoNothing(command);
   }
+  ClearNagamochiHistory();
   if (mitsume_worker_) mitsume_worker_->Reset();
   return ConvertCancel(command);
 }
@@ -11777,6 +12062,7 @@ bool Session::DeleteSelectedCandidate(commands::Command* command) {
   if (!context_->mutable_converter()->DeleteOrSuppressCandidate(id)) {
     return DoNothing(command);
   }
+  ClearNagamochiHistory();
   if (mitsume_worker_) mitsume_worker_->Reset();
   return ConvertCancel(command);
 }
@@ -11870,6 +12156,10 @@ bool Session::Convert(commands::Command* command, bool explicit_key) {
 }
 
 bool Session::ConvertWithoutHistory(commands::Command* command) {
+  nagamochi_suppressed_ = true;
+  reference_text_suppressed_ = true;
+  nagamochi_history_.InvalidateScope();
+  if (zenz_live_corrector_) zenz_live_corrector_->CancelPreparation();
   CancelPendingLiveConversion();
   command->mutable_output()->set_consumed(true);
 

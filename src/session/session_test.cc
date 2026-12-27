@@ -93,6 +93,8 @@
 
 #if defined(_WIN32)
 #include <windows.h>
+#elif defined(__APPLE__)
+#include <TargetConditionals.h>
 #endif
 
 namespace mozc {
@@ -137,6 +139,10 @@ class SessionTestPeer : testing::TestPeer<Session> {
   PEER_METHOD(OutputCurrentLiveConversionWithZenzPending);
   PEER_METHOD(RestoreDeferredZenzLivePresentationForEditing);
 
+  PEER_METHOD(MayUseNagamochi);
+  PEER_METHOD(MayUseReferenceText);
+  PEER_METHOD(PrepareNagamochi);
+  PEER_VARIABLE(nagamochi_history_);
   PEER_VARIABLE(context_);
   PEER_VARIABLE(undo_contexts_);
   PEER_VARIABLE(live_conversion_active_);
@@ -1331,6 +1337,516 @@ TEST_F(SessionTest, TestOfTestForSetup) {
   }
 }
 
+#if defined(_WIN32) || (defined(__APPLE__) && TARGET_OS_OSX) || \
+    defined(MOZC_TEST_NAGAMOCHI)
+
+TEST_F(SessionTest, NagamochiExcludesDirectInputAppendedToConversion) {
+  for (bool alternate : {false, true}) {
+    SCOPED_TRACE(alternate);
+    MockEngine engine;
+    auto converter = CreateEngineConverterMock(&engine);
+    Session session(engine);
+    SessionTestPeer peer(session);
+    config::Config cfg;
+    cfg.set_use_nagamochi_history(true);
+    cfg.set_use_live_conversion(false);
+    cfg.set_use_auto_conversion(false);
+    cfg.set_numpad_character_form(config::Config::NUMPAD_DIRECT_INPUT);
+    session.SetConfig(cfg);
+    InitSessionToConversionWithAiueo(&session, converter.get());
+    commands::Command cmd;
+    if (alternate) {
+      EXPECT_CALL(*converter, FocusSegmentValue(_, 0, 1)).WillOnce(Return(true));
+      ASSERT_TRUE(session.ConvertNext(&cmd));
+    }
+    ASSERT_NE(peer.nagamochi_history_().Record("前の確定"), 0);
+    SendKey("Numpad0", &session, &cmd);
+    ASSERT_TRUE(cmd.output().has_result());
+    EXPECT_EQ(cmd.output().result().value(),
+              alternate ? "アイウエオ0" : "あいうえお0");
+    EXPECT_FALSE(cmd.output().result().has_selected_alternative());
+    EXPECT_EQ(peer.nagamochi_history_().WithHistory("q"),
+              "前の確定" + std::string(1, '\0') + "q");
+  }
+}
+
+TEST_F(SessionTest, NagamochiObservesOnlyCommittedSelectionsAndUndo) {
+  for (bool alternate : {false, true}) {
+    MockEngine engine;
+    auto converter = CreateEngineConverterMock(&engine);
+    Session session(engine);
+    SessionTestPeer peer(session);
+    config::Config cfg;
+    cfg.set_use_nagamochi_history(true);
+    cfg.set_use_live_conversion(false);
+    cfg.set_use_auto_conversion(false);
+    session.SetConfig(cfg);
+    InitSessionToConversionWithAiueo(&session, converter.get());
+    commands::Command cmd;
+    if (alternate) {
+      ASSERT_TRUE(session.ConvertNext(&cmd));
+    }
+    EXPECT_TRUE(peer.nagamochi_history_().empty());
+    cmd.Clear();
+    SetSendCommandCommand(commands::SessionCommand::SUBMIT, &cmd);
+    ASSERT_TRUE(session.SendCommand(&cmd));
+    ASSERT_TRUE(cmd.output().has_result());
+    EXPECT_FALSE(cmd.output().result().has_selected_alternative());
+    const std::string expected = alternate
+        ? "\uEE00アイウエオ\uEE01アイウエオ" : "あいうえお";
+    EXPECT_EQ(peer.nagamochi_history_().WithHistory("q"),
+              expected + std::string(1, '\0') + "q");
+    cmd.Clear();
+    commands::Capability capability;
+    capability.set_text_deletion(commands::Capability::DELETE_PRECEDING_TEXT);
+    session.set_client_capability(capability);
+    ASSERT_TRUE(session.Undo(&cmd));
+    ASSERT_TRUE(cmd.output().has_deletion_range());
+    EXPECT_TRUE(peer.nagamochi_history_().empty());
+  }
+}
+
+TEST_F(SessionTest, NagamochiLongCommitKeepsOnlySafeSurfaceTail) {
+  // Go through EngineConverter and SUBMIT so the real learning marker,
+  // privacy checks, history observer and undo stack all participate.
+  const auto commit = [&](size_t length, const std::string& value,
+                          bool alternative, bool learnable,
+                          const std::string& expected) {
+    SCOPED_TRACE(::testing::Message() << length << " kana, " << value.size()
+                                    << " bytes, alternative=" << alternative
+                                    << ", learnable=" << learnable);
+    MockEngine engine;
+    auto converter = CreateEngineConverterMock(&engine);
+    Session session(engine);
+    SessionTestPeer peer(session);
+    config::Config cfg;
+    cfg.set_use_nagamochi_history(true);
+    cfg.set_use_live_conversion(false);
+    cfg.set_use_auto_conversion(false);
+    session.SetConfig(cfg);
+    InitSessionToPrecomposition(&session);
+    commands::Command cmd;
+    InsertCharacterChars(std::string(length, 'a'), &session, &cmd);
+    const std::string key = session.context().composer().GetQueryForConversion();
+    ASSERT_EQ(key.size(), length * 3);
+
+    Segments segments;
+    Segment* segment = segments.add_segment();
+    segment->set_key(key);
+    if (alternative) {
+      AddCandidate(key, "別候補", segment)->content_value = "別候補";
+    }
+    auto* chosen = AddCandidate(key, value, segment);
+    chosen->content_value = value;
+    if (!learnable) {
+      chosen->attributes |= converter::Attribute::NO_HISTORY_LEARNING;
+    }
+    FillT13Ns(CreateConversionRequest(session), &segments);
+    EXPECT_CALL(*converter, StartConversion(_, _))
+        .WillOnce(DoAll(SetArgPointee<1>(segments), Return(true)));
+    cmd.Clear();
+    ASSERT_TRUE(session.Convert(&cmd));
+    if (alternative) {
+      EXPECT_CALL(*converter, FocusSegmentValue(_, 0, 1)).WillOnce(Return(true));
+      cmd.Clear();
+      ASSERT_TRUE(session.ConvertNext(&cmd));
+    }
+    EXPECT_TRUE(peer.nagamochi_history_().empty());
+    EXPECT_CALL(*converter, CommitSegmentValue(_, 0, alternative ? 1 : 0))
+        .WillOnce(Return(true));
+    cmd.Clear();
+    SetSendCommandCommand(commands::SessionCommand::SUBMIT, &cmd);
+    ASSERT_TRUE(session.SendCommand(&cmd));
+    ASSERT_TRUE(EnsureResultAndKey(value, key, cmd));
+    EXPECT_FALSE(cmd.output().result().has_selected_alternative());
+    if (expected.empty()) {
+      EXPECT_TRUE(peer.nagamochi_history_().empty());
+      return;
+    }
+    EXPECT_EQ(peer.nagamochi_history_().WithHistory("q"),
+              expected + std::string(1, '\0') + "q");
+    commands::Capability capability;
+    capability.set_text_deletion(commands::Capability::DELETE_PRECEDING_TEXT);
+    session.set_client_capability(capability);
+    cmd.Clear();
+    ASSERT_TRUE(session.Undo(&cmd));
+    ASSERT_TRUE(cmd.output().has_deletion_range());
+    EXPECT_TRUE(peer.nagamochi_history_().empty());
+  };
+
+  // The reading alone exceeds the live limit, even though the pair fits.
+  commit(65, "短い表記", true, true, "短い表記");
+  std::string tail, prefix;
+  for (int i = 0; i < 18; ++i) tail += "あいうえお";
+  tail += "給食でした";
+  for (int i = 0; i < 34; ++i) prefix += "前";
+  ASSERT_EQ(tail.size(), 285u);
+  ASSERT_EQ((prefix + tail).size(), 129u * 3);
+  commit(64, prefix + tail, false, true, tail);
+  commit(65, prefix + tail, true, true, tail);
+  // The discarded prefix still vetoes the whole commit.
+  commit(65, "暗証番号" + prefix + tail, true, true, "");
+  commit(65, prefix + tail, true, false, "");
+}
+
+
+TEST_F(SessionTest, NagamochiRejectionCanCorrectToTheFirstMozcCandidate) {
+  for (bool record : {false, true}) {
+    SCOPED_TRACE(record);
+    MockEngine engine;
+    auto converter = CreateEngineConverterMock(&engine);
+    Session session(engine);
+    SessionTestPeer peer(session);
+    config::Config cfg;
+    cfg.set_use_nagamochi_history(true);
+    cfg.set_use_zenz_feedback_recording(record);
+    cfg.set_use_live_conversion(false);
+    cfg.set_use_auto_conversion(false);
+    session.SetConfig(cfg);
+    InitSessionToConversionWithAiueo(&session, converter.get());
+    peer.SetPendingZenzFeedbackComparison("あいうえお", "empty", "アイウエオ",
+                                          "space_revert_zenz_to_mozc", false);
+    EXPECT_EQ(peer.pending_zenz_feedback_().pending, record);
+    commands::Command cmd;
+    SetSendCommandCommand(commands::SessionCommand::SUBMIT, &cmd);
+    ASSERT_TRUE(session.SendCommand(&cmd));
+    ASSERT_TRUE(cmd.output().has_result());
+    EXPECT_FALSE(cmd.output().result().has_selected_alternative());
+    EXPECT_EQ(peer.nagamochi_history_().WithHistory("q"),
+              "\uEE00アイウエオ\uEE01あいうえお" + std::string(1, '\0') + "q");
+  }
+}
+
+TEST_F(SessionTest, NagamochiDisallowsLearningOnPrivateCommit) {
+  MockEngine engine;
+  auto converter = CreateEngineConverterMock(&engine);
+  Session session(engine);
+  SessionTestPeer peer(session);
+  config::Config cfg;
+  cfg.set_use_nagamochi_history(true);
+  cfg.set_use_zenz_feedback_recording(true);
+  cfg.set_use_live_conversion(false);
+  session.SetConfig(cfg);
+  InitSessionToConversionWithAiueo(&session, converter.get());
+  peer.SetPendingZenzFeedbackComparison("あいうえお", "empty", "アイウエオ",
+                                        "space_revert_zenz_to_mozc", false);
+  ASSERT_TRUE(peer.pending_zenz_feedback_().pending);
+  commands::Command cmd;
+  SetSendCommandCommand(commands::SessionCommand::SUBMIT, &cmd);
+  cmd.mutable_input()->mutable_context()->set_is_private_input(true);
+  ASSERT_TRUE(session.SendCommand(&cmd));
+  EXPECT_RESULT("あいうえお", cmd);
+  EXPECT_TRUE(peer.nagamochi_history_().empty());
+  EXPECT_FALSE(peer.pending_zenz_feedback_().pending);
+  peer.ConfirmPendingZenzFeedback();
+  EXPECT_TRUE(peer.zenz_feedback_store_().ListEntries().empty());
+}
+
+TEST_F(SessionTest, ProtectedEventStopsPendingAndNewAiLearning) {
+  for (int scenario = 0; scenario < 6; ++scenario) {
+    SCOPED_TRACE(scenario);
+    MockEngine engine;
+    auto converter = CreateEngineConverterMock(&engine);
+    Session session(engine);
+    SessionTestPeer peer(session);
+    config::Config cfg;
+    cfg.set_use_nagamochi_history(scenario < 3);
+    cfg.set_use_zenz_feedback_recording(true);
+    cfg.set_use_zenz_mozc_history_learning(true);
+    cfg.set_use_live_conversion(false);
+    cfg.set_use_auto_conversion(false);
+    session.SetConfig(cfg);
+    InitSessionToConversionWithAiueo(&session, converter.get());
+    peer.SetPendingZenzFeedbackComparison("あいうえお", "empty", "アイウエオ",
+                                          "space_revert_zenz_to_mozc", false);
+    ASSERT_TRUE(peer.pending_zenz_feedback_().pending);
+    commands::Input event;
+    switch (scenario % 3) {
+      case 0:
+        event.mutable_context()->set_is_private_input(true);
+        break;
+      case 1:
+        event.mutable_context()->set_input_field_type(commands::Context::PASSWORD);
+        break;
+      case 2:
+        event.mutable_config()->set_incognito_mode(true);
+        break;
+    }
+    peer.PrepareNagamochi(event);
+    EXPECT_FALSE(peer.pending_zenz_feedback_().pending);
+    // A later callback can omit the input scope.
+    peer.PrepareNagamochi(commands::Input());
+    peer.SetPendingZenzFeedbackAccepted("あいうえお", "empty", "アイウエオ");
+    EXPECT_FALSE(peer.pending_zenz_feedback_().pending);
+    peer.SetPendingZenzFeedbackComparison("あいうえお", "empty", "アイウエオ",
+                                          "auto_block_shadow_compare", true);
+    EXPECT_FALSE(peer.pending_zenz_feedback_().pending);
+    commands::Command cmd;
+    SetSendCommandCommand(commands::SessionCommand::SUBMIT, &cmd);
+    ASSERT_TRUE(session.SendCommand(&cmd));
+    peer.ConfirmPendingZenzFeedback();
+    EXPECT_TRUE(peer.zenz_feedback_store_().ListEntries().empty());
+    EXPECT_TRUE(peer.nagamochi_history_().empty());
+  }
+}
+
+TEST_F(SessionTest, FirstKeyUsesNewFocusAndActiveCompositionKeepsItsSnapshot) {
+  MockEngine engine;
+  auto converter = CreateEngineConverterMock(&engine);
+  Session session(engine);
+  SessionTestPeer peer(session);
+  config::Config cfg;
+  cfg.set_use_nagamochi_history(true);
+  cfg.set_use_nagamochi_reference_text(true);
+  cfg.set_nagamochi_reference_text("参考文");
+  cfg.set_use_live_conversion(false);
+  cfg.set_use_auto_conversion(false);
+  session.SetConfig(cfg);
+  InitSessionToPrecomposition(&session);
+  peer.context_()->mutable_client_context()->set_revision(1);
+  ASSERT_NE(peer.nagamochi_history_().Record("先の確定"), 0);
+  commands::Command cmd;
+  ASSERT_TRUE(SetSendKeyCommand("a", &cmd));
+  cmd.mutable_input()->mutable_context()->set_revision(2);
+  ASSERT_TRUE(session.SendKey(&cmd));
+  ASSERT_EQ(session.context().state(), ImeContext::COMPOSITION);
+  EXPECT_EQ(session.context().client_context().revision(), 2);
+  EXPECT_TRUE(peer.MayUseNagamochi(cmd.input()));
+  EXPECT_TRUE(peer.MayUseReferenceText(cmd.input()));
+  EXPECT_FALSE(peer.nagamochi_history_().empty());
+
+  commands::Input moved;
+  moved.mutable_context()->set_revision(3);
+  peer.PrepareNagamochi(moved);
+  EXPECT_FALSE(peer.MayUseNagamochi(commands::Input()));
+  EXPECT_FALSE(peer.MayUseReferenceText(commands::Input()));
+}
+
+TEST_F(SessionTest, NagamochiHistoryRespectsPrivacyAndReset) {
+  MockEngine engine;
+  auto converter = CreateEngineConverterMock(&engine);
+  Session session(engine);
+  SessionTestPeer peer(session);
+  InitSessionToPrecomposition(&session);
+  config::Config cfg;
+  commands::Input input;
+  EXPECT_FALSE(peer.MayUseNagamochi(input));
+  cfg.set_use_nagamochi_history(true);
+  session.SetConfig(cfg);
+  ASSERT_TRUE(peer.MayUseNagamochi(input));
+  input.mutable_context()->set_input_field_type(commands::Context::PASSWORD);
+  EXPECT_FALSE(peer.MayUseNagamochi(input));
+  input.Clear();
+  input.mutable_context()->set_is_private_input(true);
+  EXPECT_FALSE(peer.MayUseNagamochi(input));
+  input.Clear();
+  input.mutable_config()->set_presentation_mode(true);
+  EXPECT_FALSE(peer.MayUseNagamochi(input));
+  input.Clear();
+  input.mutable_config()->set_history_learning_level(config::Config::READ_ONLY);
+  EXPECT_FALSE(peer.MayUseNagamochi(input));
+  input.Clear();
+  input.mutable_config()->set_use_nagamochi_history(false);
+  EXPECT_FALSE(peer.MayUseNagamochi(input));
+  input.Clear();
+  for (int i = 0; i < 5; ++i) {
+    session.SetConfig(cfg);
+    ASSERT_NE(peer.nagamochi_history_().Record("佳苗", "かなえ"), 0);
+    peer.pending_zenz_live_().uses_nagamochi_history = true;
+    peer.pending_zenz_live_().pending = true;
+    config::Config next = cfg;
+    switch (i) {
+      case 0: next.set_incognito_mode(true); break;
+      case 1: next.set_use_nagamochi_history(false); break;
+      case 2: next.set_history_learning_level(config::Config::NO_HISTORY); break;
+      case 3: next.set_history_learning_level(config::Config::READ_ONLY); break;
+      case 4: next.set_presentation_mode(true); break;
+    }
+    session.SetConfig(next);
+    EXPECT_FALSE(peer.MayUseNagamochi(input));
+    EXPECT_TRUE(peer.nagamochi_history_().empty());
+    EXPECT_FALSE(peer.pending_zenz_live_().pending);
+  }
+  session.SetConfig(cfg);
+  ASSERT_NE(peer.nagamochi_history_().Record("佳苗", "かなえ"), 0);
+  commands::Request request;
+  request.set_is_incognito_mode(true);
+  session.SetRequest(request);
+  EXPECT_FALSE(peer.MayUseNagamochi(input));
+  EXPECT_TRUE(peer.nagamochi_history_().empty());
+}
+
+TEST_F(SessionTest, ReferenceTextHasSeparateConsentAndContextVetoes) {
+  MockEngine engine;
+  auto converter = CreateEngineConverterMock(&engine);
+  Session session(engine);
+  SessionTestPeer peer(session);
+  InitSessionToPrecomposition(&session);
+  config::Config cfg;
+  commands::Input input;
+  cfg.set_zenz_live_correction_topic("旧設定");
+  session.SetConfig(cfg);
+  EXPECT_FALSE(peer.MayUseReferenceText(input));
+  cfg.set_use_nagamochi_reference_text(true);
+  session.SetConfig(cfg);
+  EXPECT_FALSE(peer.MayUseReferenceText(input));
+  cfg.set_nagamochi_reference_text("参考文");
+  session.SetConfig(cfg);
+  ASSERT_TRUE(peer.MayUseReferenceText(input));
+  EXPECT_FALSE(peer.MayUseNagamochi(input));
+  input.mutable_config()->set_use_nagamochi_history(false);
+  peer.PrepareNagamochi(input);
+  EXPECT_TRUE(peer.MayUseReferenceText(input));
+  cfg.set_use_nagamochi_history(true);
+  session.SetConfig(cfg);
+  input.Clear();
+  input.mutable_config()->set_use_nagamochi_reference_text(false);
+  peer.PrepareNagamochi(input);
+  EXPECT_FALSE(peer.MayUseReferenceText(input));
+  EXPECT_TRUE(peer.MayUseNagamochi(input));
+  input.Clear();
+  peer.PrepareNagamochi(input);
+  ASSERT_TRUE(peer.MayUseReferenceText(input));
+  input.mutable_context()->set_input_field_type(commands::Context::PASSWORD);
+  EXPECT_FALSE(peer.MayUseReferenceText(input));
+  input.Clear();
+  input.mutable_context()->set_is_private_input(true);
+  EXPECT_FALSE(peer.MayUseReferenceText(input));
+  input.Clear();
+  input.mutable_config()->set_incognito_mode(true);
+  EXPECT_FALSE(peer.MayUseReferenceText(input));
+  input.Clear();
+  input.mutable_config()->set_presentation_mode(true);
+  EXPECT_FALSE(peer.MayUseReferenceText(input));
+  input.Clear();
+  for (const auto level : {config::Config::READ_ONLY, config::Config::NO_HISTORY}) {
+    input.mutable_config()->set_history_learning_level(level);
+    peer.PrepareNagamochi(input);
+    EXPECT_TRUE(peer.MayUseReferenceText(input));
+    EXPECT_FALSE(peer.MayUseNagamochi(input));
+  }
+  input.Clear();
+  cfg.set_use_nagamochi_reference_text(false);
+  session.SetConfig(cfg);
+  input.mutable_config()->set_use_nagamochi_reference_text(true);
+  EXPECT_FALSE(peer.MayUseReferenceText(input));
+}
+
+TEST_F(SessionTest, LearningLevelChangeDropsOnlyRequestsUsingHistory) {
+  MockEngine engine;
+  auto converter = CreateEngineConverterMock(&engine);
+  Session session(engine);
+  SessionTestPeer peer(session);
+  InitSessionToPrecomposition(&session);
+  config::Config cfg;
+  cfg.set_use_nagamochi_history(true);
+  cfg.set_use_nagamochi_reference_text(true);
+  cfg.set_nagamochi_reference_text("例文");
+  commands::Input input;
+  for (const auto level : {config::Config::READ_ONLY, config::Config::NO_HISTORY}) {
+    session.SetConfig(cfg);
+    peer.PrepareNagamochi(input);
+    ASSERT_TRUE(peer.MayUseNagamochi(input));
+    ASSERT_NE(peer.nagamochi_history_().Record("前文"), 0);
+    auto& pending = peer.pending_zenz_live_();
+    pending.pending = true;
+    pending.uses_reference_text = true;
+    pending.uses_nagamochi_history = true;
+    auto next = cfg;
+    next.set_history_learning_level(level);
+    session.SetConfig(next);
+    EXPECT_FALSE(pending.pending);
+    EXPECT_TRUE(peer.nagamochi_history_().empty());
+    peer.PrepareNagamochi(input);
+    EXPECT_FALSE(peer.MayUseNagamochi(input));
+    ASSERT_TRUE(peer.MayUseReferenceText(input));
+    pending.pending = true;
+    pending.uses_reference_text = true;
+    session.SetConfig(next);
+    EXPECT_TRUE(pending.pending);
+    session.SetConfig(cfg);
+    EXPECT_TRUE(pending.pending);
+    EXPECT_TRUE(peer.nagamochi_history_().empty());
+    next.set_nagamochi_reference_text("別の例文");
+    session.SetConfig(next);
+    EXPECT_FALSE(pending.pending);
+  }
+}
+
+TEST_F(SessionTest, ReferenceOnlyPendingWorkIsCancelledOnChange) {
+  MockEngine engine;
+  auto converter = CreateEngineConverterMock(&engine);
+  Session session(engine);
+  SessionTestPeer peer(session);
+  InitSessionToPrecomposition(&session);
+  config::Config cfg;
+  cfg.set_use_nagamochi_reference_text(true);
+  cfg.set_nagamochi_reference_text("例文");
+  cfg.set_history_learning_level(config::Config::NO_HISTORY);
+  for (int i = 0; i < 6; ++i) {
+    session.SetConfig(cfg);
+    auto& pending = peer.pending_zenz_live_();
+    pending.pending = true;
+    pending.uses_reference_text = true;
+    session.SetConfig(cfg);
+    ASSERT_TRUE(pending.pending);
+    config::Config next = cfg;
+    switch (i) {
+      case 0: next.set_use_nagamochi_reference_text(false); break;
+      case 1: next.set_nagamochi_reference_text("変更"); break;
+      case 2: next.set_incognito_mode(true); break;
+      case 3: next.set_presentation_mode(true); break;
+      case 4: {
+        commands::Input input;
+        input.mutable_context()->set_is_private_input(true);
+        peer.PrepareNagamochi(input);
+        break;
+      }
+      case 5: {
+        commands::Request request;
+        request.set_is_incognito_mode(true);
+        session.SetRequest(request);
+        break;
+      }
+    }
+    if (i < 4) session.SetConfig(next);
+    EXPECT_FALSE(pending.pending);
+  }
+}
+
+TEST_F(SessionTest, NagamochiBypassAvoidsModelHistoryAndLegacyConditions) {
+  MockEngine engine;
+  auto converter = CreateEngineConverterMock(&engine);
+  Session session(engine);
+  SessionTestPeer peer(session);
+  config::Config cfg;
+  cfg.set_use_nagamochi_history(true);
+  cfg.set_use_live_conversion(false);
+  cfg.set_zenz_live_correction_profile("legacy");
+  session.SetConfig(cfg);
+  InitSessionToConversionWithAiueo(&session, converter.get());
+  peer.live_conversion_active_() = true;
+  peer.live_conversion_key_() = "かなえ";
+  peer.live_conversion_value_() = "香苗";
+  ASSERT_NE(peer.nagamochi_history_().Record("佳苗", "かなえ"), 0);
+  commands::Command cmd;
+  const bool forced = false;
+  cfg.set_use_live_conversion(true);
+  cfg.set_use_zenz_live_correction(true);
+  cfg.set_zenz_live_correction_delay_msec(500);
+  session.SetConfig(cfg);
+  for (bool bypass : {true, false}) {
+    ASSERT_TRUE(peer.MaybeScheduleZenzLiveCorrection(&cmd, forced, bypass));
+    EXPECT_EQ(peer.pending_zenz_live_().uses_nagamochi_history, !bypass);
+    EXPECT_EQ(peer.pending_zenz_live_().prompt, "\uEE00カナエ\uEE01");
+  }
+  session.ClearNagamochiHistory();
+  EXPECT_FALSE(peer.pending_zenz_live_().pending);
+  EXPECT_TRUE(peer.nagamochi_history_().empty());
+}
+
+#endif
+
 TEST_F(SessionTest, MacCommandKatakanaDoesNotInsertK) {
   MockEngine engine;
   auto converter = CreateEngineConverterMock(&engine);
@@ -2219,6 +2735,9 @@ TEST_F(SessionTest, ZenzFeedbackComparisonIsDisabledByPrivateInput) {
   SessionTestPeer session_peer(session);
   InitSessionToPrecomposition(&session);
   EnableZenzFeedbackLearning(&session);
+  auto config = session.context().GetConfig();
+  config.set_use_nagamochi_history(true);
+  session.SetConfig(config);
 
   session_peer.context_()
       ->mutable_client_context()
@@ -3092,14 +3611,15 @@ TEST_F(SessionTest, FailedAcceptedAppendUndoPreservesPriorFeedback) {
 #endif
 }
 
-TEST_F(SessionTest, IndependentZenzLearningControlsAllEightCombinations) {
+TEST_F(SessionTest, IndependentLearningControlsWithAndWithoutNagamochiHistory) {
 #if defined(_WIN32) || defined(__APPLE__)
   constexpr absl::string_view kKey = "かれはてんきです";
   constexpr absl::string_view kValue = "彼は天気です";
-  for (int mask = 0; mask < 8; ++mask) {
+  for (int mask = 0; mask < 16; ++mask) {
     const bool record = (mask & 1) != 0;
     const bool reuse = (mask & 2) != 0;
     const bool learn = (mask & 4) != 0;
+    const bool history = (mask & 8) != 0;
     SCOPED_TRACE(mask);
     ScopedUserProfileForZenzFeedbackSessionTest profile;
     ASSERT_TRUE(profile.ok());
@@ -3115,7 +3635,9 @@ TEST_F(SessionTest, IndependentZenzLearningControlsAllEightCombinations) {
     config.set_use_zenz_feedback_recording(record);
     config.set_use_zenz_feedback_reuse(reuse);
     config.set_use_zenz_mozc_history_learning(learn);
+    config.set_use_nagamochi_history(history);
     session.SetConfig(config);
+    EXPECT_EQ(session.context().GetConfig().use_nagamochi_history(), history);
 
     peer.SetPendingZenzFeedbackAccepted(kKey, "empty", kValue);
     ASSERT_EQ(peer.pending_zenz_feedback_().pending, record || learn);
@@ -3144,10 +3666,11 @@ TEST_F(SessionTest, IndependentZenzLearningUndoCompensatesRecordedEffects) {
 #if defined(_WIN32) || defined(__APPLE__)
   constexpr absl::string_view kKey = "かれはてんきです";
   constexpr absl::string_view kValue = "彼は天気です";
-  for (int mask = 1; mask < 8; ++mask) {
+  for (int mask = 1; mask < 16; ++mask) {
     const bool record = (mask & 1) != 0;
     const bool reuse = (mask & 2) != 0;
     const bool learn = (mask & 4) != 0;
+    const bool history = (mask & 8) != 0;
     if (!record && !learn) continue;
     SCOPED_TRACE(mask);
     ScopedUserProfileForZenzFeedbackSessionTest profile;
@@ -3164,7 +3687,9 @@ TEST_F(SessionTest, IndependentZenzLearningUndoCompensatesRecordedEffects) {
     config.set_use_zenz_feedback_recording(record);
     config.set_use_zenz_feedback_reuse(reuse);
     config.set_use_zenz_mozc_history_learning(learn);
+    config.set_use_nagamochi_history(history);
     session.SetConfig(config);
+    EXPECT_EQ(session.context().GetConfig().use_nagamochi_history(), history);
     peer.SetPendingZenzFeedbackAccepted(kKey, "empty", kValue);
     peer.ApplyPendingZenzAcceptedMozcHistoryLearning();
     EXPECT_EQ(converter->learn_call_count, learn ? 1 : 0);
@@ -4803,6 +5328,9 @@ TEST_F(SessionTest, PendingRejectedZenzFeedbackIsAcceptedWhenFinalCommitMatches)
   SessionTestPeer session_peer(session);
   InitSessionToPrecomposition(&session);
   EnableZenzFeedbackLearning(&session);
+  auto config = session.context().GetConfig();
+  config.set_use_nagamochi_history(true);
+  session.SetConfig(config);
   SetPendingRejectedZenzFeedbackForTest(&session_peer);
   ASSERT_TRUE(session_peer.pending_zenz_feedback_().pending);
 
@@ -4846,6 +5374,9 @@ TEST_F(SessionTest, PendingRejectedZenzFeedbackIsRecordedWhenFinalCommitDiffers)
   SessionTestPeer session_peer(session);
   InitSessionToPrecomposition(&session);
   EnableZenzFeedbackLearning(&session);
+  auto config = session.context().GetConfig();
+  config.set_use_nagamochi_history(true);
+  session.SetConfig(config);
   SetPendingRejectedZenzFeedbackForTest(&session_peer);
   ASSERT_TRUE(session_peer.pending_zenz_feedback_().pending);
 
@@ -4856,6 +5387,10 @@ TEST_F(SessionTest, PendingRejectedZenzFeedbackIsRecordedWhenFinalCommitDiffers)
   command.mutable_output()->mutable_result()->set_value("彼は点滴です");
 
   session_peer.ObservePendingZenzFeedbackCommittedResult(command, "test");
+  // The next field's private scope must not erase a completed normal choice.
+  ASSERT_TRUE(session_peer.pending_zenz_feedback_().has_final_committed_value);
+  session_peer.context_()->mutable_client_context()->set_is_private_input(true);
+  session_peer.PrepareNagamochi(commands::Input());
   session_peer.ConfirmPendingZenzFeedback();
 
   EXPECT_FALSE(session_peer.pending_zenz_feedback_().pending);
@@ -5217,6 +5752,18 @@ TEST_F(SessionTest, ZenzFeedbackFastPathDisabledByReuseToggle) {
   commands::Command command;
   EXPECT_FALSE(session_peer.MaybeApplyZenzFeedbackLiveCorrection(&command));
   EXPECT_TRUE(session_peer.zenz_live_value_().empty());
+
+  // A saved acceptance is still available when the user turns reuse back on.
+  config.set_use_zenz_feedback_reuse(true);
+  config.set_use_zenz_auto_block_rejected_correction(true);
+  config.set_use_zenz_feedback_promotion(false);
+  session.SetConfig(config);
+  EXPECT_FALSE(session_peer.MaybeApplyZenzFeedbackLiveCorrection(&command));
+  EXPECT_TRUE(session_peer.zenz_live_value_().empty());
+  config.set_use_zenz_feedback_promotion(true);
+  session.SetConfig(config);
+  EXPECT_TRUE(session_peer.MaybeApplyZenzFeedbackLiveCorrection(&command));
+  EXPECT_EQ(session_peer.zenz_live_value_(), "彼は天敵です");
 #else
   GTEST_SKIP() << "Zenz feedback store persists only on Windows/macOS.";
 #endif
@@ -9551,61 +10098,70 @@ TEST_F(SessionTest,
 }
 TEST_F(SessionTest,
        DeferredZenzPresentationTimeoutFallsBackAfterRequestSubmission) {
-  MockEngine engine;
-  std::shared_ptr<MockConverter> converter = CreateEngineConverterMock(&engine);
+  for (bool explicit_timeout : {false, true}) {
+    SCOPED_TRACE(explicit_timeout);
+    MockEngine engine;
+    std::shared_ptr<MockConverter> converter = CreateEngineConverterMock(&engine);
 
-  Session session(engine);
-  SessionTestPeer session_peer(session);
-  InitSessionToPrecomposition(&session);
+    Session session(engine);
+    SessionTestPeer session_peer(session);
+    InitSessionToPrecomposition(&session);
 
-  config::Config config;
-  config::ConfigHandler::GetDefaultConfig(&config);
-  config.set_use_live_conversion(true);
-  config.set_live_conversion_delay_msec(0);
-  config.set_live_conversion_min_key_length(2);
-  config.set_use_zenz_live_correction(true);
-  config.set_defer_live_conversion_display_until_zenz_result(true);
-  config.set_zenz_live_correction_delay_msec(0);
-  config.set_zenz_deferred_presentation_timeout_msec(300);
-  config.set_zenz_live_correction_min_key_length(2);
-  config.set_zenz_live_correction_pipe_name("");
-  session.SetConfig(config);
+    config::Config config;
+    config::ConfigHandler::GetDefaultConfig(&config);
+    config.set_use_live_conversion(true);
+    config.set_live_conversion_delay_msec(0);
+    config.set_live_conversion_min_key_length(2);
+    config.set_use_zenz_live_correction(true);
+    config.set_defer_live_conversion_display_until_zenz_result(true);
+    config.set_zenz_live_correction_delay_msec(0);
+    if (explicit_timeout) {
+      config.set_zenz_deferred_presentation_timeout_msec(300);
+    } else {
+      config.clear_zenz_deferred_presentation_timeout_msec();
+      ASSERT_EQ(config.zenz_deferred_presentation_timeout_msec(), 250);
+    }
+    config.set_zenz_live_correction_min_key_length(2);
+    config.set_zenz_live_correction_pipe_name("");
+    session.SetConfig(config);
 
-  Segments segments;
-  Segment* segment = segments.add_segment();
-  segment->set_key("あい");
-  AddCandidate("あい", "愛", segment);
+    Segments segments;
+    Segment* segment = segments.add_segment();
+    segment->set_key("あい");
+    AddCandidate("あい", "愛", segment);
 
-  EXPECT_CALL(*converter, StartConversion(_, _))
-      .Times(1)
-      .WillOnce(DoAll(SetArgPointee<1>(segments), Return(true)));
+    EXPECT_CALL(*converter, StartConversion(_, _))
+        .Times(1)
+        .WillOnce(DoAll(SetArgPointee<1>(segments), Return(true)));
 
-  commands::Command command;
-  InsertCharacterString("あい", "ai", &session, &command);
+    commands::Command command;
+    InsertCharacterString("あい", "ai", &session, &command);
 
-  ASSERT_TRUE(command.output().zenz_live_correction_pending());
-  EXPECT_PREEDIT("あい", command);
-  ASSERT_TRUE(command.output().has_callback());
-  ASSERT_TRUE(command.output().callback().has_session_command());
-  const commands::SessionCommand poll_command =
-      command.output().callback().session_command();
+    ASSERT_TRUE(command.output().zenz_live_correction_pending());
+    EXPECT_PREEDIT("あい", command);
+    ASSERT_TRUE(command.output().has_callback());
+    ASSERT_TRUE(command.output().callback().has_session_command());
+    const commands::SessionCommand poll_command =
+        command.output().callback().session_command();
 
-  ASSERT_TRUE(session_peer.pending_zenz_live_().pending);
-  ASSERT_TRUE(session_peer.pending_zenz_live_().submitted);
-  session_peer.pending_zenz_live_().issued_at -= absl::Milliseconds(301);
+    ASSERT_TRUE(session_peer.pending_zenz_live_().pending);
+    ASSERT_TRUE(session_peer.pending_zenz_live_().submitted);
+    session_peer.pending_zenz_live_().issued_at -=
+        absl::Milliseconds(explicit_timeout ? 301 : 251);
 
-  command.Clear();
-  command.mutable_input()->set_type(commands::Input::SEND_COMMAND);
-  *command.mutable_input()->mutable_command() = poll_command;
+    command.Clear();
+    command.mutable_input()->set_type(commands::Input::SEND_COMMAND);
+    *command.mutable_input()->mutable_command() = poll_command;
 
-  ASSERT_TRUE(session.SendCommand(&command));
+    ASSERT_TRUE(session.SendCommand(&command));
 
-  EXPECT_TRUE(command.output().live_conversion());
-  EXPECT_FALSE(command.output().zenz_live_correction_pending());
-  EXPECT_PREEDIT("愛", command);
-  EXPECT_EQ(command.output().zenz_live_correction_debug(),
-            "zenz_deferred_presentation_timeout");
-  EXPECT_FALSE(session_peer.pending_zenz_live_().pending);
+    EXPECT_TRUE(command.output().live_conversion());
+    EXPECT_FALSE(command.output().zenz_live_correction_pending());
+    EXPECT_PREEDIT("愛", command);
+    EXPECT_EQ(command.output().zenz_live_correction_debug(),
+              "zenz_deferred_presentation_timeout");
+    EXPECT_FALSE(session_peer.pending_zenz_live_().pending);
+  }
 }
 
 TEST_F(SessionTest,
@@ -10089,85 +10645,91 @@ TEST_F(SessionTest, ConfigIncognitoModeIgnoresStoredZenzFeedbackDecision) {
 }
 TEST_F(SessionTest, AutoBlockedZenzResultRecordsMatchingShadowCommitAsAccepted) {
 #if defined(_WIN32) || defined(__APPLE__)
-  MockEngine engine;
-  std::shared_ptr<MockConverter> converter = CreateEngineConverterMock(&engine);
+  // Auto-block and recovery must work with or without direct reuse.
+  for (bool promote : {false, true}) {
+    SCOPED_TRACE(promote);
+    MockEngine engine;
+    std::shared_ptr<MockConverter> converter = CreateEngineConverterMock(&engine);
 
-  ScopedUserProfileForZenzFeedbackSessionTest profile;
-  ASSERT_TRUE(profile.ok());
+    ScopedUserProfileForZenzFeedbackSessionTest profile;
+    ASSERT_TRUE(profile.ok());
 
-  Session session(engine);
-  SessionTestPeer session_peer(session);
-  InitSessionToPrecomposition(&session);
+    Session session(engine);
+    SessionTestPeer session_peer(session);
+    InitSessionToPrecomposition(&session);
 
-  config::Config config;
-  config::ConfigHandler::GetDefaultConfig(&config);
-  config.set_use_live_conversion(true);
-  config.set_live_conversion_delay_msec(0);
-  config.set_live_conversion_min_key_length(2);
-  config.set_use_zenz_live_correction(true);
-  config.set_defer_live_conversion_display_until_zenz_result(true);
-  config.set_zenz_live_correction_delay_msec(1000);
-  config.set_use_zenz_synthetic_candidate(true);
-  config.set_use_zenz_feedback_learning(true);
-  config.set_use_zenz_feedback_recording(true);
-  config.set_use_zenz_mozc_history_learning(true);
-  config.set_use_zenz_feedback_reuse(true);
-  config.set_use_zenz_feedback_min_key_length(false);
-  // The historical shadow-comparison test explicitly exercises
-  // auto-block even for a two-character reading.
-  config.set_use_zenz_auto_block_rejected_correction(true);
-  config.set_zenz_auto_block_reject_threshold(1);
-  config.set_zenz_auto_block_minimum_reject_percentage(50);
-  session.SetConfig(config);
+    config::Config config;
+    config::ConfigHandler::GetDefaultConfig(&config);
+    config.set_use_live_conversion(true);
+    config.set_live_conversion_delay_msec(0);
+    config.set_live_conversion_min_key_length(2);
+    config.set_use_zenz_live_correction(true);
+    config.set_defer_live_conversion_display_until_zenz_result(true);
+    config.set_zenz_live_correction_delay_msec(1000);
+    config.set_use_zenz_synthetic_candidate(true);
+    config.set_use_zenz_feedback_learning(true);
+    config.set_use_zenz_feedback_recording(true);
+    config.set_use_zenz_mozc_history_learning(true);
+    config.set_use_zenz_feedback_reuse(true);
+    config.set_use_zenz_feedback_promotion(promote);
+    config.set_use_zenz_feedback_min_key_length(false);
+    // The historical shadow-comparison test explicitly exercises
+    // auto-block even for a two-character reading.
+    config.set_use_zenz_auto_block_rejected_correction(true);
+    config.set_zenz_auto_block_reject_threshold(1);
+    config.set_zenz_auto_block_minimum_reject_percentage(50);
+    config.set_use_nagamochi_history(true);
+    session.SetConfig(config);
 
-  session_peer.zenz_feedback_store_().RecordRejected(
-      "あい", "empty", "亜衣", "space_revert_zenz_to_mozc");
+    session_peer.zenz_feedback_store_().RecordRejected(
+        "あい", "empty", "亜衣", "space_revert_zenz_to_mozc");
 
-  Segments segments;
-  Segment* segment = segments.add_segment();
-  segment->set_key("あい");
-  AddCandidate("あい", "愛", segment);
+    Segments segments;
+    Segment* segment = segments.add_segment();
+    segment->set_key("あい");
+    AddCandidate("あい", "愛", segment);
 
-  EXPECT_CALL(*converter, StartConversion(_, _))
-      .Times(1)
-      .WillOnce(DoAll(SetArgPointee<1>(segments), Return(true)));
+    EXPECT_CALL(*converter, StartConversion(_, _))
+        .Times(1)
+        .WillOnce(DoAll(SetArgPointee<1>(segments), Return(true)));
 
-  commands::Command command;
-  InsertCharacterString("あい", "ai", &session, &command);
-  ASSERT_TRUE(command.output().zenz_live_correction_pending());
+    commands::Command command;
+    InsertCharacterString("あい", "ai", &session, &command);
+    ASSERT_TRUE(command.output().zenz_live_correction_pending());
 
-  ZenzLiveResponse response;
-  response.ok = true;
-  response.value = "亜衣";
+    ZenzLiveResponse response;
+    response.ok = true;
+    response.value = "亜衣";
 
-  command.Clear();
-  ASSERT_TRUE(session_peer.ApplyZenzLiveCorrectionResult(response, &command));
-  EXPECT_FALSE(command.output().zenz_live_correction_applied());
-  EXPECT_EQ(command.output().zenz_live_correction_debug(),
-            "feedback_auto_blocked");
-  ASSERT_TRUE(session_peer.pending_zenz_feedback_().pending);
-  EXPECT_EQ(session_peer.pending_zenz_feedback_().key, "あい");
-  EXPECT_EQ(session_peer.pending_zenz_feedback_().value, "亜衣");
-  EXPECT_TRUE(session_peer.pending_zenz_feedback_()
-                  .require_final_committed_key_match);
+    command.Clear();
+    ASSERT_TRUE(session_peer.ApplyZenzLiveCorrectionResult(response, &command));
+    EXPECT_FALSE(command.output().zenz_live_correction_applied());
+    EXPECT_EQ(command.output().zenz_live_correction_debug(),
+              "feedback_auto_blocked");
+    ASSERT_TRUE(session_peer.pending_zenz_feedback_().pending);
+    EXPECT_EQ(session_peer.pending_zenz_feedback_().key, "あい");
+    EXPECT_EQ(session_peer.pending_zenz_feedback_().value, "亜衣");
+    EXPECT_TRUE(session_peer.pending_zenz_feedback_()
+                    .require_final_committed_key_match);
 
-  // Model the user's eventual normal-candidate commit. Matching the hidden,
-  // auto-blocked Zenz value is positive evidence, but must not invoke the
-  // explicit-Zenz Mozc-history learning path.
-  session_peer.context_()->set_state(ImeContext::PRECOMPOSITION);
-  command.Clear();
-  command.mutable_output()->mutable_result()->set_type(
-      commands::Result::STRING);
-  command.mutable_output()->mutable_result()->set_key("あい");
-  command.mutable_output()->mutable_result()->set_value("亜衣");
-  session_peer.ObservePendingZenzFeedbackCommittedResult(command, "test");
-  session_peer.ConfirmPendingZenzFeedback();
+    // Model the user's eventual normal-candidate commit. Matching the hidden,
+    // auto-blocked Zenz value is positive evidence, but must not invoke the
+    // explicit-Zenz Mozc-history learning path.
+    session_peer.context_()->set_state(ImeContext::PRECOMPOSITION);
+    command.Clear();
+    command.mutable_output()->mutable_result()->set_type(
+        commands::Result::STRING);
+    command.mutable_output()->mutable_result()->set_key("あい");
+    command.mutable_output()->mutable_result()->set_value("亜衣");
+    session_peer.ObservePendingZenzFeedbackCommittedResult(command, "test");
+    session_peer.ConfirmPendingZenzFeedback();
 
-  const std::vector<ZenzFeedbackEntry> entries =
-      session_peer.zenz_feedback_store_().ListEntries();
-  ASSERT_EQ(entries.size(), 1);
-  EXPECT_EQ(entries[0].accepted_count, 1);
-  EXPECT_EQ(entries[0].rejected_count, 1);
+    const std::vector<ZenzFeedbackEntry> entries =
+        session_peer.zenz_feedback_store_().ListEntries();
+    ASSERT_EQ(entries.size(), 1);
+    EXPECT_EQ(entries[0].accepted_count, 1);
+    EXPECT_EQ(entries[0].rejected_count, 1);
+  }
 #else
   GTEST_SKIP() << "Zenz feedback store persists only on Windows/macOS.";
 #endif
@@ -10355,6 +10917,7 @@ TEST_F(SessionTest, FeedbackAutoReuseOffIgnoresAutoBlockForFreshZenz) {
   config.set_use_zenz_auto_block_rejected_correction(true);
   config.set_zenz_auto_block_reject_threshold(1);
   config.set_zenz_auto_block_minimum_reject_percentage(50);
+  config.set_use_nagamochi_history(true);
   session.SetConfig(config);
 
   session_peer.zenz_feedback_store_().RecordRejected(
@@ -10406,6 +10969,7 @@ TEST_F(SessionTest, ManualHardRejectAppliesWhenAutomaticReuseOff) {
   config.set_use_zenz_synthetic_candidate(true);
   config.set_use_zenz_feedback_learning(false);
   config.set_use_zenz_feedback_reuse(false);
+  config.set_use_nagamochi_history(true);
   session.SetConfig(config);
 
   session_peer.zenz_feedback_store_().RecordRejected(
@@ -33510,6 +34074,315 @@ void ZenzV12RunWorkerResponse(Session* session, SessionTestPeer* peer,
   ASSERT_TRUE(ZenzNameProxySendSessionCallback(session, poll, command));
 }
 }  // namespace
+
+#if defined(_WIN32) || (defined(__APPLE__) && TARGET_OS_OSX) || \
+    defined(MOZC_TEST_NAGAMOCHI)
+TEST_F(SessionTest, NagamochiAutomaticRespectsSelectedContextualHistory) {
+  using RC = converter::RankingConstraint;
+  for (const bool enabled : {false, true}) {
+    for (const bool contextual : {true, false}) {
+      for (const int delay : {0, 20}) {
+        SCOPED_TRACE(::testing::Message() << enabled << contextual << delay);
+        MockEngine engine;
+        auto mock = CreateEngineConverterMock(&engine);
+        Session session(engine);
+        SessionTestPeer peer(session);
+        InitSessionToPrecomposition(&session);
+        config::Config cfg;
+        config::ConfigHandler::GetDefaultConfig(&cfg);
+        cfg.set_use_nagamochi_history(enabled);
+        cfg.set_use_live_conversion(true);
+        cfg.set_live_conversion_delay_msec(0);
+        cfg.set_live_conversion_min_key_length(2);
+        cfg.set_use_zenz_live_correction(true);
+        cfg.set_use_zenz_feedback_reuse(false);
+        cfg.set_zenz_live_correction_min_key_length(2);
+        cfg.set_zenz_live_correction_delay_msec(delay);
+        session.SetConfig(cfg);
+
+        Segments segments;
+        Segment* segment = segments.add_segment();
+        segment->set_key("あい");
+        auto* selected = AddCandidate("あい", "愛", segment);
+        selected->ranking_constraints = RC::GENERAL_HISTORY;
+        if (contextual) selected->ranking_constraints |= RC::HISTORY_PLACEMENT;
+        AddCandidate("あい", "藍", segment)->ranking_constraints =
+            RC::HISTORY_PLACEMENT;
+        EXPECT_CALL(*mock, StartConversion(_, _))
+            .WillOnce(DoAll(SetArgPointee<1>(segments), Return(true)));
+        auto state = std::make_shared<ZenzNameProxyTransportState>();
+        peer.zenz_live_corrector_() = std::make_unique<ZenzLiveCorrector>(
+            std::make_unique<ZenzNameProxySingleReplyClient>(state, "愛"));
+        commands::Command command;
+        InsertCharacterString("あい", "ai", &session, &command);
+        ASSERT_TRUE(command.output().live_conversion());
+        const bool protect = enabled && contextual;
+        EXPECT_EQ(command.output().zenz_live_correction_pending(), !protect);
+        EXPECT_EQ(peer.pending_zenz_live_().pending, !protect);
+        if (!protect) continue;
+        EXPECT_TRUE(EnsurePreedit("愛", command));
+        EXPECT_FALSE(command.output().has_callback());
+        // An explicit invocation is still available, with either policy.
+        for (const bool bypass : {false, true}) {
+          command.Clear();
+          ASSERT_TRUE(peer.MaybeScheduleZenzLiveCorrection(
+              &command, /*forced=*/true, bypass));
+          EXPECT_EQ(peer.pending_zenz_live_().uses_nagamochi_history, !bypass);
+        }
+      }
+    }
+  }
+}
+
+TEST_F(SessionTest, NagamochiExcludesCorrectionInsideConjugatingWord) {
+  for (const bool forced : {false, true}) {
+    MockEngine engine;
+    auto mock = std::make_shared<MockConverter>();
+    const dictionary::PosMatcher pos(mock_data_manager_.GetPosMatcherData());
+    EXPECT_CALL(engine, CreateEngineConverter)
+        .WillRepeatedly([mock, pos]() {
+          return std::make_unique<engine::EngineConverter>(mock, pos);
+        });
+    Session session(engine);
+    SessionTestPeer peer(session);
+    InitSessionToPrecomposition(&session);
+    config::Config cfg;
+    config::ConfigHandler::GetDefaultConfig(&cfg);
+    cfg.set_use_live_conversion(false);
+    cfg.set_use_nagamochi_history(true);
+    cfg.set_use_zenz_live_correction(true);
+    cfg.set_zenz_live_correction_delay_msec(1000);
+    cfg.set_zenz_live_correction_min_key_length(2);
+    cfg.set_live_conversion_delay_msec(0);
+    cfg.set_use_zenz_strict_reading_preservation(false);
+    session.SetConfig(cfg);
+    commands::Command cmd;
+    InsertCharacterString("ゆめをかなえる", "abcdefg", &session, &cmd);
+    Segments segments;
+    Segment* noun = segments.add_segment();
+    noun->set_key("ゆめを");
+    AddCandidate("ゆめを", "夢を", noun)->content_value = "夢";
+    Segment* verb = segments.add_segment();
+    verb->set_key("かなえる");
+    auto* word = AddCandidate("かなえる", "叶える", verb);
+    word->lid = pos.GetContentWordWithConjugationId();
+    word->content_value = "叶える";
+    EXPECT_CALL(*mock, StartConversion(_, _))
+        .WillOnce(DoAll(SetArgPointee<1>(segments), Return(true)));
+    cfg.set_use_live_conversion(true);
+    session.SetConfig(cfg);
+    ASSERT_NE(peer.nagamochi_history_().Record("昨日"), 0);
+    ASSERT_NE(peer.nagamochi_history_().Record("佳苗", "かなえ"), 0);
+    cmd.mutable_output()->Clear();
+    ASSERT_TRUE(peer.MaybeStartLiveConversion(&cmd));
+    auto state = std::make_shared<ZenzNameProxyTransportState>();
+    if (forced) {
+      peer.zenz_live_corrector_() = std::make_unique<ZenzLiveCorrector>(
+          std::make_unique<ZenzNameProxySingleReplyClient>(state, "夢を叶える"));
+      cmd.Clear();
+      ASSERT_TRUE(peer.MaybeScheduleZenzLiveCorrection(&cmd, true, false));
+    }
+    const auto query = peer.pending_zenz_live_().prompt;
+    ASSERT_FALSE(query.empty());
+    if (forced) {
+      ZenzNameProxyWaitForWorker(state.get());
+      ASSERT_EQ(state->calls.load(), 1);
+    } else {
+      ZenzV12RunWorkerResponse(&session, &peer, state, "夢を叶える", &cmd);
+    }
+    const std::string eos(1, '\0');
+    const std::string full = "昨日" + eos + "\uEE00カナエ\uEE01佳苗" + eos;
+    std::lock_guard<std::mutex> lock(state->mutex);
+    EXPECT_EQ(state->last_prompt, (forced ? full : "昨日" + eos) + query);
+    EXPECT_EQ(peer.nagamochi_history_().WithHistory("q"), full + "q");
+  }
+}
+
+TEST_F(SessionTest, NagamochiProxyAffectsHistoryOnly) {
+  MockEngine engine;
+  auto mock = std::make_shared<MockConverter>();
+  const dictionary::PosMatcher pos(mock_data_manager_.GetPosMatcherData());
+  EXPECT_CALL(engine, CreateEngineConverter)
+      .WillRepeatedly([mock, pos]() {
+        return std::make_unique<engine::EngineConverter>(mock, pos);
+      });
+  Session session(engine);
+  SessionTestPeer peer(session);
+  config::Config cfg;
+  cfg.set_use_nagamochi_history(true);
+  cfg.set_use_live_conversion(false);
+  cfg.set_use_auto_conversion(false);
+  session.SetConfig(cfg);
+  InitSessionToPrecomposition(&session);
+  commands::Command cmd;
+  InsertCharacterString("さくらさんと", "abcdef", &session, &cmd);
+  Segments segments;
+  Segment* segment = segments.add_segment();
+  segment->set_key("さくらさんと");
+  auto* c = AddCandidate("さくらさんと", "咲良さんと", segment);
+  c->content_key = "さくら";
+  c->content_value = "咲良";
+  c->lid = pos.GetFirstNameId();
+  c->rid = pos.GetFunctionalId();
+  FillT13Ns(CreateConversionRequest(session), &segments);
+  EXPECT_CALL(*mock, StartConversion(_, _))
+      .WillOnce(DoAll(SetArgPointee<1>(segments), Return(true)));
+  cmd.Clear();
+  ASSERT_TRUE(session.Convert(&cmd));
+  EXPECT_CALL(*mock, CommitSegmentValue(_, 0, 0)).WillOnce(Return(true));
+  cmd.Clear();
+  SetSendCommandCommand(commands::SessionCommand::SUBMIT, &cmd);
+  ASSERT_TRUE(session.SendCommand(&cmd));
+  ASSERT_TRUE(EnsureResultAndKey("咲良さんと", "さくらさんと", cmd));
+  EXPECT_EQ(peer.nagamochi_history_().WithHistory("q"),
+            "木村さんと" + std::string(1, '\0') + "q");
+}
+
+TEST_F(SessionTest, NagamochiHistoryProxyCannotEscapeIntoCurrentResult) {
+  for (bool current_proxy : {false, true}) {
+    MockEngine engine;
+    auto converter = CreateEngineConverterMock(&engine);
+    Session session(engine);
+    SessionTestPeer peer(session);
+    InitSessionToPrecomposition(&session);
+    config::Config config = session.context().GetConfig();
+    config.set_use_live_conversion(false);
+    config.set_use_nagamochi_history(true);
+    session.SetConfig(config);
+    commands::Command command;
+    InsertCharacterString("きのうみかみあいにあった", "abcdefghijkl", &session,
+                          &command);
+    ZenzNameProxySetupSession(&session, &peer, converter, &command);
+    config = session.context().GetConfig();
+    config.set_use_nagamochi_history(true);
+    session.SetConfig(config);
+    if (current_proxy) ZenzV12PrepareVerifiedName(&peer);
+    ASSERT_NE(peer.nagamochi_history_().RecordCommit(
+                  "咲良さんと", "さくらさんと", true, "咲良"), 0);
+    ZenzV12Reschedule(&peer, &command);
+    ASSERT_TRUE(peer.pending_zenz_live_().uses_nagamochi_history);
+    const auto query = peer.pending_zenz_live_().prompt;
+    ASSERT_EQ(peer.pending_zenz_live_().proper_name_proxy_active, current_proxy);
+    auto state = std::make_shared<ZenzNameProxyTransportState>();
+    ZenzV12RunWorkerResponse(&session, &peer, state, "昨日木村に会った", &command);
+    std::lock_guard<std::mutex> lock(state->mutex);
+    EXPECT_EQ(state->last_prompt, current_proxy ? query :
+              "木村さんと" + std::string(1, '\0') + query);
+    if (current_proxy) {
+      EXPECT_PREEDIT("昨日見上愛に会った", command);
+    } else {
+      EXPECT_FALSE(command.output().zenz_live_correction_applied());
+      EXPECT_NE(command.output().zenz_live_correction_debug().find(
+                    "history_proxy_echo"), std::string::npos);
+    }
+  }
+}
+
+TEST_F(SessionTest, NagamochiWorkerSeparatesReferenceAndHistory) {
+  struct Case {
+    config::Config::HistoryLearningLevel level;
+    bool history;
+    bool reference;
+    bool bypass;
+  };
+  constexpr Case cases[] = {
+      {config::Config::DEFAULT_HISTORY, false, false, false},
+      {config::Config::DEFAULT_HISTORY, true, false, false},
+      {config::Config::DEFAULT_HISTORY, false, true, false},
+      {config::Config::DEFAULT_HISTORY, true, true, false},
+      {config::Config::DEFAULT_HISTORY, true, true, true},
+      {config::Config::READ_ONLY, true, true, false},
+      {config::Config::NO_HISTORY, true, true, false},
+      {config::Config::NO_HISTORY, false, true, false},
+      {config::Config::NO_HISTORY, true, true, true},
+  };
+  for (const auto& [level, history, reference, bypass] : cases) {
+    SCOPED_TRACE(::testing::Message() << level << "/" << history << "/"
+                                    << reference << "/" << bypass);
+    MockEngine engine;
+    auto converter = CreateEngineConverterMock(&engine);
+    Session session(engine);
+    SessionTestPeer peer(session);
+    InitSessionToPrecomposition(&session);
+    auto configure = [&] {
+      auto cfg = session.context().GetConfig();
+      cfg.set_history_learning_level(level);
+      cfg.set_use_nagamochi_history(history);
+      cfg.set_use_nagamochi_reference_text(reference);
+      cfg.set_nagamochi_reference_text("ご確認下さい。");
+      cfg.set_zenz_live_correction_topic("この旧設定は使わない");
+      session.SetConfig(cfg);
+    };
+    config::Config cfg = session.context().GetConfig();
+    cfg.set_use_live_conversion(false);
+    session.SetConfig(cfg);
+    configure();
+    commands::Command command;
+    InsertCharacterString("きのうみかみあいにあった", "abcdefghijkl", &session,
+                          &command);
+    ZenzNameProxySetupSession(&session, &peer, converter, &command);
+    configure();
+    ZenzV12PrepareVerifiedName(&peer);
+    if (history) ASSERT_NE(peer.nagamochi_history_().Record("前文"), 0);
+    command.Clear();
+    ASSERT_TRUE(peer.MaybeScheduleZenzLiveCorrection(&command, false, bypass));
+    const auto query = peer.pending_zenz_live_().prompt;
+    ASSERT_EQ(query.find("ご確認"), std::string::npos);
+    ASSERT_EQ(query.find("旧設定"), std::string::npos);
+    auto state = std::make_shared<ZenzNameProxyTransportState>();
+    ZenzV12RunWorkerResponse(&session, &peer, state, "昨日木村に会った", &command);
+    std::lock_guard<std::mutex> lock(state->mutex);
+    std::string expected;
+    if (history && !bypass && level == config::Config::DEFAULT_HISTORY) {
+      expected = std::string("前文") + '\0';
+    }
+    if (reference && !bypass) expected += "\uEE04ご確認下さい。";
+    EXPECT_EQ(state->last_prompt, expected + query);
+  }
+}
+
+TEST_F(SessionTest, NagamochiWorkerUsesOnlyCurrentPermittedHistory) {
+  for (bool bypass : {false, true}) {
+    MockEngine engine;
+    auto converter = CreateEngineConverterMock(&engine);
+    Session session(engine);
+    SessionTestPeer peer(session);
+    InitSessionToPrecomposition(&session);
+    config::Config config = session.context().GetConfig();
+    config.set_use_live_conversion(false);
+    config.set_use_nagamochi_history(true);
+    session.SetConfig(config);
+    commands::Command command;
+    InsertCharacterString("きのうみかみあいにあった", "abcdefghijkl", &session,
+                          &command);
+    ZenzNameProxySetupSession(&session, &peer, converter, &command);
+    config = session.context().GetConfig();
+    config.set_use_nagamochi_history(true);
+    session.SetConfig(config);
+    ZenzV12PrepareVerifiedName(&peer);
+    ASSERT_NE(peer.nagamochi_history_().Record("佳苗", "かなえ"), 0);
+    command.Clear();
+    ASSERT_TRUE(peer.MaybeScheduleZenzLiveCorrection(&command, false, bypass));
+    const auto query = peer.pending_zenz_live_().prompt;
+    ASSERT_FALSE(query.empty());
+    const auto callback = command.output().callback().session_command();
+    commands::Command stale;
+    stale.mutable_input()->set_type(commands::Input::SEND_COMMAND);
+    *stale.mutable_input()->mutable_command() = callback;
+    stale.mutable_input()->mutable_command()->set_live_conversion_generation(
+        callback.live_conversion_generation() + 1);
+    stale.mutable_input()->mutable_context()->set_is_private_input(true);
+    ASSERT_TRUE(session.SendCommand(&stale));
+    ASSERT_TRUE(peer.pending_zenz_live_().pending);
+    auto state = std::make_shared<ZenzNameProxyTransportState>();
+    ZenzV12RunWorkerResponse(&session, &peer, state, "昨日木村に会った", &command);
+    std::lock_guard<std::mutex> lock(state->mutex);
+    const std::string history = "\uEE00カナエ\uEE01佳苗" + std::string(1, '\0');
+    EXPECT_EQ(state->last_prompt, bypass ? query : history + query);
+    EXPECT_EQ(peer.nagamochi_history_().WithHistory("q"), history + "q");
+  }
+}
+#endif
 
 TEST_F(SessionTest, ZenzV12ActualSchedulerOneRequestAndStrictReadingOn) {
   MockEngine engine;

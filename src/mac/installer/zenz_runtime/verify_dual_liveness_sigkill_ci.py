@@ -23,8 +23,8 @@ import sys
 import tempfile
 import time
 
-MODEL_SHA = "29c223d4c23327b80fd13ebb5ab2555057a46317997d5da391584ffbef0db673"
-MODEL_NAME = "zenz-v3.2-small-Q5_K_M.gguf"
+MODEL_SHA = "bac5d6a0e9dd3a110c51b242eb9239f278e1bf8a5747a8611de8b0af9743c05c"
+MODEL_NAME = "nagamochi-v1-stage2-Q5_K_M.gguf"
 MAX_READY = 240
 
 # macOS process identity must be verified using the kernel's executable path,
@@ -331,8 +331,9 @@ def test(pkg, expected_sha, root):
         outsider_key = "0123456789abcdef" * 4
         with (root / "unrelated-worker.log").open("wb") as log:
             foreign = subprocess.Popen(
-                [str(worker), "-m", str(model), "-c", "256", "-t", "4",
-                 "--cache-ram", "0", "--host", "127.0.0.1", "--port",
+                [str(worker), "-m", str(model), "-c", "1024", "-t", "4",
+                 "--parallel", "1", "--cache-ram", "0",
+                 "--host", "127.0.0.1", "--port",
                  str(outsider_port), "--api-key", outsider_key],
                 stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT,
                 cwd=testing, start_new_session=True)

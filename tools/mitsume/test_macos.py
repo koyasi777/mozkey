@@ -18,6 +18,52 @@ sys.path.insert(0, str(SRC))
 from mac import tweak_installer_files as installer
 
 
+class AiRuntimeTest(unittest.TestCase):
+    def test_combined_runtime_requires_one_pinned_model_and_notice(self):
+        cpus = {"arm64", "x86_64"}
+        with (tempfile.TemporaryDirectory() as tmp,
+              mock.patch.object(verify, "STAGE", Path(tmp) / "mitsume_runtime"),
+              mock.patch.object(verify, "architectures", return_value=sorted(cpus)) as archs,
+              mock.patch.object(verify, "signature") as signed):
+            root = Path(tmp) / "ZenzRuntime"
+            for name in (verify.AI_MODEL, verify.AI_NOTICE, "BUILD-CONTRACT.txt"):
+                for folder in (root, Path(tmp) / "zenz_runtime"):
+                    path = folder / name
+                    path.parent.mkdir(parents=True, exist_ok=True)
+                    path.write_bytes(b"fixture")
+            (root / "llama-server").touch()
+            verify.verify_ai_runtime(root, True, cpus)
+            binaries = ("llama-server", "mozc_zenz_scorer", "mozc_zenz_guard")
+            self.assertEqual(signed.call_args_list, [mock.call(root / name) for name in binaries])
+            for name in binaries:
+                with self.subTest(missing_slice=name):
+                    archs.side_effect = lambda path: ["arm64"] if path.name == name else sorted(cpus)
+                    with self.assertRaisesRegex(ValueError, f"Missing AI slice: {name}"):
+                        verify.verify_ai_runtime(root, True, cpus)
+            archs.side_effect = None
+            for stale in ("models/old.gguf", "licenses/zenz-v3.2-small-gguf.txt"):
+                with self.subTest(stale=stale):
+                    (root / stale).touch()
+                    with self.assertRaises(ValueError):
+                        verify.verify_ai_runtime(root, True, cpus)
+                    (root / stale).unlink()
+            for name in (verify.AI_MODEL, verify.AI_NOTICE, "BUILD-CONTRACT.txt"):
+                with self.subTest(name=name):
+                    (root / name).write_bytes(b"different")
+                    with self.assertRaises(ValueError):
+                        verify.verify_ai_runtime(root, True, cpus)
+                    (root / name).write_bytes(b"fixture")
+
+    def test_mitsume_only_rejects_leftover_model(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            verify.verify_ai_runtime(root, False, {"arm64"})
+            (root / "models").mkdir()
+            (root / "models/old.gguf").touch()
+            with self.assertRaises(ValueError):
+                verify.verify_ai_runtime(root, False, {"arm64"})
+
+
 class PackageTest(unittest.TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory()

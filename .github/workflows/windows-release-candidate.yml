@@ -149,7 +149,10 @@ jobs:
             --output "$env:RUNNER_TEMP/source-contract.json"
           if ($LASTEXITCODE -ne 0) { throw 'Source contract verification failed.' }
 
-      - name: Verify pinned Windows Zenz runtimes and model
+      - name: Stage verified nagamochi Stage 2 model
+        run: python -I -B tools/zenz_runtime/stage_nagamochi.py --download
+
+      - name: Verify pinned Windows runtimes and model
         shell: pwsh
         run: |
           python tools/zenz_runtime/runtime_lock.py check

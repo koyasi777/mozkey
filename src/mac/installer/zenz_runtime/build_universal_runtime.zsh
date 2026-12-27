@@ -13,11 +13,11 @@ PATCHED_SOURCE_SHA256="3a65249edbcaf4a21742e44f89a2be810a75e53c892bb5905e1a5dc71
 DUAL_LIVENESS_PATCH_SHA256="3267e978f61456c32dfb83b15bf0f3a75393c5f98c946ee7a2846f7121b36dda"
 DUAL_LIVENESS_MAIN_SHA256="2197ffc83775b865b97b35528a99f1daa692cf25eb4e952509e46e2cfebbf976"
 
-MODEL_REPOSITORY="Miwa-Keita/zenz-v3.2-small-gguf"
-MODEL_REVISION="c67e03e07d215c869f591b274c1631170d3e11fe"
-MODEL_REMOTE_FILE="ggml-model-Q5_K_M.gguf"
-MODEL_OUTPUT_FILE="zenz-v3.2-small-Q5_K_M.gguf"
-MODEL_SHA256="29c223d4c23327b80fd13ebb5ab2555057a46317997d5da391584ffbef0db673"
+MODEL_REPOSITORY="Miwa-Keita/nagamochi-v1-stage2-gguf"
+MODEL_REVISION="f8c94fb3efe4915b21dddf8bdeafd3a27682d8d4"
+MODEL_REMOTE_FILE="model-Q5_K_M.gguf"
+MODEL_OUTPUT_FILE="nagamochi-v1-stage2-Q5_K_M.gguf"
+MODEL_SHA256="bac5d6a0e9dd3a110c51b242eb9239f278e1bf8a5747a8611de8b0af9743c05c"
 MODEL_URL="https://huggingface.co/${MODEL_REPOSITORY}/resolve/${MODEL_REVISION}/${MODEL_REMOTE_FILE}?download=true"
 
 MINIMUM_MACOS="12.0"
@@ -111,7 +111,7 @@ if [[ -z "$output_root" ]]; then
   print -u2 -- "  $0 /path/to/output-runtime"
   print -u2 -- ""
   print -u2 -- "Optional:"
-  print -u2 -- "  MOZKEY_ZENZ_MODEL_SOURCE=/path/to/zenz-v3.2-small-Q5_K_M.gguf"
+  print -u2 -- "  MOZKEY_ZENZ_MODEL_SOURCE=/path/to/nagamochi-v1-stage2-Q5_K_M.gguf"
   exit 2
 fi
 
@@ -452,6 +452,9 @@ else
   /usr/bin/curl \
     --fail \
     --location \
+    --proto '=https' \
+    --proto-redir '=https' \
+    --max-filesize 79340960 \
     --retry 3 \
     --retry-delay 2 \
     --output "$output_model" \
@@ -466,6 +469,8 @@ echo "Model SHA256 = $actual_model_sha"
 
 [[ "$actual_model_sha" == "$MODEL_SHA256" ]] ||
   die "Pinned model SHA-256 mismatch"
+python3 -I -B "$script_dir/../../../../tools/zenz_runtime/stage_nagamochi.py" \
+  --verify "$output_model"
 
 echo
 echo "===== NATIVE APPLE SILICON BUILDER SMOKE TEST ====="
@@ -512,9 +517,13 @@ command = [
     "-m",
     str(model),
     "-c",
-    "256",
+    "1024",
     "-t",
     "4",
+    "--parallel",
+    "1",
+    "--cache-ram",
+    "0",
     "--host",
     "127.0.0.1",
     "--port",
@@ -588,7 +597,9 @@ try:
 
     body = json.dumps(
         {
-            "prompt": "\uee02\uee00テスト\uee01",
+            "prompt": ["\uee00テスト\uee01テスト", 3, "\uee00テスト\uee01"],
+            "cache_prompt": False,
+            "temperature": 0.0,
             "n_predict": 8,
             "stream": False,
         },
@@ -604,15 +615,14 @@ try:
 
     if status != 200:
         raise RuntimeError(
-            f"completion HTTP status {status}: {payload[:500]!r}"
+            f"completion HTTP status {status}"
         )
 
     decoded = json.loads(payload.decode("utf-8"))
 
-    if "content" not in decoded:
-        raise RuntimeError(
-            f"completion response has no content field: {decoded!r}"
-        )
+    if (not isinstance(decoded, dict) or not isinstance(decoded.get("content"), str)
+            or not decoded["content"].strip()):
+        raise RuntimeError("expected one nonempty completion for the history prompt")
 
     print("Native arm64 health     = PASS")
     print("Native arm64 completion = PASS")

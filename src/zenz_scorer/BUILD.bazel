@@ -20,6 +20,25 @@ mozc_cc_test(
 )
 
 mozc_cc_library(
+    name = "nagamochi_prompt",
+    hdrs = ["nagamochi_prompt.h"],
+    deps = [
+        "//zenz:nagamochi",
+        "//zenz:wire_protocol",
+    ],
+)
+
+mozc_cc_test(
+    name = "nagamochi_prompt_test",
+    size = "small",
+    srcs = ["nagamochi_prompt_test.cc"],
+    deps = [
+        ":nagamochi_prompt",
+        "//testing:gunit_main",
+    ],
+)
+
+mozc_cc_library(
     name = "llama_http_client",
     srcs = ["llama_http_client.cc"],
     hdrs = ["llama_http_client.h"],
@@ -28,6 +47,7 @@ mozc_cc_library(
         "@platforms//os:macos": [],
         "//conditions:default": ["@platforms//:incompatible"],
     }),
+    deps = [":nagamochi_prompt"],
 )
 
 mozc_cc_test(
@@ -114,6 +134,7 @@ mozc_cc_library(
     }),
     deps = [
         ":llama_http_client",
+        ":nagamochi_prompt",
         ":posix_server",
         "//zenz:wire_protocol",
     ],
@@ -223,6 +244,11 @@ mozc_cc_test(
     ],
 )
 
+mozc_cc_library(
+    name = "nagamochi_runtime",
+    hdrs = ["nagamochi_runtime.h"],
+)
+
 mozc_cc_binary(
     name = "mozc_zenz_scorer",
     srcs = select({
@@ -257,10 +283,57 @@ mozc_cc_binary(
             "//zenz:unix_socket_path",
         ],
         "@platforms//os:macos": [
+            ":nagamochi_runtime",
             ":posix_runtime",
             "//zenz:unix_socket_path",
         ],
-        "@platforms//os:windows": [":mozc_zenz_scorer_resources"],
+        "@platforms//os:windows": [
+            ":mozc_zenz_scorer_resources",
+            ":nagamochi_prompt",
+            ":nagamochi_runtime",
+        ],
+        "//conditions:default": [],
+    }),
+)
+
+# Dedicated endpoints, never packaged or installed.
+mozc_cc_binary(
+    name = "nagamochi_phase3_probe",
+    testonly = True,
+    srcs = select({
+        "@platforms//os:macos": ["main_posix.cc"],
+        "@platforms//os:windows": [
+            "main.cc",
+            "synchronous_io_deadline.h",
+        ],
+        "//conditions:default": [],
+    }),
+    linkopts = select({
+        "@platforms//os:windows": [
+            "Advapi32.lib",
+            "Bcrypt.lib",
+            "Winhttp.lib",
+            "Ws2_32.lib",
+        ],
+        "//conditions:default": [],
+    }),
+    local_defines = ["MOZC_NAGAMOCHI_PROBE"],
+    target_compatible_with = select({
+        "@platforms//os:macos": [],
+        "@platforms//os:windows": [],
+        "//conditions:default": ["@platforms//:incompatible"],
+    }),
+    deps = ["//zenz:wire_protocol"] + select({
+        "@platforms//os:macos": [
+            ":nagamochi_runtime",
+            ":posix_runtime",
+            "//zenz:unix_socket_path",
+        ],
+        "@platforms//os:windows": [
+            ":mozc_zenz_scorer_resources",
+            ":nagamochi_prompt",
+            ":nagamochi_runtime",
+        ],
         "//conditions:default": [],
     }),
 )

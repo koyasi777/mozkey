@@ -412,7 +412,7 @@
 
         <Directory Id="ZenzModelsDir" Name="models">
           <Component Id="ZenzModel">
-            <File Id="zenz_v3_2_small_Q5_K_M_gguf" Name="zenz-v3.2-small-Q5_K_M.gguf" DiskId="1" Source="$(var.ZenzModelPath)" Vital="yes" KeyPath="yes" />
+            <File Id="nagamochi_v1_stage2_Q5_K_M_gguf" Name="nagamochi-v1-stage2-Q5_K_M.gguf" DiskId="1" Source="$(var.ZenzModelPath)" Vital="yes" KeyPath="yes" />
           </Component>
         </Directory>
 
@@ -427,7 +427,7 @@
             <File Id="zenz_llama_cpp_mit_txt" Name="llama.cpp-MIT.txt" DiskId="1" Checksum="yes" Source="$(sys.SOURCEFILEDIR)zenz_runtime\licenses\llama.cpp-MIT.txt" Vital="yes" KeyPath="yes" />
           </Component>
           <Component Id="ZenzModelNotice">
-            <File Id="zenz_model_notice_txt" Name="zenz-v3.2-small-gguf.txt" DiskId="1" Checksum="yes" Source="$(sys.SOURCEFILEDIR)zenz_runtime\licenses\zenz-v3.2-small-gguf.txt" Vital="yes" KeyPath="yes" />
+            <File Id="zenz_model_notice_txt" Name="nagamochi-v1-stage2-gguf.txt" DiskId="1" Checksum="yes" Source="$(sys.SOURCEFILEDIR)zenz_runtime\licenses\nagamochi-v1-stage2-gguf.txt" Vital="yes" KeyPath="yes" />
           </Component>
         </Directory>
 

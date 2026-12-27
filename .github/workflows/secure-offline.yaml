@@ -87,6 +87,18 @@ jobs:
           path: src/third_party_cache
           key: update_deps-${{ runner.os }}-${{ hashFiles('src/build_tools/update_deps.py') }}
 
+      - name: Prepare daily dictionary
+        shell: pwsh
+        env:
+          PYTHONUTF8: "1"
+          PYTHONIOENCODING: "utf-8"
+        run: |
+          $ErrorActionPreference = "Stop"
+          .\tools\dictionary\prepare_daily_dictionary.ps1
+
+      - name: Stage verified nagamochi Stage 2 model
+        run: python -I -B tools/zenz_runtime/stage_nagamochi.py --download
+
       - name: Pin Bazel to Visual Studio 2022
         shell: pwsh
         run: |
@@ -129,11 +141,6 @@ jobs:
         working-directory: .\src
         run: |
           python build_tools/build_qt.py --release --confirm_license
-
-      - name: Delete Qt src to save disk space
-        shell: cmd
-        working-directory: .\src
-        run: |
 
       - name: Prepare CRT redist directory expected by WiX
         shell: pwsh

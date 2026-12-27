@@ -392,8 +392,8 @@ Write-Host ""
 Write-Host "===== PINNED PAYLOAD HASH PARITY ====="
 $nativeLlama = Get-SinglePayload -Root $nativeExtract -LeafName "llama-server.exe"
 $crossLlama = Get-SinglePayload -Root $crossExtract -LeafName "llama-server.exe"
-$nativeModel = Get-SinglePayload -Root $nativeExtract -LeafName "zenz-v3.2-small-Q5_K_M.gguf"
-$crossModel = Get-SinglePayload -Root $crossExtract -LeafName "zenz-v3.2-small-Q5_K_M.gguf"
+$nativeModel = Get-SinglePayload -Root $nativeExtract -LeafName "nagamochi-v1-stage2-Q5_K_M.gguf"
+$crossModel = Get-SinglePayload -Root $crossExtract -LeafName "nagamochi-v1-stage2-Q5_K_M.gguf"
 $nativeScorer = Get-SinglePayload -Root $nativeExtract -LeafName "mozc_zenz_scorer.exe"
 $crossScorer = Get-SinglePayload -Root $crossExtract -LeafName "mozc_zenz_scorer.exe"
 
@@ -405,7 +405,7 @@ $hashRows = @(
     Gate = $true
   },
   [pscustomobject]@{
-    Payload = "zenz-v3.2-small-Q5_K_M.gguf"
+    Payload = "nagamochi-v1-stage2-Q5_K_M.gguf"
     Native = (Get-FileHash $nativeModel -Algorithm SHA256).Hash
     Cross = (Get-FileHash $crossModel -Algorithm SHA256).Hash
     Gate = $true

@@ -37,6 +37,10 @@
 #include <string>
 #include <vector>
 
+#ifdef __APPLE__
+#include <TargetConditionals.h>
+#endif  // __APPLE__
+
 #include "absl/container/flat_hash_set.h"
 #include "absl/random/random.h"
 #include "absl/strings/str_cat.h"
@@ -571,6 +575,12 @@ void ExpectMozkeyProductDefaults(const Config& config) {
   EXPECT_TRUE(config.use_zenz_feedback_learning());
   EXPECT_TRUE(config.use_zenz_feedback_recording());
   EXPECT_TRUE(config.use_zenz_feedback_reuse());
+#if defined(_WIN32) || (defined(__APPLE__) && TARGET_OS_OSX)
+  EXPECT_TRUE(config.has_use_zenz_feedback_promotion());
+  EXPECT_FALSE(config.use_zenz_feedback_promotion());
+#else
+  EXPECT_TRUE(config.use_zenz_feedback_promotion());
+#endif
   EXPECT_TRUE(config.use_zenz_mozc_history_learning());
   EXPECT_TRUE(config.use_zenz_feedback_min_key_length());
   EXPECT_EQ(config.zenz_feedback_min_key_length(), 7);
@@ -1672,6 +1682,8 @@ TEST_F(ConfigHandlerTest, LegacyZenzFeedbackSettingsMigrateWithoutDiskRewrite) {
     EXPECT_EQ(migrated.use_zenz_feedback_learning(), legacy_enabled);
     EXPECT_EQ(migrated.use_zenz_feedback_recording(), legacy_enabled);
     EXPECT_EQ(migrated.use_zenz_feedback_reuse(), legacy_enabled);
+    EXPECT_FALSE(migrated.has_use_zenz_feedback_promotion());
+    EXPECT_TRUE(migrated.use_zenz_feedback_promotion());
     EXPECT_EQ(migrated.use_zenz_mozc_history_learning(), legacy_enabled);
     EXPECT_TRUE(migrated.has_use_zenz_feedback_recording());
     EXPECT_TRUE(migrated.has_use_zenz_feedback_reuse());
@@ -1685,6 +1697,57 @@ TEST_F(ConfigHandlerTest, LegacyZenzFeedbackSettingsMigrateWithoutDiskRewrite) {
     EXPECT_FALSE(persisted.has_use_zenz_feedback_recording());
     EXPECT_FALSE(persisted.has_use_zenz_feedback_reuse());
     EXPECT_FALSE(persisted.has_use_zenz_mozc_history_learning());
+  }
+}
+
+TEST_F(ConfigHandlerTest, SavedProfilesKeepTheirFeedbackPolicyUntilReset) {
+  TempDirectory dir = testing::MakeTempDirectoryOrDie();
+  const auto path = FileUtil::JoinPath(dir.path(), "feedback.db");
+  ConfigHandler::SetConfigFileNameForTesting(path);
+  // The first profile predates feedback altogether. Also cover a disabled
+  // master switch with a checked but inactive automatic block preference.
+  for (int mask = -1; mask < 4; ++mask) {
+    SCOPED_TRACE(mask);
+    Config old;
+    old.set_use_live_conversion(false);
+    if (mask >= 0) {
+      old.set_use_zenz_feedback_reuse((mask & 1) != 0);
+      old.set_use_zenz_auto_block_rejected_correction((mask & 2) != 0);
+    }
+    ASSERT_OK(FileUtil::SetContents(path, old.SerializeAsString()));
+    ConfigHandler::Reload();
+    const Config loaded = ConfigHandler::GetCopiedConfig();
+    EXPECT_FALSE(loaded.has_use_zenz_feedback_promotion());
+    EXPECT_TRUE(loaded.use_zenz_feedback_promotion());
+    EXPECT_EQ(loaded.use_zenz_feedback_reuse(), mask < 0 || (mask & 1) != 0);
+    EXPECT_EQ(loaded.use_zenz_auto_block_rejected_correction(),
+              mask < 0 || (mask & 2) != 0);
+  }
+  ASSERT_TRUE(ConfigHandler::SetConfig(ConfigHandler::GetProductDefaultConfig()));
+  ConfigHandler::Reload();
+  ExpectMozkeyProductDefaults(ConfigHandler::GetCopiedConfig());
+}
+
+TEST_F(ConfigHandlerTest, FeedbackPromotionAndAutoBlockRoundTrip) {
+  TempDirectory dir = testing::MakeTempDirectoryOrDie();
+  ConfigHandler::SetConfigFileNameForTesting(
+      FileUtil::JoinPath(dir.path(), "feedback.db"));
+  for (bool promote : {false, true}) {
+    for (bool block : {false, true}) {
+      Config cfg = ConfigHandler::GetCopiedConfig();
+      cfg.set_use_zenz_feedback_reuse(promote || block);
+      cfg.set_use_zenz_feedback_promotion(promote);
+      cfg.set_use_zenz_auto_block_rejected_correction(block);
+      ASSERT_TRUE(ConfigHandler::SetConfig(cfg));
+      ConfigHandler::Reload();
+      const Config loaded = ConfigHandler::GetCopiedConfig();
+      EXPECT_EQ(loaded.use_zenz_feedback_reuse(), promote || block);
+      EXPECT_TRUE(loaded.has_use_zenz_feedback_promotion());
+      EXPECT_EQ(loaded.use_zenz_feedback_promotion(), promote);
+      EXPECT_EQ(loaded.use_zenz_auto_block_rejected_correction(), block);
+      EXPECT_TRUE(loaded.use_zenz_feedback_recording());
+      EXPECT_TRUE(loaded.use_zenz_mozc_history_learning());
+    }
   }
 }
 
@@ -2088,6 +2151,7 @@ TEST_F(ConfigHandlerTest, GetDefaultConfig) {
   EXPECT_FALSE(output.has_use_zenz_feedback_learning());
   EXPECT_FALSE(output.has_use_zenz_feedback_recording());
   EXPECT_FALSE(output.has_use_zenz_feedback_reuse());
+  EXPECT_FALSE(output.has_use_zenz_feedback_promotion());
   EXPECT_FALSE(output.has_use_zenz_mozc_history_learning());
   EXPECT_FALSE(output.has_use_zenz_live_correction_right_context());
   EXPECT_FALSE(output.has_use_realtime_conversion());

@@ -69,7 +69,7 @@ constexpr TF_DISPLAYATTRIBUTE kConvertedAttribute = {
 };
 
 constexpr std::wstring_view kZenzLiveCorrectionDescription =
-    L"TextService Display Attribute Zenz Live Correction";
+    L"TextService Display Attribute AI Live Correction";
 constexpr std::wstring_view kPendingRomanDescription =
     L"TextService Display Attribute Pending Roman";
 

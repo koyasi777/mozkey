@@ -68,6 +68,9 @@ jobs:
           path: src/third_party_cache
           key: update_deps-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('src/build_tools/update_deps.py') }}
 
+      - name: Stage verified nagamochi Stage 2 model
+        run: python -I -B tools/zenz_runtime/stage_nagamochi.py --download
+
       - name: Install Dependencies
         shell: cmd
         working-directory: .\src
@@ -183,6 +186,9 @@ jobs:
           path: src/third_party_cache
           key: update_deps-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('src/build_tools/update_deps.py') }}
 
+      - name: Stage verified nagamochi Stage 2 model
+        run: python -I -B tools/zenz_runtime/stage_nagamochi.py --download
+
       - name: Install Dependencies
         shell: cmd
         working-directory: .\src
@@ -297,6 +303,9 @@ jobs:
         with:
           path: src/third_party_cache
           key: update_deps-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('src/build_tools/update_deps.py') }}
+
+      - name: Stage verified nagamochi Stage 2 model
+        run: python -I -B tools/zenz_runtime/stage_nagamochi.py --download
 
       - name: Install Dependencies
         shell: cmd
@@ -414,6 +423,9 @@ jobs:
         with:
           path: src/third_party_cache
           key: update_deps-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('src/build_tools/update_deps.py') }}
+
+      - name: Stage verified nagamochi Stage 2 model
+        run: python -I -B tools/zenz_runtime/stage_nagamochi.py --download
 
       - name: Install Dependencies
         shell: cmd
@@ -755,7 +767,7 @@ jobs:
         shell: pwsh
         env:
           EXPECTED_LLAMA_SHA256: 6BDE0FAF466261C8233298ECB2BDF01A78AAEBE9729C03BA4EA95F045F772737
-          EXPECTED_MODEL_SHA256: 29C223D4C23327B80FD13EBB5AB2555057A46317997D5DA391584FFBEF0DB673
+          EXPECTED_MODEL_SHA256: BAC5D6A0E9DD3A110C51B242EB9239F278E1BF8A5747A8611DE8B0AF9743C05C
         run: |
           Set-StrictMode -Version Latest
           $ErrorActionPreference = "Stop"
@@ -985,7 +997,7 @@ jobs:
               )
               try {
                 $writer.Write([uint32]0x315A4E5A)
-                $writer.Write([uint16]1)
+                $writer.Write([uint16]2)
                 $writer.Write([uint16]1)
                 $writer.Write([uint32]$Generation)
                 $writer.Write([uint32]$TimeoutMsec)
@@ -1034,7 +1046,7 @@ jobs:
                 $responseHeaderStream.Dispose()
               }
 
-              if ($magic -ne 0x315A4E5A -or $version -ne 1 -or $kind -ne 2) {
+              if ($magic -ne 0x315A4E5A -or $version -ne 2 -or $kind -ne 2) {
                 throw "Invalid Zenz response header."
               }
               if ($responseGeneration -ne $Generation) {
@@ -1120,7 +1132,7 @@ jobs:
             foreach ($candidate in $installCandidates) {
               $llamaCandidate = Join-Path $candidate "llama-server.exe"
               $scorerCandidate = Join-Path $candidate "mozc_zenz_scorer.exe"
-              $modelCandidate = Join-Path $candidate "models\zenz-v3.2-small-Q5_K_M.gguf"
+              $modelCandidate = Join-Path $candidate "models\nagamochi-v1-stage2-Q5_K_M.gguf"
 
               $row = [pscustomobject]@{
                 Directory = $candidate
@@ -1169,7 +1181,7 @@ jobs:
 
             $llama = Join-Path $installDir "llama-server.exe"
             $scorer = Join-Path $installDir "mozc_zenz_scorer.exe"
-            $model = Join-Path $installDir "models\zenz-v3.2-small-Q5_K_M.gguf"
+            $model = Join-Path $installDir "models\nagamochi-v1-stage2-Q5_K_M.gguf"
 
             foreach ($path in @($llama, $scorer, $model)) {
               if (-not (Test-Path $path -PathType Leaf)) {
@@ -1301,9 +1313,10 @@ jobs:
             $directServer = Start-Process $llama -PassThru -WindowStyle Hidden `
               -ArgumentList @(
                 "-m", "`"$model`"",
-                "-c", "256",
+                "-c", "1024",
                 "-t", "4",
                 "--parallel", "1",
+                "--cache-ram", "0",
                 "--host", "127.0.0.1",
                 "--port", "$port",
                 "--api-key", $apiKey
@@ -1336,7 +1349,6 @@ jobs:
             }
 
             $unauthPrompt =
-              [string][char]0xEE02 +
               [string][char]0xEE00 +
               "ニホンゴ" +
               [string][char]0xEE01
@@ -1357,19 +1369,25 @@ jobs:
               throw "Installed llama-server API-key enforcement failed."
             }
 
+            # Share the first six Stage 2 cases with both ARM64 candidate checks.
+            # Compare complete answers, without the old eight-token truncation.
             $vectors = @(
-              [pscustomobject]@{Name="weather"; Context=""; Kana="キョウハイイテンキデスネ"; Expected="今日はいい天気で"},
               [pscustomobject]@{Name="dentist"; Context="歯が痛いので"; Kana="ハイシャ"; Expected="歯医者"},
               [pscustomobject]@{Name="scrap_car"; Context="車が壊れたので"; Kana="ハイシャ"; Expected="廃車"},
-              [pscustomobject]@{Name="japanese_input"; Context=""; Kana="ニホンゴニュウリョク"; Expected="日本語入力"},
+              [pscustomobject]@{Name="japanese_input"; Context="パソコンで"; Kana="ニホンゴニュウリョク"; Expected="日本語入力"},
+              [pscustomobject]@{Name="smartphone_count"; Context=""; Kana="スマートフォンイチダイ"; Expected="スマートフォン1台"},
+              [pscustomobject]@{Name="yen_100"; Context="代金は"; Kana="ヒャクエンデス"; Expected="100円です"},
+              [pscustomobject]@{Name="greeting"; Context=""; Kana="オハヨウゴザイマス"; Expected="おはようございます"},
               [pscustomobject]@{Name="meeting"; Context="会議の資料を"; Kana="カクニンシマシタ"; Expected="確認しました"},
               [pscustomobject]@{Name="github"; Context="GitHubのPRを"; Kana="マージシマシタ"; Expected="マージしました"},
               [pscustomobject]@{Name="consult"; Context="体調について医師に"; Kana="ソウダンシマシタ"; Expected="相談しました"},
               [pscustomobject]@{Name="rain"; Context="今日は"; Kana="アメデス"; Expected="雨です"},
               [pscustomobject]@{Name="enemy"; Context="彼は"; Kana="テンテキデス"; Expected="天敵です"},
               [pscustomobject]@{Name="forecast"; Context="明日の"; Kana="テンキヨホウ"; Expected="天気予報"},
+              [pscustomobject]@{Name="weather"; Context=""; Kana="キョウハイイテンキデスネ"; Expected="今日はいい天気ですね"},
+              [pscustomobject]@{Name="japanese_input_no_context"; Context=""; Kana="ニホンゴニュウリョク"; Expected="日本語入力"},
               [pscustomobject]@{Name="bridge"; Context="橋を渡って"; Kana="ハシノムコウヘイク"; Expected="橋の向こうへ行く"},
-              [pscustomobject]@{Name="local_llm"; Context=""; Kana="ローカルエルエルエムデニホンゴヘンカン"; Expected="lawからllm"}
+              [pscustomobject]@{Name="local_llm"; Context=""; Kana="ローカルエルエルエムデニホンゴヘンカン"; Expected="ローカルLLMで日本語変換"}
             )
 
             $contextMarker = [string][char]0xEE02
@@ -1378,16 +1396,17 @@ jobs:
             $directRows = @()
 
             foreach ($v in $vectors) {
-              $prompt = $contextMarker + $v.Context + $inputStart + $v.Kana + $outputStart
+              $prompt = $inputStart + $v.Kana + $outputStart
+              if ($v.Context) { $prompt = $contextMarker + $v.Context + $prompt }
 
               $body = [ordered]@{
                 prompt = $prompt
-                n_predict = 8
+                n_predict = 64
                 temperature = 0.0
                 top_k = 1
                 top_p = 1.0
                 stream = $false
-                cache_prompt = $true
+                cache_prompt = $false
                 stop = @(
                   [string][char]0xEE00,[string][char]0xEE01,
                   [string][char]0xEE02,[string][char]0xEE03,
@@ -1431,10 +1450,10 @@ jobs:
                 -NoTypeInformation -Encoding utf8
 
             $directPass = @($directRows | Where-Object Pass).Count
-            if ($directPass -ne 12) {
-              throw "Installed direct llama semantic gate failed: $directPass/12"
+            if ($vectors.Count -ne 16 -or $directPass -ne 16) {
+              throw "Installed direct llama semantic gate failed: $directPass/16"
             }
-            $directResult = "PASS 12/12"
+            $directResult = "PASS 16/16"
 
             Stop-Process -Id $directServer.Id -Force -ErrorAction SilentlyContinue
             $directServer.WaitForExit()
@@ -1552,6 +1571,8 @@ jobs:
             $cmdLine = [string]$scorerLlama.CommandLine
 
             $parallelOne = $cmdLine.Contains("--parallel 1")
+            $stage2Context = $cmdLine.Contains(" -c 1024 ")
+            $cacheDisabled = $cmdLine.Contains(" --cache-ram 0 ")
             $loopbackHost = $cmdLine.Contains("--host 127.0.0.1")
             $installedModelArg = $cmdLine.Contains($model)
             $hasApiKey = $cmdLine.Contains("--api-key")
@@ -1561,7 +1582,8 @@ jobs:
             Write-Host "scorer llama installed model  = $installedModelArg"
             Write-Host "scorer llama API key argument = $hasApiKey"
 
-            if (-not $parallelOne -or -not $loopbackHost -or
+            if (-not $stage2Context -or -not $cacheDisabled -or
+                -not $parallelOne -or -not $loopbackHost -or
                 -not $installedModelArg -or -not $hasApiKey) {
               throw "Installed scorer launched llama-server with an unexpected command contract."
             }
@@ -1629,6 +1651,8 @@ jobs:
               "direct_semantic=$directResult"
               "scorer_pipe_e2e=$pipeResult"
               "scorer_parallel_1=$parallelOne"
+              "scorer_context_1024=$stage2Context"
+              "scorer_cache_ram_0=$cacheDisabled"
               "scorer_loopback=$loopbackHost"
               "scorer_installed_model=$installedModelArg"
               "scorer_api_key_arg=$hasApiKey"
@@ -1697,7 +1721,7 @@ jobs:
                 foreach ($zenzPath in @(
                   (Join-Path $installDir "llama-server.exe"),
                   (Join-Path $installDir "mozc_zenz_scorer.exe"),
-                  (Join-Path $installDir "models\zenz-v3.2-small-Q5_K_M.gguf")
+                  (Join-Path $installDir "models\nagamochi-v1-stage2-Q5_K_M.gguf")
                 )) {
                   if (Test-Path $zenzPath) {
                     Write-Error "Installed Zenz payload remains after uninstall: $zenzPath"

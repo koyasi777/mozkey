@@ -59,7 +59,10 @@ constexpr size_t kMaximumCapturedOutputBytes = 4096;
 constexpr int kGuardStartupTimeoutMsec = 5000;
 constexpr int kGuardShutdownTimeoutMsec = 4500;
 constexpr char kReadinessPrompt[] =
-    "\xEE\xB8\x82\xEE\xB8\x80\xE3\x83\x86\xE3\x82\xB9\xE3\x83\x88"
+#if !defined(__APPLE__)
+    "\xEE\xB8\x82"
+#endif
+    "\xEE\xB8\x80\xE3\x83\x86\xE3\x82\xB9\xE3\x83\x88"
     "\xEE\xB8\x81";
 
 

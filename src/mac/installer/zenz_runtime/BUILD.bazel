@@ -13,7 +13,10 @@ config_setting(
 )
 
 exports_files(
-    ["llama-server"],
+    [
+        "llama-server",
+        "models/nagamochi-v1-stage2-Q5_K_M.gguf",
+    ],
     visibility = ["//mac/installer/zenz_runtime/checked:__pkg__"],
 )
 
@@ -34,7 +37,7 @@ filegroup(
 filegroup(
     name = "model",
     srcs = select({
-        ":macos_with_runtime": ["models/zenz-v3.2-small-Q5_K_M.gguf"],
+        ":macos_with_runtime": ["models/nagamochi-v1-stage2-Q5_K_M.gguf"],
         "//conditions:default": [],
     }),
     target_compatible_with = [
@@ -126,6 +129,6 @@ filegroup(
 
 filegroup(
     name = "zenz_model_notice",
-    srcs = ["licenses/zenz-v3.2-small-gguf.txt"],
+    srcs = ["licenses/nagamochi-v1-stage2-gguf.txt"],
     visibility = ["//mac:__pkg__"],
 )

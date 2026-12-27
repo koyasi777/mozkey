@@ -31,6 +31,8 @@
 """Runs wix.exe to build the installer."""
 
 import argparse
+import hashlib
+import json
 import os
 import pathlib
 import subprocess
@@ -68,6 +70,20 @@ def exec_command(args: list[str], cwd: str) -> None:
     if stderr:
       msgs += ['-----stderr-----', stderr]
     raise ChildProcessError('\n'.join(msgs))
+
+
+def verify_nagamochi_model(path: pathlib.Path, lock_path: pathlib.Path) -> None:
+  """Reject stale or substituted GGUF inputs before invoking WiX."""
+  pin = json.loads(lock_path.read_text(encoding='utf-8-sig'))['model']
+  if (pin['repository'] != 'Miwa-Keita/nagamochi-v1-stage2-gguf' or
+      pin['file'] != path.name or path.stat().st_size != pin['size_bytes']):
+    raise ValueError('Invalid nagamochi model identity')
+  digest = hashlib.sha256()
+  with path.open('rb') as stream:
+    for block in iter(lambda: stream.read(1024 * 1024), b''):
+      digest.update(block)
+  if digest.hexdigest() != pin['sha256'].lower():
+    raise ValueError('Invalid nagamochi model SHA-256')
 
 
 def find_redist_crt_dir(redist_root: pathlib.Path, arch: str) -> pathlib.Path:
@@ -169,6 +185,7 @@ def run_wix4(args) -> None:
   zenz_scorer = pathlib.Path(args.zenz_scorer).resolve()
   zenz_llama_server = pathlib.Path(args.zenz_llama_server).resolve()
   zenz_model = pathlib.Path(args.zenz_model).resolve()
+  verify_nagamochi_model(zenz_model, pathlib.Path(args.zenz_runtime_lock))
 
   wix_path = pathlib.Path(args.wix_path).resolve()
 
@@ -282,6 +299,7 @@ def main():
   parser.add_argument('--zenz_scorer', type=str)
   parser.add_argument('--zenz_llama_server', type=str)
   parser.add_argument('--zenz_model', type=str)
+  parser.add_argument('--zenz_runtime_lock', type=str, required=True)
   parser.add_argument('--icon_path', type=str)
   parser.add_argument('--credit_file', type=str)
   parser.add_argument('--qt_core_dll', type=str)

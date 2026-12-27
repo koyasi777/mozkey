@@ -4,7 +4,7 @@ import win32file
 PIPE = r"\\.\pipe\mozc_zenz_scorer"
 
 MAGIC = 0x315A4E5A
-VERSION = 1
+VERSION = 2
 KIND_REQUEST = 1
 
 REQ_HDR = struct.Struct("<IHHIIII")

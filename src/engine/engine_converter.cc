@@ -1794,6 +1794,9 @@ void EngineConverter::CommitPreedit(
   commands::ResultToken* token = result_.add_tokens();
   token->set_key(preedit);
   token->set_value(preedit);
+  if (config_->use_nagamochi_history() && conversion_preferences_.use_history) {
+    result_.set_selected_alternative(mark_preedit_as_reranked);
+  }
 
   // Cursor offset needs to be calculated based on normalized text.
   output::FillCursorOffsetResult(CalculateCursorOffset(normalized_preedit),
@@ -2445,6 +2448,101 @@ bool EngineConverter::BuildLiveBackspacePreedit(
   return true;
 }
 
+bool EngineConverter::HasSelectedContextualHistory() const {
+  if (!CheckState(CONVERSION)) return false;
+  for (size_t i = 0; i < segments_.conversion_segments_size();
+       i += GetSegmentSpan(i)) {
+    if (GetSelectedCandidate(i).ranking_constraints &
+        converter::RankingConstraint::HISTORY_PLACEMENT) {
+      return true;
+    }
+  }
+  return false;
+}
+
+// The conversion may have ended already. Use only aligned tokens of the
+// committed result, never the current selection or another dictionary lookup.
+std::string EngineConverter::CommittedPersonalName(
+    const commands::Result& result) const {
+  if (!pos_matcher_) return {};
+  const auto pos = *pos_matcher_;
+  absl::string_view key = result.key();
+  absl::string_view value = result.value();
+  std::string name;
+  bool after_surname = false;
+  for (int i = 0; i < result.tokens_size(); ++i) {
+    const auto& token = result.tokens(i);
+    if (token.key().empty() || token.value().empty() ||
+        !key.starts_with(token.key()) || !value.starts_with(token.value()) ||
+        token.lid() < -1 || token.rid() < -1 ||
+        token.lid() > 65535 || token.rid() > 65535) {
+      return {};
+    }
+    key.remove_prefix(token.key().size());
+    value.remove_prefix(token.value().size());
+    const bool given = token.lid() >= 0 && pos.IsFirstName(token.lid());
+    const bool surname = token.lid() >= 0 && pos.IsLastName(token.lid());
+    if (given || surname) {
+      // A content token without a right ID is usable only when the paired
+      // functional token carries that ID. Never swallow a fused "さん".
+      if (token.rid() == -1) {
+        if (i + 1 == result.tokens_size()) return {};
+        const auto& suffix = result.tokens(i + 1);
+        if (suffix.lid() != -1 || suffix.rid() < 0 || suffix.rid() > 65535 ||
+            !pos.IsFunctional(suffix.rid())) return {};
+      } else if (!pos.IsFirstName(token.rid()) &&
+                 !(surname && pos.IsLastName(token.rid()))) {
+        return {};
+      }
+      if ((!name.empty() && !(after_surname && given)) ||
+          !Util::IsScriptType(token.key(), Util::HIRAGANA) ||
+          !Util::IsScriptType(token.value(), Util::KANJI)) {
+        return {};
+      }
+      name.append(token.value());
+    }
+    after_surname = surname && token.rid() >= 0 && pos.IsLastName(token.rid());
+  }
+  if (!key.empty() || !value.empty() || name.empty() ||
+      result.value().find(name) != result.value().rfind(name)) {
+    return {};
+  }
+  return name;
+}
+
+SelectedHistoryReadings EngineConverter::GetSelectedHistoryReadings(
+    absl::string_view reading) const {
+  if (!CheckState(CONVERSION) || !pos_matcher_) return {};
+  SelectedHistoryReadings result;
+  for (size_t i = 0; i < segments_.conversion_segments_size();
+       i += GetSegmentSpan(i)) {
+    const auto& c = GetSelectedCandidate(i);
+    if (GetSegmentSpan(i) != 1 || c.effective_converted_segment_count() != 1 ||
+        c.key.empty() || c.key != segments_.conversion_segment(i).key() ||
+        !reading.starts_with(c.key)) {
+      return {};
+    }
+    if (!c.content_key.empty() && c.key.starts_with(c.content_key)) {
+      if (pos_matcher_->IsContentWordWithConjugation(c.lid)) {
+        result.conjugating.push_back(c.content_key);
+      }
+      // A homophone can be ranked as a plain noun (夏 vs 奈津).
+      // Mixed spelling such as 望み is not evidence for a kanji name.
+      if (pos_matcher_->IsFirstName(c.lid) || pos_matcher_->IsLastName(c.lid) ||
+          (pos_matcher_->IsGeneralNoun(c.lid) && !c.content_value.empty() &&
+           c.value.starts_with(c.content_value) &&
+           (Util::IsScriptType(c.content_value, Util::KANJI) ||
+            Util::IsScriptType(c.content_value, Util::HIRAGANA) ||
+            Util::IsScriptType(c.content_value, Util::KATAKANA)))) {
+        result.nouns.push_back(c.content_key);
+      }
+    }
+    reading.remove_prefix(c.key.size());
+  }
+  if (!reading.empty()) return {};
+  return result;
+}
+
 bool EngineConverter::GetSelectedProperNounSpans(
     std::vector<converter::ProperNounSpan>* spans) const {
   if (spans == nullptr) {
@@ -2715,11 +2813,25 @@ void EngineConverter::UpdateResultTokens(const size_t index,
     }
   };
 
+  // Nagamochi stores one record for the committed text. A single selected
+  // candidate with NO_HISTORY_LEARNING (including NO_LEARNING) vetoes it.
+  bool learnable = size != 0 && CheckState(CONVERSION) &&
+                   config_->use_nagamochi_history() &&
+                   conversion_preferences_.use_history;
+  bool selected_alternative = false;
   const size_t end = index + size;
   for (size_t i = index; i < end; i += GetSegmentSpan(i)) {
     const int cand_idx = GetCandidateIndexForConverter(i);
     const converter::Candidate& candidate =
         segments_.conversion_segment(i).candidate(cand_idx);
+    if (learnable) {
+      learnable =
+          (candidate.attributes & converter::Attribute::NO_HISTORY_LEARNING) == 0;
+      // CommitSegmentValue may subsequently promote the selection to slot zero.
+      selected_alternative =
+          selected_alternative || cand_idx != 0 ||
+          (candidate.attributes & converter::Attribute::RERANKED) != 0;
+    }
     const int first_token_idx = result_.tokens_size();
 
     for (const auto& it : candidate.inner_segments()) {
@@ -2732,6 +2844,9 @@ void EngineConverter::UpdateResultTokens(const size_t index,
     DCHECK_GE(last_token_idx, first_token_idx);
     result_.mutable_tokens(first_token_idx)->set_lid(candidate.lid);
     result_.mutable_tokens(last_token_idx)->set_rid(candidate.rid);
+  }
+  if (learnable) {
+    result_.set_selected_alternative(selected_alternative);
   }
 }
 

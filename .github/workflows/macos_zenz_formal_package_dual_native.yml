@@ -67,7 +67,7 @@ jobs:
             --confirm_license \
             --macos_cpus=x86_64,arm64
 
-      - name: Build formal Universal Zenz runtime from pinned source
+      - name: Build formal Universal nagamochi runtime from pinned source
         shell: /bin/zsh {0}
         run: |
           set -euo pipefail
@@ -80,7 +80,7 @@ jobs:
 
           test -f "$RUNTIME/llama-server"
           test -f "$RUNTIME/BUILD-CONTRACT.txt"
-          test -f "$RUNTIME/models/zenz-v3.2-small-Q5_K_M.gguf"
+          test -f "$RUNTIME/models/nagamochi-v1-stage2-Q5_K_M.gguf"
 
           echo "===== FORMAL RUNTIME CONTRACT ====="
           cat "$RUNTIME/BUILD-CONTRACT.txt"
@@ -89,7 +89,7 @@ jobs:
           /usr/bin/shasum -a 256 \
             "$RUNTIME/llama-server" \
             "$RUNTIME/BUILD-CONTRACT.txt" \
-            "$RUNTIME/models/zenz-v3.2-small-Q5_K_M.gguf"
+            "$RUNTIME/models/nagamochi-v1-stage2-Q5_K_M.gguf"
 
       - name: Stage formal runtime
         shell: /bin/zsh {0}
@@ -104,9 +104,9 @@ jobs:
           test -f src/mac/installer/zenz_runtime/llama-server
           test -f src/mac/installer/zenz_runtime/BUILD-CONTRACT.txt
           test -f \
-            src/mac/installer/zenz_runtime/models/zenz-v3.2-small-Q5_K_M.gguf
+            src/mac/installer/zenz_runtime/models/nagamochi-v1-stage2-Q5_K_M.gguf
 
-      - name: Build exact formal Universal Zenz PKG
+      - name: Build exact formal Universal nagamochi PKG
         working-directory: ./src
         run: |
           bazelisk \

@@ -152,12 +152,12 @@ class ReleaseContractTests(unittest.TestCase):
                 'src/win32/installer/BUILD.bazel': (
                     '_MSI_FILE = "Mozc64.msi" if BRANDING == "Mozc"\n'
                     '"//win32/installer/zenz_runtime:llama-server.exe"\n'
-                    '"//win32/installer/zenz_runtime:models/zenz-v3.2-small-Q5_K_M.gguf"\n'),
+                    '"//win32/installer/zenz_runtime:models/nagamochi-v1-stage2-Q5_K_M.gguf"\n'),
                 'src/win32/installer/installer_oss_64bit.wxs': '<Package Name="Mozkey" Manufacturer="koyasi777" />\n',
                 'src/win32/installer/build_installer.py': f'{c.EXPECTED_UPGRADE_CODE}\nversion.GetMozkeyMsiVersion()\n',
                 'src/zenz_runtime/llama_runtime.lock.json': json.dumps({
                     'model': {'sha256': 'a'*64,
-                              'windows_file': 'src/win32/installer/zenz_runtime/models/zenz-v3.2-small-Q5_K_M.gguf'},
+                              'windows_file': 'src/win32/installer/zenz_runtime/models/nagamochi-v1-stage2-Q5_K_M.gguf'},
                     'windows': {
                         'x64': {'pe_machine': '0x8664', 'sha256': 'b'*64,
                                 'path': 'src/win32/installer/zenz_runtime/x64/llama-server.exe'},

@@ -1444,6 +1444,10 @@ message Result {
 
   // Additional information propagated from the internal status.
   repeated ResultToken tokens = 5;
+
+  // Server-internal provenance, consumed by Session before returning output.
+  // Absent for unverified/direct text. True for an explicitly changed choice.
+  optional bool selected_alternative = 6;
 }
 
 // Preedit represents a composition data, which is rendered on the

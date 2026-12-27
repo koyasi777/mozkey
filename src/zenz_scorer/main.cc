@@ -21,10 +21,13 @@
 #include <mutex>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <thread>
 #include <vector>
 
 #include "zenz/zenz_wire_protocol.h"
+#include "zenz_scorer/nagamochi_prompt.h"
+#include "zenz_scorer/nagamochi_runtime.h"
 #include "zenz_scorer/synchronous_io_deadline.h"
 
 #pragma comment(lib, "Advapi32.lib")
@@ -54,13 +57,22 @@ HANDLE g_llama_process = nullptr;
 HANDLE g_llama_job = nullptr;
 DWORD g_llama_process_id = 0;
 
+#ifdef MOZC_NAGAMOCHI_PROBE
+// Test-only IPC. Never claim an installed scorer's pipe or mutex.
+const std::wstring kDefaultPipeName = L"\\\\.\\pipe\\mozkey_ng3_probe_" +
+                                      std::to_wstring(::GetCurrentProcessId());
+const std::wstring kProbeMutex =
+    L"Local\\MozkeyNg3Probe_" + std::to_wstring(::GetCurrentProcessId());
+const wchar_t* const kSingleInstanceMutexName = kProbeMutex.c_str();
+#else
 constexpr wchar_t kDefaultPipeName[] = L"\\\\.\\pipe\\mozc_zenz_scorer";
 constexpr wchar_t kSingleInstanceMutexName[] =
     L"Local\\MozcZenzScorerSingleInstance";
+#endif
 
 constexpr wchar_t kDefaultHost[] = L"127.0.0.1";
 constexpr int kApiKeyBytes = 32;
-constexpr int kDefaultCtx = 256;
+constexpr int kDefaultCtx = mozc::zenz_scorer::kNagamochiContextSize;
 constexpr int kDefaultThreads = 4;
 constexpr int kDefaultNPredict = 64;
 constexpr int kMaxLlamaLaunchAttempts = 3;
@@ -293,8 +305,9 @@ Options LoadOptions() {
 #endif  // !defined(NDEBUG)
 
   if (options.model_path.empty()) {
-    options.model_path =
-        JoinPath(JoinPath(exe_dir, L"models"), L"zenz-v3.2-small-Q5_K_M.gguf");
+    options.model_path = JoinPath(
+        JoinPath(exe_dir, L"models"),
+        Utf8ToWide(mozc::zenz_scorer::kNagamochiModel));
   }
 
   options.api_key = GenerateApiKey();
@@ -341,7 +354,7 @@ int HexValue(char c) {
   return -1;
 }
 
-std::string JsonEscapeUtf8(const std::string& input) {
+std::string JsonEscapeUtf8(std::string_view input) {
   std::string output;
   output.reserve(input.size() + 32);
 
@@ -1074,11 +1087,8 @@ bool LaunchLlamaServer(const Options& options,
   // Keep the llama-server execution contract deterministic across upstream
   // versions.  Mozkey has one local scorer client and does not need multiple
   // parallel server slots.
-  cmd += L" --parallel 1";
-  // Disable llama-server's global RAM prompt cache. Mozkey uses one local
-  // scorer client, and retaining historical prompt states causes private-memory
-  // growth during continuous IME use. Request-level cache_prompt remains
-  // enabled, so the current slot can still reuse common prompt prefixes.
+  cmd += L" --parallel 1 --ctx-checkpoints 2";
+  // Never retain a second history in the global server prompt cache.
   cmd += L" --cache-ram 0";
   cmd += L" --host 127.0.0.1 --port ";
   cmd += std::to_wstring(port);
@@ -1133,14 +1143,14 @@ bool LaunchLlamaServer(const Options& options,
   return true;
 }
 
-bool HttpPostCompletion(
-    const Options& options,
-    int port,
-    const std::string& prompt,
-    uint32_t timeout_msec,
-    uint32_t max_output_chars,
-    std::string* value,
-    std::string* debug) {
+bool HttpPostCompletion(const Options& options, int port,
+                        const std::string& prompt, uint32_t timeout_msec,
+                        uint32_t max_output_chars, std::string* value,
+                        std::string* debug,
+                        mozc::zenz_scorer::NagamochiSlot* slot = nullptr,
+                        uint64_t scope = 0, bool prepare = false) {
+  const mozc::zenz_scorer::NagamochiRequest state(slot, port, scope, prompt,
+                                                  prepare);
   value->clear();
   debug->clear();
 
@@ -1195,17 +1205,25 @@ bool HttpPostCompletion(
 
   std::string body;
   body += "{";
-  body += "\"prompt\":\"";
-  body += JsonEscapeUtf8(prompt);
-  body += "\",";
+  const auto json =
+      mozc::zenz_scorer::NagamochiPromptJson(prompt, JsonEscapeUtf8, prepare);
+  if (json.empty()) {
+    WinHttpCloseHandle(request);
+    WinHttpCloseHandle(connect);
+    WinHttpCloseHandle(session);
+    *debug = "invalid_prompt";
+    return false;
+  }
+  body += "\"prompt\":" + json + ",";
   body += "\"n_predict\":";
-  body += std::to_string(n_predict);
+  body += std::to_string(prepare ? 0 : n_predict);
   body += ",";
   body += "\"temperature\":0.0,";
   body += "\"top_k\":1,";
   body += "\"top_p\":1.0,";
   body += "\"stream\":false,";
-  body += "\"cache_prompt\":true,";
+  if (scope != 0) body += "\"id_slot\":0,";
+  body += state.reuse() ? "\"cache_prompt\":true," : "\"cache_prompt\":false,";
   body += "\"stop\":["
           "\"\\uee00\","
           "\"\\uee01\","
@@ -1261,6 +1279,20 @@ bool HttpPostCompletion(
     return false;
   }
 
+  DWORD status = 0;
+  DWORD status_size = sizeof(status);
+  if (!WinHttpQueryHeaders(
+          request, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
+          WINHTTP_HEADER_NAME_BY_INDEX, &status, &status_size,
+          WINHTTP_NO_HEADER_INDEX) ||
+      status != 200) {
+    WinHttpCloseHandle(request);
+    WinHttpCloseHandle(connect);
+    WinHttpCloseHandle(session);
+    *debug = "http_status_error";
+    return false;
+  }
+
   std::string response_body;
 
   while (true) {
@@ -1306,6 +1338,15 @@ bool HttpPostCompletion(
   WinHttpCloseHandle(connect);
   WinHttpCloseHandle(session);
 
+  if (prepare) {
+    const char* status_tag = state.Prepared(response_body);
+    *debug = status_tag ? status_tag : "prepare_failed";
+    return status_tag != nullptr;
+  }
+  if (!mozc::zenz_scorer::NagamochiCompletionIsComplete(response_body)) {
+    *debug = "incomplete_completion";
+    return false;
+  }
   std::string content;
   if (!ExtractJsonStringField(response_body, "content", &content)) {
     *debug = "content_field_not_found";
@@ -1319,7 +1360,7 @@ bool HttpPostCompletion(
   }
 
   *value = std::move(content);
-  *debug = "ok";
+  *debug = state.Completed(response_body);
   return true;
 }
 
@@ -1430,7 +1471,7 @@ void StartLlamaServerInBackground(const Options& options) {
         if (HttpPostCompletion(
                 options,
                 port,
-                "\xEE\xB8\x82\xEE\xB8\x80テスト\xEE\xB8\x81",
+                "\xEE\xB8\x80テスト\xEE\xB8\x81",
                 kLlamaReadyProbeHttpTimeoutMsec,
                 8,
                 &value,
@@ -1608,7 +1649,8 @@ void SendResponse(
   }
 }
 
-void HandleClient(HANDLE pipe, const Options& options, PipeDeadline deadline) {
+void HandleClient(HANDLE pipe, const Options& options, PipeDeadline deadline,
+                  mozc::zenz_scorer::NagamochiSlot* slot) {
   const DWORD start = GetTickCount();
 
   ZenzWireRequestHeader request_header = {};
@@ -1618,7 +1660,8 @@ void HandleClient(HANDLE pipe, const Options& options, PipeDeadline deadline) {
 
   if (request_header.magic != kZenzWireMagic ||
       request_header.version != kZenzWireVersion ||
-      request_header.kind != kZenzWireKindRequest) {
+      (request_header.kind != kZenzWireKindRequest &&
+       !mozc::zenz::HasHistoryScope(request_header.kind))) {
     SendResponse(pipe, request_header.generation, kZenzWireStatusError, 0, "",
                  "bad_request_header", deadline);
     return;
@@ -1650,6 +1693,13 @@ void HandleClient(HANDLE pipe, const Options& options, PipeDeadline deadline) {
       1,
       kMaxOutputChars);
 
+  uint64_t scope = 0;
+  if (mozc::zenz::HasHistoryScope(request_header.kind) &&
+      (!ReadAll(pipe, &scope, sizeof(scope), deadline) || !scope)) {
+    SendResponse(pipe, request_header.generation, kZenzWireStatusError, 0, "",
+                 "invalid_scope", deadline);
+    return;
+  }
   std::string prompt(request_header.prompt_size, '\0');
   if (!ReadAll(pipe, prompt.data(), request_header.prompt_size, deadline)) {
     SendResponse(pipe, request_header.generation, kZenzWireStatusError, 0, "",
@@ -1672,13 +1722,9 @@ void HandleClient(HANDLE pipe, const Options& options, PipeDeadline deadline) {
 
   std::string value;
   if (!HttpPostCompletion(
-          options,
-          port,
-          prompt,
-          timeout_msec,
-          max_output_chars,
-          &value,
-          &debug)) {
+          options, port, prompt, timeout_msec, max_output_chars, &value, &debug,
+          slot, scope,
+          request_header.kind == mozc::zenz::kZenzWireKindPrepare)) {
     const LlamaProcessSnapshot snapshot = GetLlamaProcessSnapshot();
     if (!snapshot.has_process || !snapshot.running) {
       LogLlamaProcessExit(
@@ -1712,6 +1758,7 @@ void HandleClient(HANDLE pipe, const Options& options, PipeDeadline deadline) {
 }
 
 int RunServer(const Options& options) {
+  mozc::zenz_scorer::NagamochiSlot slot;
   Debug(L"server start " +
         RedactedWideChars(L"pipe_name", options.pipe_name) +
         L" " +
@@ -1789,7 +1836,7 @@ int RunServer(const Options& options) {
     const PipeDeadline io_deadline =
         Clock::now() +
         std::chrono::milliseconds(kPipeIoSafetyTimeoutMsec);
-    HandleClient(pipe, options, io_deadline);
+    HandleClient(pipe, options, io_deadline, &slot);
 
     {
       mozc::zenz::SynchronousIoDeadline flush_deadline(
@@ -1812,6 +1859,12 @@ int RunServer(const Options& options) {
 }  // namespace
 
 int wmain() {
+#ifdef MOZC_NAGAMOCHI_PROBE
+  if (::GetEnvironmentVariableW(L"MOZKEY_NG3_PROBE_ISOLATED_V1", nullptr, 0) ==
+      0) {
+    return 2;
+  }
+#endif
   ::SetConsoleCtrlHandler(ConsoleCtrlHandler, TRUE);
 
   WSADATA winsock_data = {};

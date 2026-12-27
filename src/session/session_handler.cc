@@ -320,6 +320,9 @@ bool SessionHandler::ReloadAndWait(commands::Command* command) {
 }
 
 bool SessionHandler::ClearUserHistory(commands::Command* command) {
+  for (SessionElement& element : *session_map_) {
+    if (element.value) element.value->ClearNagamochiHistory();
+  }
   if (mitsume_worker_) mitsume_worker_->Reset();
   MOZC_VLOG(1) << "Clearing user history";
   engine_->ClearUserHistory();
@@ -327,6 +330,9 @@ bool SessionHandler::ClearUserHistory(commands::Command* command) {
 }
 
 bool SessionHandler::ClearUserPrediction(commands::Command* command) {
+  for (SessionElement& element : *session_map_) {
+    if (element.value) element.value->ClearNagamochiHistory();
+  }
   if (mitsume_worker_) mitsume_worker_->Reset();
   MOZC_VLOG(1) << "Clearing user prediction";
   engine_->ClearUserPrediction();

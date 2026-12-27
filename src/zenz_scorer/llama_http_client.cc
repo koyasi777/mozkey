@@ -1,4 +1,5 @@
 #include "zenz_scorer/llama_http_client.h"
+#include "zenz_scorer/nagamochi_prompt.h"
 
 #if defined(_WIN32)
 #error "llama_http_client.cc must not be built on Windows"
@@ -706,19 +707,26 @@ std::string CleanGeneratedText(std::string text, uint32_t max_output_chars) {
 }
 
 std::string BuildJsonBody(const LlamaHttpCompletionRequest& request,
-                          int n_predict) {
+                          int n_predict, const NagamochiRequest& state) {
   std::string body;
   body.reserve(request.prompt.size() + 512);
   body += "{";
-  body += "\"prompt\":\"";
-  body += JsonEscapeUtf8(request.prompt);
-  body += "\",";
+  if constexpr (nagamochi::kDesktop) {
+    const auto json =
+        NagamochiPromptJson(request.prompt, JsonEscapeUtf8, state.prepare());
+    if (json.empty()) return {};
+    body += "\"prompt\":" + json + ",";
+  } else {
+    body += "\"prompt\":\"" + JsonEscapeUtf8(request.prompt) + "\",";
+  }
   body += "\"n_predict\":" + std::to_string(n_predict) + ",";
   body += "\"temperature\":0.0,";
   body += "\"top_k\":1,";
   body += "\"top_p\":1.0,";
   body += "\"stream\":false,";
-  body += "\"cache_prompt\":true,";
+  if (nagamochi::kDesktop && request.history_scope) body += "\"id_slot\":0,";
+  body += (!nagamochi::kDesktop || state.reuse()) ? "\"cache_prompt\":true,"
+                                                  : "\"cache_prompt\":false,";
   body += "\"stop\":["
           "\"\\uee00\",\"\\uee01\",\"\\uee02\",\"\\uee03\","
           "\"\\uee04\",\"\\uee05\",\"\\uee06\",\"\\uee07\","
@@ -730,8 +738,9 @@ std::string BuildJsonBody(const LlamaHttpCompletionRequest& request,
 }
 
 std::string BuildHttpRequest(const LlamaHttpCompletionRequest& request,
-                             int n_predict) {
-  const std::string body = BuildJsonBody(request, n_predict);
+                             int n_predict, const NagamochiRequest& state) {
+  const std::string body = BuildJsonBody(request, n_predict, state);
+  if (body.empty()) return {};
   std::string output;
   output.reserve(body.size() + request.api_key.size() + 256);
   output += "POST /completion HTTP/1.1\r\n";
@@ -761,6 +770,9 @@ bool IsSafeApiKey(std::string_view api_key) {
 
 LlamaHttpCompletionResponse PostLlamaHttpCompletion(
     const LlamaHttpCompletionRequest& request) {
+  const NagamochiRequest state(request.slot, request.port,
+                               request.history_scope, request.prompt,
+                               request.prepare_history);
   if (request.port <= 0 || request.port > 65535) {
     return Error("invalid_port");
   }
@@ -822,7 +834,12 @@ LlamaHttpCompletionResponse PostLlamaHttpCompletion(
                                                  : Error(debug);
   }
 
-  const std::string http_request = BuildHttpRequest(request, n_predict);
+  const std::string http_request =
+      BuildHttpRequest(request, state.prepare() ? 0 : n_predict, state);
+  if (http_request.empty()) {
+    close_fd();
+    return Error("invalid_prompt");
+  }
   const IoResult write_result = WriteAll(fd, http_request, deadline, request.cancellation_fd);
   if (write_result == IoResult::kCancelled) {
     close_fd();
@@ -952,6 +969,14 @@ LlamaHttpCompletionResponse PostLlamaHttpCompletion(
 
   const std::string& response_body = parts.chunked ? chunked_body
                                                     : parts.body_prefix;
+  if (state.prepare()) {
+    const char* status = state.Prepared(response_body);
+    if (!status) return Error("prepare_failed");
+    return {LlamaHttpCompletionStatus::kOk, {}, status};
+  }
+  if (nagamochi::kDesktop && !NagamochiCompletionIsComplete(response_body)) {
+    return Error("incomplete_completion");
+  }
   std::string content;
   if (!ExtractJsonStringField(response_body, "content", &content)) {
     return Error("content_field_not_found");
@@ -964,7 +989,7 @@ LlamaHttpCompletionResponse PostLlamaHttpCompletion(
   LlamaHttpCompletionResponse response;
   response.status = LlamaHttpCompletionStatus::kOk;
   response.value = std::move(content);
-  response.debug = "ok";
+  response.debug = state.Completed(response_body);
   return response;
 }
 

@@ -1,0 +1,4 @@
+exports_files(
+    ["llama_runtime.lock.json"],
+    visibility = ["//win32/installer:__pkg__"],
+)

@@ -11,7 +11,7 @@ namespace {
 
 TEST(ZenzWireProtocolTest, ConstantsRemainStable) {
   EXPECT_EQ(kZenzWireMagic, 0x315A4E5A);
-  EXPECT_EQ(kZenzWireVersion, 1);
+  EXPECT_EQ(kZenzWireVersion, nagamochi::kDesktop ? 2 : 1);
   EXPECT_EQ(kZenzWireKindRequest, 1);
   EXPECT_EQ(kZenzWireKindResponse, 2);
   EXPECT_EQ(kZenzWireStatusOk, 0);
@@ -40,6 +40,17 @@ TEST(ZenzWireProtocolTest, ResponseHeaderLayoutRemainsStable) {
   EXPECT_EQ(offsetof(ZenzWireResponseHeader, latency_msec), 16);
   EXPECT_EQ(offsetof(ZenzWireResponseHeader, value_size), 20);
   EXPECT_EQ(offsetof(ZenzWireResponseHeader, debug_size), 24);
+}
+
+TEST(ZenzWireProtocolTest, ScopedRequestsAreDesktopOnly) {
+  EXPECT_EQ(RequestKind(0, false), kZenzWireKindRequest);
+  EXPECT_FALSE(HasHistoryScope(kZenzWireKindRequest));
+  EXPECT_FALSE(HasHistoryScope(kZenzWireKindResponse));
+  EXPECT_FALSE(HasHistoryScope(99));
+  EXPECT_EQ(RequestKind(1, false), nagamochi::kDesktop ? 3 : 1);
+  EXPECT_EQ(RequestKind(1, true), nagamochi::kDesktop ? 4 : 1);
+  EXPECT_EQ(HasHistoryScope(kZenzWireKindScoped), nagamochi::kDesktop);
+  EXPECT_EQ(HasHistoryScope(kZenzWireKindPrepare), nagamochi::kDesktop);
 }
 
 }  // namespace

@@ -18,6 +18,8 @@ struct PosixZenzRequest {
   // Server-owned connected peer; valid only during synchronous backend call.
   // Not part of the ZNZ1 wire protocol.  -1 disables cancellation.
   int peer_fd = -1;
+  uint64_t history_scope = 0;
+  bool prepare_history = false;
 };
 
 struct PosixZenzResponse {

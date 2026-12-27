@@ -9,7 +9,7 @@
     </message>
     <message>
         <source>ZenzConversion</source>
-        <translation>Zenz correction</translation>
+        <translation>AI correction</translation>
     </message>
     <message>
         <source>Conversion</source>
@@ -277,23 +277,23 @@
     </message>
     <message>
         <source>BlockVisibleZenzCorrection</source>
-        <translation>Block visible Zenz correction</translation>
+        <translation>Block visible AI correction</translation>
     </message>
     <message>
         <source>Return to Mozc conversion must be used alone.</source>
         <translation>Return to Mozc conversion must be used alone.</translation>
     </message>
     <message>
-        <source>Return to Mozc conversion or blocking Zenz must be used alone.</source>
-        <translation>Returning to Mozc conversion or blocking Zenz must be used alone.</translation>
+        <source>Use the return to Mozc or block AI correction command on its own.</source>
+        <translation>Use the return to Mozc or block AI correction command on its own.</translation>
     </message>
     <message>
         <source>ForceZenzLiveCorrection</source>
-        <translation>Run Zenz correction on uncommitted text</translation>
+        <translation>Run AI correction on uncommitted text</translation>
     </message>
     <message>
         <source>ForceZenzLiveCorrectionWithoutFeedback</source>
-        <translation>Run Zenz correction on uncommitted text (ignore feedback learning)</translation>
+        <translation>Run AI correction without model history or automatic feedback</translation>
     </message>
     <message>
         <source>Delay</source>
@@ -312,8 +312,8 @@
         <translation>Invalid command sequence</translation>
     </message>
     <message>
-        <source>Delay cannot be first; manual Zenz correction must be last.</source>
-        <translation>Delay cannot be first; manual Zenz correction must be last.</translation>
+        <source>Delay cannot be first. Manual AI correction must be last.</source>
+        <translation>Delay cannot be first. Manual AI correction must be last.</translation>
     </message>
 </context>
 </TS>

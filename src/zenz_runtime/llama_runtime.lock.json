@@ -1,12 +1,13 @@
 {
   "schema_version": 1,
   "model": {
-    "repository": "Miwa-Keita/zenz-v3.2-small-gguf",
-    "revision": "c67e03e07d215c869f591b274c1631170d3e11fe",
-    "remote_file": "ggml-model-Q5_K_M.gguf",
-    "file": "zenz-v3.2-small-Q5_K_M.gguf",
-    "windows_file": "src/win32/installer/zenz_runtime/models/zenz-v3.2-small-Q5_K_M.gguf",
-    "sha256": "29C223D4C23327B80FD13EBB5AB2555057A46317997D5DA391584FFBEF0DB673"
+    "repository": "Miwa-Keita/nagamochi-v1-stage2-gguf",
+    "revision": "f8c94fb3efe4915b21dddf8bdeafd3a27682d8d4",
+    "remote_file": "model-Q5_K_M.gguf",
+    "file": "nagamochi-v1-stage2-Q5_K_M.gguf",
+    "windows_file": "src/win32/installer/zenz_runtime/models/nagamochi-v1-stage2-Q5_K_M.gguf",
+    "size_bytes": 79340960,
+    "sha256": "BAC5D6A0E9DD3A110C51B242EB9239F278E1BF8A5747A8611DE8B0AF9743C05C"
   },
   "patches": {
     "tokenizer": {

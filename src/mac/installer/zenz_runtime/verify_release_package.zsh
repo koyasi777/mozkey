@@ -14,9 +14,9 @@ EXPECTED_PATCH_SHA="6db5c11b2da8415d6b37200ec6aa4f3fdcdde8efb1e7a71375fe331a7b0e
 EXPECTED_PATCHED_SOURCE_SHA="3a65249edbcaf4a21742e44f89a2be810a75e53c892bb5905e1a5dc71227184d"
 EXPECTED_DUAL_LIVENESS_PATCH_SHA="3267e978f61456c32dfb83b15bf0f3a75393c5f98c946ee7a2846f7121b36dda"
 EXPECTED_PATCHED_LLAMA_MAIN_SHA="2197ffc83775b865b97b35528a99f1daa692cf25eb4e952509e46e2cfebbf976"
-EXPECTED_MODEL_REPOSITORY="Miwa-Keita/zenz-v3.2-small-gguf"
-EXPECTED_MODEL_REVISION="c67e03e07d215c869f591b274c1631170d3e11fe"
-EXPECTED_MODEL_SHA="29c223d4c23327b80fd13ebb5ab2555057a46317997d5da391584ffbef0db673"
+EXPECTED_MODEL_REPOSITORY="Miwa-Keita/nagamochi-v1-stage2-gguf"
+EXPECTED_MODEL_REVISION="f8c94fb3efe4915b21dddf8bdeafd3a27682d8d4"
+EXPECTED_MODEL_SHA="bac5d6a0e9dd3a110c51b242eb9239f278e1bf8a5747a8611de8b0af9743c05c"
 EXPECTED_MINIMUM_MACOS="12.0"
 EXPECTED_ARCHITECTURES="x86_64,arm64"
 
@@ -27,9 +27,17 @@ builder="$script_dir/build_universal_runtime.zsh"
 pkg="${1:-}"
 output_root="${2:-}"
 
-if [[ -z "$pkg" ]]; then
+mode="${3:-}"
+
+if [[ "$output_root" == "--payload-only" && $# == 2 ]]; then
+  mode="$output_root"
+  output_root=""
+fi
+
+if (( $# > 3 )) || [[ -z "$pkg" || "$pkg" == --* || "$output_root" == --* ||
+    ( -n "$mode" && "$mode" != "--payload-only" ) ]]; then
   print -u2 -- "Usage:"
-  print -u2 -- "  $0 /path/to/Mozc.pkg [/path/to/audit-output]"
+  print -u2 -- "  $0 /path/to/Mozc.pkg [/path/to/audit-output] [--payload-only]"
   exit 2
 fi
 
@@ -108,7 +116,7 @@ extract_minos() {
 
       found && $1 == "minos" {
         print $2
-        exit
+        found = 0
       }
     '
 }
@@ -154,10 +162,8 @@ verify_system_only() {
       /usr/bin/otool \
         -arch "$arch" \
         -L "$binary" |
-        /usr/bin/awk 'NR > 1 {print $1}' |
-        /usr/bin/grep -Ev '^(/System/Library/|/usr/lib/)' ||
-        true
-    )"
+        /usr/bin/awk 'NR > 1 && $1 !~ /^\/(System\/Library|usr\/lib)\// {print $1}'
+    )" || die "Cannot inspect dynamic libraries: $label ($arch)"
 
     [[ -z "$unexpected" ]] || {
       print -u2 -- "Unexpected non-system dylibs in $label ($arch):"
@@ -208,7 +214,7 @@ runtime="$app/Contents/Resources/ZenzRuntime"
 llama="$runtime/llama-server"
 scorer="$runtime/mozc_zenz_scorer"
 guard="$runtime/mozc_zenz_guard"
-model="$runtime/models/zenz-v3.2-small-Q5_K_M.gguf"
+model="$runtime/models/nagamochi-v1-stage2-Q5_K_M.gguf"
 contract="$runtime/BUILD-CONTRACT.txt"
 license_dir="$runtime/licenses"
 
@@ -286,7 +292,7 @@ required_payload=(
   "$license_dir/Apache-2.0.txt"
   "$license_dir/llama.cpp-MIT.txt"
   "$license_dir/THIRD_PARTY_NOTICES.md"
-  "$license_dir/zenz-v3.2-small-gguf.txt"
+  "$license_dir/nagamochi-v1-stage2-gguf.txt"
 )
 
 for payload_file in "${required_payload[@]}"; do
@@ -297,6 +303,22 @@ for payload_file in "${required_payload[@]}"; do
 done
 
 echo
+# The other model may still exist in a local worktree. It must never
+# accompany nagamochi in the final package.
+models=( "$runtime"/models/*(DN) )
+(( ${#models[@]} == 1 )) && [[ "${models[1]}" == "$model" && ! -L "$model" ]] ||
+  die "Expected only the nagamochi model in the packaged models directory"
+old_notices=( "$license_dir"/zenz-v*-gguf.txt(N) )
+(( ${#old_notices[@]} == 0 )) ||
+  die "Legacy Zenz model notice in the packaged runtime"
+
+if [[ "$mode" == "--payload-only" ]]; then
+  preinstalls=( "$expanded"/**/preinstall(N) )
+  (( ${#preinstalls[@]} == 1 )) &&
+    /usr/bin/cmp -s "${preinstalls[1]}" "$src_root/mac/preflight_mozkey_stage1.sh" ||
+    die "Expected the guarded, non-installable stage-1 preinstall"
+fi
+
 echo "===== VERIFY EMBEDDED BUILD CONTRACT ====="
 
 [[ -f "$builder" ]] ||
@@ -374,6 +396,9 @@ signing="$(contract_value "$contract" signing)"
 [[ "$model_revision" == "$EXPECTED_MODEL_REVISION" ]] ||
   die "Unexpected model revision"
 
+[[ "$(contract_value "$contract" model_output_file)" == "${model:t}" ]] ||
+  die "Unexpected model output filename in contract"
+
 [[ "$contract_model_sha" == "$EXPECTED_MODEL_SHA" ]] ||
   die "Unexpected model SHA in contract"
 
@@ -416,7 +441,7 @@ for license_name in \
   Apache-2.0.txt \
   llama.cpp-MIT.txt \
   THIRD_PARTY_NOTICES.md \
-  zenz-v3.2-small-gguf.txt; do
+  nagamochi-v1-stage2-gguf.txt; do
 
   source_license="$script_dir/licenses/$license_name"
   payload_license="$license_dir/$license_name"
@@ -528,6 +553,16 @@ echo "===== VERIFY NESTED CODESIGN ====="
 
 echo "Nested codesign = PASS"
 
+# Stop before building a probe or opening the per-user scorer socket.
+if [[ "$mode" == "--payload-only" ]]; then
+  {
+    echo "Package SHA256 = $pkg_sha"
+    echo "Model SHA256 = $actual_model_sha"
+    echo "MOZKEY_NAGAMOCHI_PKG_PAYLOAD=PASS Guard=STAGE1 Native=SKIP"
+  } | /usr/bin/tee "$output_root/payload-audit.txt"
+  exit 0
+fi
+
 echo
 echo "===== BUILD NATIVE PACKAGE PROBE ====="
 
@@ -619,7 +654,7 @@ echo
 echo "===== WRITE VERIFIER AUDIT ====="
 
 {
-  echo "===== MOZKEY macOS ZENZ FINAL PACKAGE VERIFICATION ====="
+  echo "===== MOZKEY macOS nagamochi FINAL PACKAGE VERIFICATION ====="
   echo "Timestamp = $(date '+%Y-%m-%d %H:%M:%S %z')"
   echo "Package = $pkg"
   echo "Package SHA256 = $pkg_sha"
