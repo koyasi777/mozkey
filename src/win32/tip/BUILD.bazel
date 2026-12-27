@@ -150,6 +150,26 @@ mozc_win32_cc_prod_binary(
     ],
 )
 
+# This smoke test requires an installed Mozkey TSF profile.
+mozc_win32_cc_prod_binary(
+    name = "tsf_context_initialization_smoke_x64",
+    srcs = ["tsf_context_initialization_smoke.cc"],
+    executable_name_map = {"Mozc": "tsf_context_initialization_smoke_x64.exe"},
+    linkopts = [
+        "ole32.lib",
+        "oleaut32.lib",
+        "user32.lib",
+        "uuid.lib",
+    ],
+    platform = "//:windows-x86_64",
+    static_crt = True,
+    tags = MOZC_TAGS.WIN_ONLY + ["manual"],
+    target_compatible_with = ["@platforms//os:windows"],
+    deps = [
+        "//win32/base:tsf_profile",
+    ],
+)
+
 mozc_win32_cc_prod_binary(
     name = "tsf_application_host_smoke_arm64",
     srcs = ["tsf_application_host_smoke.cc"],
