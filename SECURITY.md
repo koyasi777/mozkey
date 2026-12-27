@@ -32,6 +32,13 @@ Use synthetic input. Do not include real passwords, API keys, personal data,
 private input history, or unrelated confidential information.
 Only test systems and data you own or are authorized to test.
 
+For Windows input or recovery issues, describe the input mode, the operation
+and the observed error using synthetic examples. Older `query_of_death.log`
+files can contain real input. Keep raw logs, profiles, dumps, candidate text,
+reference text and personal paths out of reports. See the
+[Windows security regression checks](docs/security/windows_security_checks.md)
+for the limits of diagnostic filtering.
+
 ### Scope and handling
 
 Reports may concern privilege escalation, sandbox or IPC boundary violations,
@@ -80,6 +87,13 @@ vulnerabilities exist.
 検証には合成データを使用し、実際のパスワード、API キー、個人情報、非公開の
 入力履歴、無関係な機密情報などを含めないでください。検証は自身が所有するか、
 明示的な許可を得たシステムおよびデータに限ってください。
+
+Windows での入力やセッション復旧の問題は、架空の入力例を使い、入力モード・
+操作・エラー内容をお知らせください。旧版の `query_of_death.log` には実際の入力が
+残っている可能性があります。ログの原本、プロファイル、ダンプ、実際の候補や
+参考文、個人を特定できるパスは添付しないでください。診断ログで本文を
+省く範囲は [Windows のセキュリティ検証手順](docs/security/windows_security_checks.md)
+を参照してください。
 
 ### 報告対象と対応方針
 

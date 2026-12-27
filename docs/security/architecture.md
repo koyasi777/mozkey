@@ -2,10 +2,12 @@
 
 ## Status and scope
 
-This is a source-level architecture baseline at
-`fa90baa67fa5429625a4da824f9ac4e2ab379aac` (2026-12-07). It describes
-selected Windows, macOS and Linux paths; it is not a certification of the
-installed release. Android and other integrations require separate review.
+The original cross-platform baseline was
+`fa90baa67fa5429625a4da824f9ac4e2ab379aac` (2026-12-07). This document
+also covers selected Windows OSS changes in this tree. The descriptions
+reflect source code. Installed releases, Android and other integrations
+require separate verification.
+
 The source references are navigation aids, not a complete call graph.
 Normative requirements are in [invariants.md](invariants.md); assumptions and
 adversaries are in [threat_model.md](threat_model.md). Existing offline
@@ -13,10 +15,17 @@ contracts and release checks remain applicable.
 
 ## Runtime boundaries
 
+The Windows and macOS builds here use nagamochi for AI correction.
+The scorer, configuration and transport still use Zenz names in the source.
+The model is identified in `src/zenz_runtime/llama_runtime.lock.json`.
+Mitsume scores candidates through a separate worker. Permission to request
+one operation does not imply permission to request the other.
+
 | Boundary | Source-level design | Verification still required |
 | --- | --- | --- |
 | Windows host / TIP | TSF DLL executes in the host's process; input, context and UI callbacks cross the application boundary. Conventional renderer and immersive in-process renderer are distinct paths. | Actual tokens, desktops, AppContainer/LPAC compatibility, message and tool-launch authorization. |
 | Windows client / converter | Named-pipe IPC; the regular launcher requests a non-admin primary token, restricted impersonation token, low integrity and job restrictions. | All launch paths, effective tokens, installed ACLs, IPC peer verification and failure behavior. |
+| Windows converter / Mitsume | For eligible requests the converter sends filtered left context and candidate strings over inherited pipe handles. It assigns the suspended worker to a kill-on-close job before resuming it. | Effective permissions, inherited handles, model identity, scoring and cleanup after owner exit. |
 | Windows converter / Zenz | Separate scorer process; named-pipe transport, server process/session/user/image checks before transmitting requests. | Effective token/job inheritance, endpoint permissions, impersonation policy and lifecycle on supported architectures. |
 | macOS application / IME | InputMethodKit controller in the input method process; client calls acquire context. Secure Event Input is mapped to the password context and suppresses surrounding-text acquisition in the key path. | All input paths, focus transitions, applications with incomplete secure-input signaling. |
 | macOS IME / converter and renderer | Mach IPC with named services declared by the converter and renderer LaunchAgents. This is not Windows named-pipe IPC. | Launch domains, service identity, installed ownership and actual message/peer authorization. |
@@ -34,6 +43,9 @@ contracts and release checks remain applicable.
 - Windows privilege/IPC: `src/base/run_level.cc`,
   `src/base/win32/win_sandbox.cc`, `src/client/server_launcher.cc`,
   `src/ipc/win32_ipc.cc`, `src/ipc/ipc_path_manager.cc`.
+- Mitsume request selection, framing and Windows launch are in
+  `src/session/session.cc`, `src/mitsume/protocol.cc` and
+  `src/mitsume/nano_win.cc`.
 - macOS: `src/mac/mozc_imk_input_controller.mm`,
   `src/ipc/mach_ipc.cc`, `src/mac/installer/LaunchAgents/`.
 - Linux: `src/unix/ibus/mozc_engine.cc`, `src/ipc/unix_ipc.cc`.
@@ -55,11 +67,15 @@ The following meanings must remain distinct. They describe intended behavior
 and selected existing checks, not exhaustive end-to-end verification.
 
 - Normal input: conversion and personalization follow user settings.
-- Windows `IS_PRIVATE`: a learning-policy signal, not a text-access restriction;
-  current design permits context and reuse of existing Zenz feedback, but
-  disallows new persistent Zenz learning observations from private input.
+- Windows `IS_PRIVATE` can still allow context and reuse of existing Zenz
+  feedback. It suppresses new persistent Zenz learning, use of nagamochi
+  history and reference text, and Mitsume scoring requests. The session
+  invalidates the history reuse scope. Earlier ordinary entries can remain
+  available to a later eligible composition.
 - Incognito: must not read or write persistent Zenz observations. Verify all
-  ordinary Mozc personalization paths separately.
+  ordinary Mozc personalization paths separately. Incognito mode also
+  suppresses new Mitsume scoring requests, temporary nagamochi history
+  and saved reference text. Eligible corrections can still run locally.
 - Password: do not acquire surrounding text or send password preedit to Zenz;
   do not persist learning. Secure Event Input on macOS is a signal used to
   select this context. OS/application signals may be incomplete.
@@ -67,6 +83,19 @@ and selected existing checks, not exhaustive end-to-end verification.
 See `src/session/session.cc` (personalization policy, manual correction) and
 `src/win32/tip/tip_keyevent_handler.cc` (context propagation). Test transitions
 and pending asynchronous requests, not just individual static flags.
+
+## Recovery and diagnostics
+
+The Windows OSS client keeps recent inputs in memory for session recovery.
+In `src/client/client.cc`, `DumpHistorySnapshot` leaves the filesystem
+untouched and `DumpQueryOfDeath` still clears the replay history. Client
+request and response logs retain command and error categories. The shared
+Session and Renderer paths also omit command bodies from the corresponding
+logs on other platforms. The snapshot change applies only to Windows OSS.
+
+The [Windows replay tests](windows_security_checks.md) use synthetic
+inputs and a temporary profile. Installed logging, crash dumps and the
+retention of any older snapshots require separate review.
 
 ## Offline and supply-chain contracts
 

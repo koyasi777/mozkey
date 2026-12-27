@@ -53,6 +53,25 @@ signals are not a reliable universal detector of sensitive text.
 | Denial of service | Parsing, blocking I/O, inference, worker lifecycle | Size/time bounds, cancellation, restart and noninterference tests. |
 | Supply-chain compromise | Dependencies, CI, signing, release | Immutable identities, least privilege, exact artifact verification. |
 
+### Windows recovery and delayed work
+
+A diagnostic dump during session recovery could expose recent input and
+context. Exercise replay failure with both retry outcomes. Check that the
+client creates no snapshot and leaves any existing snapshot unchanged.
+Verify that a successful retry returns the committed text. Use synthetic
+markers with logging enabled.
+
+A focus change can leave the same reading in a different field. Check the
+input scope and request generation before accepting delayed results. Test
+both cancellation before submission and rejection after submission. Once a
+worker has received text, discarding its response cannot retract that text.
+Treat candidate strings as sensitive even when the worker has no direct
+access to the dictionary.
+
+The [Windows regression checks](windows_security_checks.md) cover selected
+transitions with synthetic data. Live host signals, worker access rights
+and installed storage behavior require independent observations.
+
 ## Review and disclosure
 
 Evaluate reachability, attacker prerequisites, trust-boundary crossing, impact,

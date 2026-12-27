@@ -4,14 +4,13 @@
 
 This fork is designed to operate as an offline Japanese IME.
 
-Mozc runtime processes should not initiate Internet communication during normal
-IME operation.
+This policy covers the installed IME, its optional workers and the libraries
+they load. Each release needs [evidence for the exact package](release_checklist.md).
 
 ## Runtime network policy
 
-Mozc runtime binaries must not initiate outbound Internet communication.
-
-This includes:
+IME components must not initiate outbound Internet communication. Prohibited
+activities include the following.
 
 - cloud conversion
 - usage statistics upload
@@ -25,32 +24,31 @@ This includes:
 
 ## Local-only design
 
-This fork uses local resources for normal IME operation:
+Normal IME operation uses local resources.
 
 - local system dictionary
 - local user dictionary
 - local user history
 - local settings
-- bundled local Zenz scorer, runtime, and model when Zenz support is included
+- bundled Mitsume worker and local model when enabled
+- bundled Zenz scorer, llama runtime and local nagamochi model when enabled
 
 Input text is processed locally.
 
-For Windows Zenz-bundled builds, local Zenz correction is performed through
-`mozc_zenz_scorer.exe`, the bundled `llama-server.exe`, and the bundled local
-GGUF model. The scorer-to-runtime transport is localhost-only and must be bound
-to `127.0.0.1`.
+On Windows, Mitsume exchanges requests and scores over inherited standard
+streams. The server can send permitted context and candidate text to the worker.
+Test the privacy decisions before dispatch and when accepting a result.
 
-The Zenz localhost transport must not rely on a fixed public-facing endpoint.
-The scorer chooses a random high port for `llama-server.exe` and protects
-completion requests with a random API key. Generated port and API key values
-must not be written to DebugView logs.
+For Windows Zenz builds, the scorer launches the bundled `llama-server.exe`
+with a local GGUF model. The scorer asks Windows for a port by temporarily
+binding to `127.0.0.1:0`. Verify that the scorer's own child listens only on
+`127.0.0.1` and that authenticated inference succeeds.
 
-The API key is a defense-in-depth measure for stale, accidental, or mismatched
-localhost endpoints. It is passed to `llama-server.exe` through the command line
-because that is the interface exposed by llama.cpp server. Therefore it should
-not be treated as a strong secret against same-user local malware. The primary
-boundary is that the server is bound to `127.0.0.1`, uses a random high port, and
-is launched and managed by `mozc_zenz_scorer.exe`.
+The scorer generates a random API key for local requests. It passes the key
+on the child command line, which limits protection against other processes
+with access to that command line. The scorer's diagnostic output can include
+the selected port and the key length. Keep the key, authorization headers,
+command line, input and model output out of audit records.
 
 ## macOS offline verification
 
@@ -58,12 +56,12 @@ For macOS Zenz-bundled builds, Mozc communicates with its scorer through a
 private, per-user Unix-domain socket. The scorer-to-`llama-server` connection
 is authenticated and bound to randomized localhost (`127.0.0.1`) transport.
 
-The macOS-specific checks include:
+The macOS checks cover three areas.
 
 - `python3 tools/check_macos_offline_source.py` for selected macOS/shared
-  runtime source contracts;
+  runtime source contracts.
 - `python3 -m unittest discover -s tools/tests -p 'test_macos_offline_audit.py' -v`
-  for the guard's regression cases;
+  for the guard's regression cases.
 - `src/mac/installer/zenz_runtime/verify_release_package.zsh` for the final
   unpacked PKG, including a native scorer inference probe and sampled `ps` /
   `lsof` socket audit of the scorer and descendants.
@@ -87,70 +85,57 @@ The default `StatsConfigUtil` implementation is fixed to the null implementation
 in this fork. Usage statistics cannot be enabled through the normal runtime
 path.
 
-## Source checks
+## Windows source and binary checks
 
-Obvious runtime networking APIs are rejected by:
+Use Python 3.11 or later from the repository root. The source check looks
+for selected network API names in the configured source directories.
+A source root with no eligible files fails the check.
+The two generic binary checks search for `mozc*` and `mozkey_*` EXE and DLL
+files and skip paths inside `.runfiles` directories. Use `--require-targets` so an empty search
+fails. Without it an empty search reports a skip and exits successfully.
 
 ```powershell
 python tools\check_no_network_symbols.py
+python tools\check_no_network_imports.py --require-targets --root src\bazel-bin
+python tools\check_no_network_strings.py --require-targets --root src\bazel-bin
 ```
 
-## Binary import checks
+The import check reads ordinary imports and RVA-based delay imports.
+Only `mozc_zenz_scorer.exe` and `mozkey_zenz_scorer.exe` have allowances
+for `winhttp.dll` and `ws2_32.dll` for the local transport. Check the actual
+image, model, listener and connections independently. The release scorer
+must ignore runtime and model path overrides.
 
-Windows release binaries should be checked so that Mozc core runtime executables
-do not import common networking DLLs such as:
+The string check searches ASCII and both alignments of UTF-16LE. A match
+for a prohibited marker such as `telemetry` fails the check. Matches for
+`http://`, `https://`, `googleapis.com` and `usage_stats` require review.
+A static hit alone cannot establish that a process sent data.
 
-- ws2_32.dll
-- winhttp.dll
-- wininet.dll
-- urlmon.dll
-- webio.dll
-- dnsapi.dll
+## Dedicated Windows product review
 
-`mozc_zenz_scorer.exe` is a narrow local-only exception. It may import
-`winhttp.dll` to request inference from the bundled `llama-server.exe` on
-`127.0.0.1`, and `ws2_32.dll` to bind `127.0.0.1:0` temporarily for selecting
-a non-fixed loopback port. These exceptions apply only to the scorer; all
-other prohibited DLLs remain denied, including those imported by other Mozc
-runtime binaries. The scorer must not contact external hosts, accept a
-release-build environment override for runtime/model paths, or expose the
-inference endpoint externally. DLL import checks alone cannot prove this:
-the installed-MSI native ARM64 loopback and connection audits remain required.
+Generic discovery omits `llama-server.exe` and libraries such as Qt and
+the Visual C++ runtime. Compare every shipped file with the expected
+inventory. Verify the bundled llama binary for the target architecture and
+the model against `src/zenz_runtime/llama_runtime.lock.json`.
 
-The check is implemented by:
+For the supported x64 development layout, follow the
+[Windows regression checks](windows_security_checks.md). The dedicated
+checker reads saved MSI tables, blocked package hashes and staged files.
+It checks all expected EXE and DLL roles, including the 32-bit TIP. For
+the exact pinned x64 llama binary, it reports network imports separately
+and still applies the marker check. Qt and CRT files retain the ordinary
+rules. The checker stops at the first failure. Keep any unexamined roles
+open and record the exact file digest, finding and review outcome.
 
-```powershell
-python tools\check_no_network_imports.py --root src\bazel-bin
-```
-
-For release validation, the installed or MSI-extracted runtime binaries should
-also be checked.
-
-## Binary string checks
-
-Windows release binaries should be checked so that Mozc runtime executables do
-not contain hard-deny telemetry, updater, crash-upload, or usage-statistics
-markers.
-
-Generic URL-like markers such as `http://`, `https://`, `googleapis.com`, and
-protobuf field names such as `usage_stats` are reported for audit. They are not
-treated as hard failures by themselves.
-
-The check is implemented by:
-
-```powershell
-python tools\check_no_network_strings.py --root src\bazel-bin
-```
-
-For release validation, run the same check against installed or MSI-extracted
-runtime binaries.
+An incomplete result blocks acceptance of that check. A match covers
+the recorded layout and staged bytes only. Cabinet contents, provenance,
+installed files and runtime behavior need independent verification.
+Development packages remain blocked from installation and release.
 
 ## Windows Firewall hardening
 
-The Windows installer adds outbound Windows Firewall block rules for Mozc
-runtime executables as an additional offline hardening layer.
-
-The rules target Mozc executable files such as:
+The existing Mozc OSS installer requests outbound block rules for these
+executables.
 
 - mozc_server.exe
 - mozc_tool.exe
@@ -160,65 +145,50 @@ The rules target Mozc executable files such as:
 - mozc_zenz_scorer.exe
 - llama-server.exe
 
-The rules are outbound-only. They are removed during uninstall. Firewall rule
-creation and removal are best-effort operations; installation and uninstall do
-not fail solely because local policy rejects firewall changes.
+The installer attempts to remove the rules during uninstall. Both operations
+are best effort. Local policy can reject changes without failing the MSI.
+Check the effective rules and actual paths for the selected package.
+Review additional executables, including any Mitsume worker, separately.
+The dedicated development checker only proposes executable targets and
+makes no firewall changes.
 
-The native ARM64 installed-MSI CI gate verifies all seven rules against the
-actual installed executable paths. With the rules enabled, the scorer-to-llama
+The native ARM64 installed-MSI job in `.github/workflows/windows.yaml` checks
+all seven rules against the actual installed executable paths. With the rules
+enabled, the scorer-to-llama
 localhost E2E gate must still pass, scorer-owned `llama-server.exe` must listen
 on loopback only, and the Zenz scorer / llama processes must have no
 non-loopback TCP connection during the audit. The same gate verifies that
 uninstall removes the rules.
 
-The TIP DLL is not managed by a firewall rule because Windows Firewall program
-rules are executable-oriented. Instead, TIP DLL network capability is checked by
-source, import, and string audits.
+The TIP DLL runs in its host. Program rules for Mozc executables do not
+cover the host. Check the TIP and its loaded dependencies separately and
+distinguish the host's own traffic during runtime observation.
 
 ## Runtime checks
 
-Before publishing a release, install the MSI in a clean Windows VM and confirm
-that no Mozc core runtime process initiates outbound communication during normal
-IME operation.
+In a clean Windows VM, use the exact installable release candidate and
+synthetic input. Compare installed files with the reviewed inventory.
+Exercise ordinary conversion, settings, dictionaries, learning and every
+included AI path. Confirm actual scoring, recovery when a worker is
+unavailable and continued operation with external networking disabled.
 
-For Zenz-bundled builds, also confirm that `llama-server.exe` listens only on
-`127.0.0.1`, uses a non-fixed random high port, and does not expose an external
-interface.
-
-```powershell
-Get-Process llama-server -ErrorAction SilentlyContinue |
-  ForEach-Object {
-    Get-NetTCPConnection -OwningProcess $_.Id -State Listen |
-      Select-Object LocalAddress, LocalPort, OwningProcess
-  }
-```
-
-Expected result:
-
-```text
-LocalAddress: 127.0.0.1
-LocalPort: not 18080
-```
-
-Recommended tools:
-
-- Windows Defender Firewall log
-- Resource Monitor
-- Process Monitor
-- pktmon
-- Wireshark
+Observe process ownership, listeners and connections during each scenario.
+Check for external traffic independently of the disconnected test. A
+single socket snapshot can miss short-lived activity. Record the scope,
+results and remaining gaps as described in the [checklist](release_checklist.md).
 
 ## Build-time network access
 
-Building from source may require network access to download build dependencies.
-
-This is separate from runtime behavior of the installed IME.
+Builds may download dependencies and models. Document these downloads
+separately from the installed IME tests.
 
 ## Local data protection
 
-Offline operation means that the IME does not send input data to external
-servers.
+Dictionaries, history and settings can persist locally. Verify profile access
+controls and use OS disk encryption such as BitLocker for protection at rest.
+Disk encryption alone does not isolate processes in an active user session.
 
-Local data protection is a separate concern. User dictionary, user history, and
-settings are stored on the local machine. Users who need stronger local data
-protection should enable OS-level disk encryption such as BitLocker.
+The Windows OSS client keeps recovery history in memory and skips writing
+playback snapshots. Existing snapshots remain on disk. Test failure and retry paths
+with synthetic markers and logging enabled. Check diagnostics for raw input,
+context, candidates and results. Keep raw logs and dumps out of shared evidence.
