@@ -6,6 +6,7 @@
 #include <QAbstractItemModel>
 #include <QKeyEvent>
 #include <QMouseEvent>
+#include <QPersistentModelIndex>
 #include <QWidget>
 
 #include "gui/config_dialog/command_sequence_editor_dialog.h"
@@ -84,6 +85,8 @@ bool CommandSequenceDelegate::OpenCommandSequenceEditor(
     return false;
   }
 
+  // The modal dialog runs a nested event loop. Follow the original cell.
+  const QPersistentModelIndex target(index);
   QString raw_sequence = index.data(Qt::UserRole).toString();
   if (raw_sequence.isEmpty()) {
     raw_sequence = index.data(Qt::EditRole).toString();
@@ -96,12 +99,13 @@ bool CommandSequenceDelegate::OpenCommandSequenceEditor(
     return true;
   }
 
-  const QString new_raw_sequence = dialog.command_sequence();
-  const QString new_display_text = dialog.display_text();
-
-  model->setData(index, new_display_text, Qt::EditRole);
-  model->setData(index, new_raw_sequence, Qt::UserRole);
-  return true;
+  if (!target.isValid() || target.model() != model) {
+    return true;
+  }
+  // QTableWidget may move the row as soon as the display text changes.
+  // Publish both roles together so sorting and observers see one edit.
+  return model->setItemData(target, {{Qt::EditRole, dialog.display_text()},
+                                     {Qt::UserRole, dialog.command_sequence()}});
 }
 
 }  // namespace gui

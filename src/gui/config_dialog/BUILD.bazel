@@ -395,3 +395,20 @@ mozc_macos_qt_application(
     ],
     deps = [":config_dialog_main_lib"],
 )
+
+# Requires the desktop Qt runtime and a QPA platform plugin.
+mozc_cc_test(
+    name = "keymap_sorting_test",
+    size = "small",
+    srcs = ["keymap_sorting_test.cc"],
+    tags = ["manual"],
+    deps = [
+        ":config_dialog",
+        "//base:config_file_stream",
+        "//base:system_util",
+        "//composer:key_parser",
+        "//protocol:commands_cc_proto",
+        "//protocol:config_cc_proto",
+        "//session:keymap",
+    ],
+)
