@@ -1,5 +1,4 @@
-# The worker is built for the development machine. Never add staged assets
-# to a regular or Zenz-only build just because they exist on disk.
+# Keep staged assets out of regular and Zenz-only builds.
 config_setting(
     name = "enabled",
     constraint_values = ["@platforms//os:macos"],
@@ -13,13 +12,23 @@ config_setting(
     ],
 )
 
+# The Universal worker contains KleidiAI even in an Intel resource split.
+config_setting(
+    name = "universal_intel",
+    constraint_values = ["@platforms//cpu:x86_64"],
+    define_values = {"mozkey_mitsume_universal": "1"},
+)
+
+_KLEIDIAI_LICENSES = [
+    "licenses/kleidiai-Apache-2.0.txt",
+    "licenses/kleidiai-BSD-3-Clause.txt",
+]
+
 filegroup(
     name = "cpu_licenses",
     srcs = select({
-        "@platforms//cpu:aarch64": [
-            "licenses/kleidiai-Apache-2.0.txt",
-            "licenses/kleidiai-BSD-3-Clause.txt",
-        ],
+        ":universal_intel": _KLEIDIAI_LICENSES,
+        "@platforms//cpu:aarch64": _KLEIDIAI_LICENSES,
         "//conditions:default": [],
     }),
     tags = ["manual"],

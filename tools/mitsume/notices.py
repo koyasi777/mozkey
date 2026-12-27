@@ -97,7 +97,8 @@ def render(src, engine, ggml, nano, medium=None, *, packed=False):
         conversion = (
             "Modified by Mozkey contributors. Pruner omitted, 96 CharLM matrices "
             "converted to block-64 INT8 with F16 maxima (mozkey-direct-q8-b64-v1). "
-            "Added loader to mitsume-ggml/cpp/direct_charlm_sme2.hpp. "
+            "Added loaders to mitsume-ggml/cpp/direct_charlm_sme2.hpp and "
+            "mitsume-ggml/cpp/ggml_charlm.cpp. "
             "Config and vocabulary unchanged. " if packed else
             "Original weights, config and vocabulary. Q8_0 at load time. "
         )

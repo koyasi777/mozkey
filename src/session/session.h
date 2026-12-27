@@ -681,7 +681,6 @@ class Session {
 
   struct LiveConversionUndoState {
     LivePreeditPrefix previous_prefix;
-    bool mitsume_preview = false;
     std::string pending_key;
     commands::Input pending_input;
     std::optional<PendingLiveConversionPresentation> pending_presentation;

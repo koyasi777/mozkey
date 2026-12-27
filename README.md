@@ -725,9 +725,14 @@ Windows / macOS では、通常の Mozc ライブ変換結果の各文節を細�
 
 この一般設定はライブ変換がOFFの場合だけ適用されます。Space以外のキーに通常変換を割り当てている場合も、keymapで`Convert`に解決された初回の変換操作で同じように適用されます。ライブ変換がONの場合は、通常のライブ変換から候補選択への移行を優先します。ただし、**「郵便番号変換」ONかつ単独の7桁（またはハイフン付き7桁）の郵便番号を明示変換する場合**は、この一般設定とは独立して初回の候補ウィンドウを表示する特例があります。一般設定を無効化すると、郵便番号以外のライブ変換OFF時の表示タイミングを従来どおりに戻せます。
 
-### Mitsume による文脈判断（Windows x64・macOS 開発版）
+### Mitsume による文脈判断（Windows・macOS 開発版）
 
-**Mitsume 同梱の開発版で利用できます。** 採点は端末内で行います。標準の MSI と PKG にはモデルと採点用プログラムを同梱していません。
+**Mitsume 同梱の開発版で利用できます。** 採点は端末内で行います。標準の MSI と PKG には Mitsume のモデルと採点用プログラムを同梱していません。
+
+- **Windows** では x64 用、ARM64 用、ユニバーサル MSI をビルドできます。ユニバーサル版は x64 の変換サーバーから、OS のアーキテクチャに合う採点用プログラムを起動します。
+- **macOS** では Apple Silicon 用、Intel 用、両方に対応する Universal PKG をビルドできます。
+
+Windows x64 と Apple Silicon（M1）で採点の動作を確認しました。Windows ARM64 と Intel Mac では実機での変換をまだ確認していません。各プラットフォームの軽量版は同じ量子化済み Medium モデルを使います。
 
 同梱版では「入力補助」の「Mitsume で Mozc の文脈判断を強化する」が初期設定でオンです。両モデル同梱版では、右側のプルダウンで **Nano（速度優先）** と **Medium（精度優先）** を切り替えられます。初期値は Medium です。Nano のみの同梱版では Nano を使います。旧版でオフにした設定が保存されていない場合は、更新後に再度オフにしてください。
 
@@ -753,7 +758,7 @@ Medium の最終結果が期限に間に合わない場合は、先に届いた�
 
 Zenz ライブ補正は個別に設定できます。両方を有効にすると、Mitsume の評価を反映した初回変換結果も Zenz の補正対象になります。確定時の学習には従来の Mozc の仕組みを使います。
 
-[macOS でのビルドと確認](docs/design_doc/mitsume_unified_ranking.md#macos) ・ [候補の選び方、学習履歴の扱い、非同期処理の設計](docs/design_doc/mitsume_unified_ranking.md)
+[Windows での同梱](docs/design_doc/mitsume_unified_ranking.md#windows-での同梱) ・ [macOS でのビルドと確認](docs/design_doc/mitsume_unified_ranking.md#macos) ・ [候補の選び方、学習履歴の扱い、非同期処理の設計](docs/design_doc/mitsume_unified_ranking.md)
 
 ### Zenz ライブ補正
 
@@ -2239,9 +2244,14 @@ Disabling **Postal code conversion** disables the hyphenless address alias and i
 
 The separate setting to show the candidate window on the first conversion normally applies when live conversion is OFF. Standalone postal codes are an exception: when live conversion and postal code conversion are ON, an explicit first conversion can open the candidate window independently of that setting.
 
-### Contextual ranking with Mitsume (Windows x64 and macOS development builds)
+### Contextual ranking with Mitsume (Windows and macOS development builds)
 
-**Requires a development build that includes Mitsume.** Scoring runs on your device. The standard MSI and PKG omit the models and scoring worker.
+**Requires a development build that includes Mitsume.** Scoring runs on your device. The standard MSI and PKG omit the Mitsume models and scoring worker.
+
+- **Windows** builds can target x64, ARM64, or both in a universal MSI. In the universal build, the x64 conversion server starts the scoring worker for the native OS architecture.
+- **macOS** builds can target Apple silicon, Intel, or both in a Universal PKG.
+
+We have tested scoring on Windows x64 and Apple silicon (M1). Conversion on Windows ARM64 and Intel Mac hardware remains unverified. The compact builds share the same prequantized Medium model across platforms.
 
 These development builds enable “Use Mitsume to improve how Mozc interprets context” by default in the input assistance settings. If both models are bundled, use the drop-down menu to the right of the checkbox to choose **Nano (faster)** or **Medium (higher accuracy)**. Medium is the default when both are available. Nano-only builds use Nano. If an earlier version did not save your choice to turn Mitsume off, turn it off again after upgrading.
 
@@ -2267,7 +2277,7 @@ If Medium misses the deadline for its final scores, Mozc uses the forward scores
 
 Zenz live correction has its own setting. With both features enabled, Zenz can refine the initial result ranked by Mitsume. Mozc handles learning when you commit a selection.
 
-[Ranking, history protection, and asynchronous processing (Japanese)](docs/design_doc/mitsume_unified_ranking.md)
+[Windows packaging](docs/design_doc/mitsume_unified_ranking.md#windows-での同梱) · [macOS build and verification](docs/design_doc/mitsume_unified_ranking.md#macos) · [Ranking, history protection, and asynchronous processing](docs/design_doc/mitsume_unified_ranking.md) (all in Japanese)
 
 ### Zenz live correction
 

@@ -15,6 +15,7 @@ import xml.etree.ElementTree as ET
 
 from stage_macos import STAGE, digest, mw, require, validate_assets
 
+INSTALLED_APP = Path("/Library/Input Methods/Mozc.app")
 ZENZ_MODEL = "models/zenz-v3.2-small-Q5_K_M.gguf"
 
 
@@ -29,17 +30,50 @@ def architectures(binary):
 
 
 def identity(binary):
-    # Codesigning changes file bytes. The linker's Mach-O UUID must remain
-    # the same from staging through final signing and extraction.
-    load_commands = subprocess.check_output(["/usr/bin/otool", "-l", str(binary)], text=True)
-    uuids = re.findall(r"^\s*uuid ([0-9a-fA-F-]{36})$", load_commands, re.M)
-    require(len(uuids) == 1, "Expected one native Mach-O UUID")
-    return uuids[0]
+    # Signing can change bytes and lipo may reorder slices. Compare by CPU.
+    cpus = sorted(architectures(binary))
+    require(cpus in (["arm64"], ["x86_64"], ["arm64", "x86_64"]) and
+            platform.machine() in cpus, f"Unexpected worker architectures: {cpus}")
+    uuids = {}
+    for cpu in cpus:
+        commands = subprocess.check_output(
+            ["/usr/bin/otool", "-arch", cpu, "-l", str(binary)], text=True)
+        found = re.findall(r"^\s*uuid ([0-9a-fA-F-]{36})$", commands, re.M)
+        require(len(found) == 1, f"Expected one Mach-O UUID for {cpu}")
+        uuids[cpu] = found[0]
+    return uuids
+
+
+def verify_worker(worker):
+    actual = identity(worker)
+    require(actual == identity(STAGE / mw.WORKER), "Worker architecture or link identity mismatch")
+    for cpu in actual:
+        dependencies = subprocess.check_output(
+            ["/usr/bin/otool", "-arch", cpu, "-L", str(worker)], text=True).splitlines()[1:]
+        require(dependencies and all(line.strip().startswith(("/usr/lib/", "/System/Library/"))
+                                     for line in dependencies),
+                f"Unexpected worker dependencies for {cpu}")
+    return set(actual)
 
 
 def signature(path):
-    subprocess.run(["/usr/bin/codesign", "--verify", "--strict", "--deep", str(path)],
+    subprocess.run(["/usr/bin/codesign", "--verify", "--strict", "--deep",
+                    "--all-architectures", str(path)],
                    check=True)
+
+
+def verify_runtime(runtime, medium):
+    layout = {mw.WORKER, "nano", "licenses"}
+    if medium:
+        layout.add("medium")
+    require(not runtime.is_symlink() and {p.name for p in runtime.iterdir()} ==
+            layout, "Unexpected runtime layout")
+    worker = runtime / mw.WORKER
+    require(not worker.is_symlink() and worker.is_file() and worker.stat().st_mode & 0o111,
+            "Worker is not an executable file")
+    cpus = verify_worker(worker)
+    validate_assets(runtime, medium=medium, universal=len(cpus) == 2)
+    return cpus
 
 
 def inspect_package(expanded, probe, zenz, medium=False):
@@ -47,8 +81,6 @@ def inspect_package(expanded, probe, zenz, medium=False):
     app = one(expanded, "Mozc.app")
     require(app.parts[-3:] == ("Library", "Input Methods", "Mozc.app"), "Unexpected app path")
     options = ET.parse(one(expanded, "Distribution")).findall(".//options")
-    require(len(options) == 1 and options[0].get("hostArchitectures") == arch,
-            "Package host architecture mismatch")
     preinstall = one(expanded, "preinstall").read_text(encoding="utf-8")
     with (app / "Contents/Info.plist").open("rb") as stream:
         info = plistlib.load(stream)
@@ -64,25 +96,15 @@ def inspect_package(expanded, probe, zenz, medium=False):
             "Expected the versioned installable preflight")
     resources = app / "Contents/Resources"
     runtime = resources / "MitsumeRuntime"
-    layout = {mw.WORKER, "nano", "licenses"}
-    if medium:
-        layout.add("medium")
-    require(not runtime.is_symlink() and {p.name for p in runtime.iterdir()} ==
-            layout, "Unexpected runtime layout")
-    validate_assets(runtime, medium=medium)
+    cpus = verify_runtime(runtime, medium)
     worker = runtime / mw.WORKER
-    require(not worker.is_symlink() and worker.is_file() and worker.stat().st_mode & 0o111,
-            "Worker is not an executable file")
-    require(architectures(worker) == [arch] and identity(worker) == identity(STAGE / mw.WORKER),
-            "Worker architecture or link identity mismatch")
-    dependencies = subprocess.check_output(["/usr/bin/otool", "-L", str(worker)], text=True)
-    for line in dependencies.splitlines()[1:]:
-        require(line.strip().startswith(("/usr/lib/", "/System/Library/")),
-                f"Non-system worker dependency: {line}")
+    slices = ",".join(sorted(cpus))
+    require(len(options) == 1 and options[0].get("hostArchitectures") == slices,
+            "Package host architecture mismatch")
     for binary in (app / "Contents/MacOS/Mozc",
                    resources / "MozcConverter.app/Contents/MacOS/MozcConverter",
                    resources / "ConfigDialog.app/Contents/MacOS/ConfigDialog"):
-        require(arch in architectures(binary), f"Missing native slice: {binary}")
+        require(cpus.issubset(architectures(binary)), f"Missing application slice: {binary}")
     signature(worker)
     signature(app)
     zroot = resources / "ZenzRuntime"
@@ -93,6 +115,7 @@ def inspect_package(expanded, probe, zenz, medium=False):
             require(digest(zroot / name) == digest(STAGE.parent / "zenz_runtime" / name),
                     f"Unexpected Zenz asset: {name}")
         for name in ("llama-server", "mozc_zenz_scorer", "mozc_zenz_guard"):
+            require(cpus.issubset(architectures(zroot / name)), f"Missing Zenz slice: {name}")
             signature(zroot / name)
     # The test binary calls the same C++ spawn, framing and request validator
     # as MozcConverter. No connection to a running input method is needed.
@@ -101,6 +124,7 @@ def inspect_package(expanded, probe, zenz, medium=False):
         subprocess.run([str(probe), str(worker), str(runtime / "medium"), "--medium"],
                        timeout=15, check=True)
     print(f"MACOS_MITSUME_PACKAGE=PASS Arch={arch} Version={version} Zenz={zenz}")
+    print(f"WorkerSlices={slices}")
     print(f"PackagedWorkerSHA256={digest(worker)}")
 
 
@@ -145,19 +169,18 @@ def observe_converter(resources):
         return "UNAVAILABLE"
 
 
-def inspect_installed(probe):
+def inspect_installed(probe, medium=False):
     # Invoke the production path/ownership validator in the test binary. It
     # does not send key events to a user's live IME or read configuration.
-    app = Path("/Library/Input Methods/Mozc.app")
+    app = INSTALLED_APP
     runtime = app / "Contents/Resources/MitsumeRuntime"
-    worker = runtime / mw.WORKER
-    validate_assets(runtime)
-    require(identity(worker) == identity(STAGE / mw.WORKER),
-            "The installed worker differs from this build")
-    signature(worker)
+    verify_runtime(runtime, medium)
+    signature(runtime / mw.WORKER)
     signature(app)
     print("LIVE_CONVERTER_CHILD=" + observe_converter(runtime.parent), flush=True)
     subprocess.run([str(probe), "--installed"], timeout=15, check=True)
+    if medium:
+        subprocess.run([str(probe), "--installed", "--medium"], timeout=15, check=True)
     print("INSTALLED_MACOS_MITSUME=PASS")
 
 
@@ -170,9 +193,9 @@ def main():
     parser.add_argument("--medium", action="store_true")
     args = parser.parse_args()
     if args.installed:
-        if args.pkg or args.zenz or args.medium:
-            parser.error("--installed accepts only a probe path")
-        inspect_installed(args.probe.resolve())
+        if args.pkg or args.zenz:
+            parser.error("--installed accepts a probe path and optional --medium")
+        inspect_installed(args.probe.resolve(), args.medium)
         return
     if not args.pkg:
         parser.error("PKG path is required")

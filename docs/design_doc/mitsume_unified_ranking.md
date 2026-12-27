@@ -1,6 +1,6 @@
 # Mitsume で Mozc の文脈判断を強化する
 
-Windows x64 と macOS の Mitsume 同梱開発版で利用できる。両モデル同梱版では Medium を初期値とし、「入力補助」で Nano も選べる。Nano のみの同梱版では Nano を使う。入力補助の独立した設定で、同梱版の既定はオン。保存キーは `use_mitsume_unified_ranking` を維持する。ライブ変換のオン・オフにかかわらず最初の変換表示に適用する。自動変換が有効な間は停止する。Zenz ライブ補正の設定とは独立している。
+Windows（x64、ARM64、ユニバーサル）と macOS（Apple Silicon、Intel、ユニバーサル）の開発版に Mitsume を同梱できる。両モデル同梱版では Medium を初期値とし、「入力補助」で Nano も選べる。Nano のみの同梱版では Nano を使う。入力補助の独立した設定で、同梱版の既定はオン。保存キーは `use_mitsume_unified_ranking` を維持する。ライブ変換のオン・オフにかかわらず最初の変換表示に適用する。自動変換が有効な間は停止する。Zenz ライブ補正の設定とは独立している。
 
 対象はかなと長音、かなの間にある同一幅の数字1組（3桁以内）で、全体が64文字以内の読み。
 
@@ -86,7 +86,7 @@ sequenceDiagram
 | モデル | CPU での計算 | 最初の単独 Space で待つ上限 |
 |---|---|---|
 | Nano | F16、順方向のみ | 35 ms |
-| Medium（両モデル同梱版の初期値） | Q8_0、順方向と条件付き逆方向 | 120 ms |
+| Medium（両モデル同梱版の初期値） | 軽量版は Q8（64要素単位）、順方向と条件付き逆方向 | 120 ms |
 
 候補の順位はランキングが決め、Space の意味は従来の変換状態とキーマップが決める。ライブ変換が表示済みなら、通常の「次候補」で第2候補へ進む。結果を待っている間の Space は初回変換になる。Zenz の表示保留中は従来どおり結果を表示する。手動変換の初回表示設定、候補移動、確定、Undo も既存の処理に従う。
 
@@ -182,7 +182,7 @@ Mozc が候補経路を用意するため、Worker は Mitsume の文字言語�
 
 [build_worker.py](../../tools/mitsume/build_worker.py) が [mitsume-engine](https://github.com/sizumita/mitsume-engine) とそのサブモジュール [ggml](https://github.com/ggml-org/ggml) のコミット、[Nano](https://huggingface.co/sizumita/mitsume-v1-nano) の版と5ファイルの SHA-256 を固定する。ローカルの Git オブジェクトから一時ディレクトリに展開するので、チェックアウト中の変更や旧実験用の Rust パッチは取り込まない。上流の作業ツリーは変更しない。
 
-Windows x64 の開発者用 PowerShell で、Mozkey リポジトリのルートから実行する。Git、Python 3、Rust の MSVC ツールチェーン、CMake、Visual Studio の C++ ビルドツールが必要。初回は新しいディレクトリに依存ソースを準備する。既に固定コミットと Cargo の依存キャッシュがあれば準備を省略できる。
+Windows x64 の開発者用 PowerShell で、Mozkey リポジトリのルートから実行する。Git、Python 3.11 以上、Rust の MSVC ツールチェーン、CMake、Visual Studio の C++ ビルドツールが必要。初回は新しいディレクトリに依存ソースを準備する。既に固定コミットと Cargo の依存キャッシュがあれば準備を省略できる。
 
 ```powershell
 $engine = "$HOME\dev\mitsume-worker-src"
@@ -202,17 +202,37 @@ python .\tools\mitsume\build_worker.py `
   --output .\mozkey_mitsume_worker_direct_16.exe
 ```
 
-一時コピーの `mitsume-ggml/src/lib.rs` に [direct.rs](../../tools/mitsume/direct.rs) を追加し、[mozkey_mitsume_worker.rs](../../tools/mitsume/mozkey_mitsume_worker.rs) を `src/bin/` に置く。Windows の Advapi32 はリンク引数で指定する。上流の `Cargo.lock` を使い CPU 版を `--offline --locked --release` でビルドし、辞書を含まない環境で起動・連続採点の試験まで通ったバイナリを出力する。ggml の CPU 最適化やツールチェーンによってバイナリや浮動小数点演算に差が出るため、採点の完全一致は同一環境で比較する。
+一時コピーの `mitsume-ggml/src/lib.rs` に [direct.rs](../../tools/mitsume/direct.rs) を追加し、[mozkey_mitsume_worker.rs](../../tools/mitsume/mozkey_mitsume_worker.rs) を `src/bin/` に置く。Windows の Advapi32 はリンク引数で指定する。上流の `Cargo.lock` を使い CPU 版を `--offline --locked --release` でビルドする。同一 CPU 向けのビルドでは、辞書を含まない環境で起動・連続採点を試験する。クロスビルドではテスト実行ファイルのリンクまでを行い、対象 CPU での実行は別に確認する。ggml の CPU 最適化やツールチェーンによってバイナリや浮動小数点演算に差が出るため、採点の完全一致は同一環境で比較する。
 
-Medium も同梱するときは [固定版](https://huggingface.co/sizumita/mitsume-v1-medium/tree/45bda2ec1a10bc71b407940744a03b692f7b5fe8) の同名5ファイルを用意し、上のビルドに `--medium <ディレクトリ>` を追加する。準備時に各モデルのハッシュを照合し、両方の起動・採点を試験する。Windows x64 の軽量版では同時に `--packed-medium-out .\medium` を指定する。生成するディレクトリは新規とし、原本は保持する。生成した Worker と同時に出力した `medium/`、`licenses/` を一組で配布する。通常の Medium と展開先のファイル名は共通だが、Worker と重みを別の版から混ぜると読み込めない。macOS のステージングは従来どおり原本を使う。
+Medium も同梱するときは [固定版](https://huggingface.co/sizumita/mitsume-v1-medium/tree/45bda2ec1a10bc71b407940744a03b692f7b5fe8) の同名5ファイルを用意し、上のビルドに `--medium <ディレクトリ>` を追加する。準備時に各モデルのハッシュを照合し、ネイティブビルドでは両方の起動・採点を試験する。Windows の軽量版では同時に `--packed-medium-out .\medium` を指定する。生成するディレクトリは新規とし、原本は保持する。生成した Worker と同時に出力した `medium/`、`licenses/` を一組で配布する。通常の Medium と展開先のファイル名は共通だが、Worker と重みを別の版から混ぜると読み込めない。macOS のステージングでも同じ原本から同じ軽量版を生成する。
 
-[事前量子化](../../tools/mitsume/pack_medium.py) は固定 SHA-256 の原本を入力にする。直接採点で使わない Pruner の141テンソルを外し、順逆各12層の qkv、proj、fc1、fc2 を変換する。残る102テンソルは原本の F16 を保つ。`mozkey-direct-q8-b64-v1` では64要素ごとの絶対値の最大値を F16 でまとめて置き、その後に符号付き整数列を置く。変換後の重みは198,550,200バイトで、元は442,977,872バイト。上流の汎用 Q8_0 ファイルとは互換性がない。
+[事前量子化](../../tools/mitsume/pack_medium.py) は固定 SHA-256 の原本を入力にする。直接採点で使わない Pruner の141テンソルを外し、順逆各12層の qkv、proj、fc1、fc2 を変換する。残る102テンソルは原本の F16 を保つ。`mozkey-direct-q8-b64-v1` では64要素ごとの絶対値の最大値を F16 でまとめて置き、その後に符号付き整数列を置く。変換後の重みは198,550,200バイトで、元は442,977,872バイト。この形式は ggml の Q8_0 ブロック列や GGUF ファイルと直接の互換性を持たない。
 
-出力の SHA-256 をビルド時に照合し、起動時に設定、語彙、ファイル長、全テンソルのヘッダーを照合する。[ローダー](../../tools/mitsume/direct_q8.h) は一時コピーでのみ使い、CPU 固有のパネルに展開する。エンジンやモデルの更新時は、原本を読み込み時に量子化した版と同じ環境で順方向と最終の得点、順位、表示、文節を再検証する。
+出力の SHA-256 をビルド時に照合し、起動時に設定、語彙、ファイル長、全テンソルのヘッダーを照合する。共通の重みの SHA-256 は `6eec4f5748f1251a519785556c889349b736f7d3f68364624cdfbe2ef9f2b189`。対象 CPU はリトルエンディアンで、[ローダー](../../tools/mitsume/direct_q8.h) は一時コピーの上流コードに組み込む。実行バックエンドの選択は上流に任せる。CPU 固有のパネル配置はモデルファイルに含めない。
+
+- 直接実行の INT8 経路では、F16 の最大値を F32 に変換して 127 で割り、既存の16行パネルに並べ替える。
+- ggml 経路では、64要素を32要素ずつ二つの Q8_0 ブロックに分ける。両方に同じ F16 に丸めたスケールを設定し、整数値はそのまま渡す。CPU に応じた再配置は ggml が行う。
+- 上流が SME2 の BF16 経路を選んだ場合は、量子化値を1行列ずつ F32 に展開し、上流のパッカーに渡す。量子化前の精度には戻らない。
+
+同じ CPU とバックエンドで、事前量子化版と同じ64要素単位で実行時に量子化した版の順方向得点、最終得点、順位、表示、文節を比較する。CPU をまたぐ比較では得点の数値差、順位、採用した表記、文節境界を個別に記録する。従来の ggml 経路では32要素ごとに独立して量子化するため、同じ CPU でも得点や逆方向評価の有無が変わり得る。
 
 ### Windows での同梱
 
-Nano 同梱の Windows x64 開発用 MSI（`--define=mozkey_mitsume_nano=1`）では、最大8表記までの旧 Worker の混入を防ぐため、ビルド入力を `src/win32/installer/mitsume/mozkey_mitsume_worker_direct_16.exe` とする。同じディレクトリの `nano/` には上記3ファイルと LICENSE、README.md を、`licenses/` には上記の新規出力ディレクトリの3ファイルを置く（エンジン、ggml、Mitsume-notices.txt）。インストール後の名前は `mozkey_mitsume_worker.exe`。標準 MSI には同梱しない。両モデルを含める場合は `nano/` と並べて `medium/` に5ファイルを置き、Nano フラグに `--define=mozkey_mitsume_medium=1` を追加する。Windows ARM64 とユニバーサル MSI は対象外。
+Nano 同梱の Windows 開発用 MSI（`--define=mozkey_mitsume_nano=1`）では、最大8表記までの旧 Worker の混入を防ぐため、ビルド入力を `src/win32/installer/mitsume/mozkey_mitsume_worker_direct_16.exe` とする。同じディレクトリの `nano/` には上記3ファイルと LICENSE、README.md を、`licenses/` には上記の新規出力ディレクトリの3ファイルを置く（エンジン、ggml、Mitsume-notices.txt）。インストール後の名前は `mozkey_mitsume_worker.exe`。標準 MSI には同梱しない。両モデルを含める場合は `nano/` と並べて `medium/` に5ファイルを置き、Nano フラグに `--define=mozkey_mitsume_medium=1` を追加する。
+
+`src` で `bazelisk build --config=oss_windows --config=release_build` に上記のモデル用フラグと次の構成別オプションを加え、`//win32/installer:installer` をビルドする。表の入力パスは `src/win32/installer/mitsume/` からの相対パス。既存の Qt と Zenz のビルド資材も必要になる。
+
+| MSI | 構成別オプション | Worker のビルド入力 | 変換サーバー |
+|---|---|---|---|
+| x64 | 追加なし | `mozkey_mitsume_worker_direct_16.exe`（x64） | x64 |
+| ARM64 | `--platforms=//:windows-arm64` | `mozkey_mitsume_worker_direct_16.exe`（ARM64） | ARM64 |
+| ユニバーサル | `--config=win_universal_installer` | x64 版と `arm64/mozkey_mitsume_worker_direct_16.exe`（ARM64） | x64 |
+
+x64 の開発者用 PowerShell から ARM64 用の Worker を作る場合は、対象の Rust 標準ライブラリ、MSVC の ARM64 用ツールと SDK、clang-cl、Ninja を用意し、`--target aarch64-pc-windows-msvc` を指定する。Nano のみを同梱する場合は両方の Worker で Medium の指定を省く。
+
+ユニバーサル版で Medium を同梱するときは、最初の x64 ビルドで `--medium` と `--packed-medium-out` を使い、2本目の ARM64 ビルドでは代わりに `--packed-medium <生成済みディレクトリ>` を指定する。出力先の親ディレクトリをあらかじめ作り、`--output` には別の新規パスを指定する。共通のライセンス一式は最初のビルドで生成し、2本目では `--licenses` を省く。モデルと語彙は各モデルにつき1組だけ配置する。
+
+単独版の Worker は変換サーバーと同じディレクトリにある。ユニバーサル版はそこに x64 版を置き、`mitsume/arm64/` に ARM64 版、`msvcp140.dll`、`vcruntime140.dll` を置く。変換サーバーは `IsWow64Process2` が返すネイティブ CPU に従って Worker を選ぶ。ARM64 用のファイルが欠けているときは採点を見送り、Mozc の通常変換を続ける。設定画面はアプリ直下の Worker とモデルの有無を確認するため、ARM64 用ファイルの欠損までは検出できない。
 
 候補の準備は入力スレッドで行うため、途中入力の処理時間とラティスを保持する期間は実機でも計測する。固定入力によるセッション試験では、稼働中の TSF、実際のキー間隔、Zenz の実応答、Windows 上のプロセス起動を網羅しない。
 
@@ -222,11 +242,11 @@ Nano 同梱の Windows x64 開発用 MSI（`--define=mozkey_mitsume_nano=1`）�
 
 ### macOS
 
-開発機と同じ CPU 用の PKG を作る。既存の macOS 用 Mozkey ビルド環境に加え、ネイティブの Rust と Cargo、CMake が必要。Apple Silicon では Rosetta を介さずに実行する。最初にリポジトリのルートで実行する。
+以下は開発機と同じ CPU 用の PKG を作る例。既存の macOS 用 Mozkey ビルド環境に加え、Python 3.11 以上、ネイティブの Rust と Cargo、CMake が必要。Apple Silicon では Rosetta を介さずに実行する。最初にリポジトリのルートで実行する。
 
 ```zsh
 python3 tools/mitsume/stage_macos.py
-python3 -m unittest discover -s tools/mitsume -p test_macos.py
+python3 -m unittest discover -s tools/mitsume -p 'test_*.py'
 cd src
 mozkey_bazel_flags=(--config=oss_macos --config=release_build --macos_cpus="$(uname -m)"
          --define=macos_mitsume_runtime=1 --define=MOZKEY_INSTALLABLE=1)
@@ -239,9 +259,11 @@ python3 ../tools/mitsume/verify_macos.py bazel-bin/mac/Mozc.pkg \
   bazel-bin/mitsume/nano_process_test
 ```
 
-- 両モデルを含める場合は準備に `--medium <ディレクトリ>`、Bazel のフラグに `--define=mozkey_mitsume_medium=1`、PKG 検証に `--medium` を追加する。
+- Apple Silicon でユニバーサル版を作る場合は、両 CPU に対応する Qt と `x86_64-apple-darwin` 用の Rust 標準ライブラリを用意する。準備コマンドに `--universal` を指定し、パッケージのビルドでは `--macos_cpus=arm64,x86_64` と `--define=mozkey_mitsume_universal=1` を使う。`--define=macos_mitsume_runtime=1` は維持する。Worker の2スライスは署名前に結合し、モデルは1組だけ配置する。検証コマンドは Worker のスライスを自動判定する。テスト実行ファイルが Intel 用だけの場合は PKG を別の場所に保存し、同じ同梱フラグと `--macos_cpus=arm64` で `//mitsume:nano_process_test` だけを再ビルドして、保存した PKG を検証する。
+- Apple Silicon では ggml の基本命令セットを `armv8.2-a+fp16+dotprod` に固定する。Intel 用のビルドではビルド機の CPU 向け最適化を無効にする。両方とも macOS 12 で使える Accelerate の ABI を選ぶ。
+- 両モデルを含める場合は準備に `--medium <固定版の原本ディレクトリ>`、Bazel のフラグに `--define=mozkey_mitsume_medium=1`、PKG 検証に `--medium` を追加する。ユニバーサル版では Apple Silicon 用の準備時に一度だけ量子化し、その出力を Intel 用のビルドにも使う。
 - 初回に GitHub、Hugging Face、Cargo からビルド用の依存ファイルを取得する。Git とモデルのキャッシュは `~/Library/Caches/mozkey-mitsume-inputs`。準備済みなら `stage_macos.py --offline` で取得を省略できる。Bazel の依存取得は別途必要。
-- Windows と同じ固定版の直接採点 Worker を CPU 用にビルドする。Apple Silicon では ggml が指定する KleidiAI v1.32.0 の固定コミットを展開し、一時コピーの CMake から参照する。上流の Rust と CPU 選択、モデル、採点規則は変えない。アーキテクチャ間での得点のビット一致は前提としない。
+- Windows と同じ固定版の直接採点 Worker を CPU 用にビルドする。Apple Silicon では ggml が指定する KleidiAI v1.32.0 の固定コミットを展開し、一時コピーの CMake から参照する。モデルのリビジョンと採点規則は維持する。アーキテクチャ間での得点のビット一致は前提としない。
 - `macos_mitsume_runtime=1` で同梱を選択する。標準版は配布物から除外し、以前のインストールで残った Worker も起動しない。既に設定がオンなら同梱されていなくても設定画面から解除できる。
 - Zenz も使う場合は[既存の手順](../../src/mac/installer/zenz_runtime/README.md)で資材を用意し、ビルドオプションに `--define=macos_zenz_runtime=1`、検証コマンドに `--zenz` を追加する。Mitsume だけの PKG では同梱 Zenz を使えない。
 - `MOZKEY_INSTALLABLE=1` は既存のバージョン・インストール先検査を使う。省略時はインストール拒否用の PKG になる。上記の検証コマンドはインストール可能な構成を検査する。ビルドも検証もインストールを行わない。
@@ -256,13 +278,15 @@ SEC-001、002、004〜008、010、011、013、014、016 に関し、既存の IM
 
 #### 検証範囲
 
-SEC-015、017〜020 に関し、検証スクリプトは展開した PKG の内部バージョン、インストール前チェック、CPU、署名、資材、連続採点を確認する。開発機向けのアドホック署名で、一般配布の署名・公証、ライセンス確認、別機種の動作試験は別途必要。インストール後はログアウト・ログインし、上記の src ディレクトリで次を実行する。
+Windows x64 と Apple Silicon（M1）では、固定入力を使って Worker の採点を確認した。Windows ARM64 と Intel Mac 向けにはクロスビルドとバイナリの検査を行った。これらの実機での採点、SME2 経路の実行、インストール後の挙動は別途確認する。モデル不要の Python テストでは、ビルド対象とフラグの選択、量子化、ライセンス表記、パッケージ検査の分岐を確認する。
+
+SEC-015、017〜020 に関し、検証スクリプトは展開した PKG の内部バージョン、インストール前チェック、CPU、署名、資材、連続採点を確認する。開発機向けのアドホック署名で、一般配布の署名・公証、ライセンス確認、別機種の動作試験は別途必要。インストール後に検証するときは、同じ構成のステージング資材とテスト実行ファイルを使う。ログアウト・ログイン後、上記の src ディレクトリで次を実行する。
 
 ```zsh
 python3 ../tools/mitsume/verify_macos.py --installed bazel-bin/mitsume/nano_process_test
 ```
 
-このコマンドはインストール済みの資材を検査し、別プロセスから同じ Worker に採点を依頼する。採点の前に、実際の Converter の直下で Worker が稼働中かも確認する。以下の入力を試した直後に再実行し、`LIVE_CONVERTER_CHILD=OBSERVED` を確認する。`NOT_OBSERVED` は確認時点で検出できなかったこと、`UNAVAILABLE` は観測処理を実行できなかったことを示す。この観測は個々の変換での採点結果の採否までは示さない。
+Nano 単独版では上記のまま実行する。Medium 同梱版では末尾に `--medium` を付ける。指定した構成と実際の資材が一致することを検査し、インストール先のパス、所有者、アクセス権限を確認してから、モデルごとに別プロセスで Worker を起動して2件ずつ採点する。採点の前に、実際の Converter の直下で Worker が稼働中かも確認する。以下の入力を試した直後に再実行し、`LIVE_CONVERTER_CHILD=OBSERVED` を確認する。`NOT_OBSERVED` は確認時点で検出できなかったこと、`UNAVAILABLE` は観測処理を実行できなかったことを示す。この観測は個々の変換での採点結果の採否までは示さない。
 
 1. 「入力補助」で自動変換をオフ、Mitsume をオンにして適用する。最初は Zenz とライブ変換をオフにする。
 2. TextEdit の新規文書で一度変換して起動を済ませる。続けて「しゃしんをとる」「きゅうかをとる」「くるま1だい」を入力し、末尾で少し間を置いて Space を押す。変換中に候補が勝手に入れ替わらないことを確認する。学習履歴などにより出力は変わる。

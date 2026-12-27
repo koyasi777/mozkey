@@ -200,6 +200,9 @@ jobs:
           submodules: false
           persist-credentials: false
 
+      - name: Test Mitsume worker and packaging tools
+        run: python3 -I -B -m unittest discover -s tools/mitsume -p 'test_*.py'
+
       - name: download daily dictionary
         uses: actions/download-artifact@v6
         with:

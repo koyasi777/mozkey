@@ -78,26 +78,52 @@ selects.config_setting_group(
     ],
 )
 
-# Private x64 development packages only. The default installer does not
-# depend on the locally staged Nano worker or model.
-config_setting(
-    name = "with_mitsume_nano",
-    constraint_values = [
+# Model defaults and packaging apply only to supported 64-bit Windows targets.
+selects.config_setting_group(
+    name = "mitsume_cpu",
+    match_any = [
         "@platforms//cpu:x86_64",
-        "@platforms//os:windows",
+        "@platforms//cpu:arm64",
     ],
-    define_values = {"mozkey_mitsume_nano": "1"},
-    visibility = ["//config:__pkg__"],
 )
 
 config_setting(
-    name = "with_mitsume_medium",
-    constraint_values = [
-        "@platforms//cpu:x86_64",
-        "@platforms//os:windows",
-    ],
+    name = "mitsume_nano_flag",
+    constraint_values = ["@platforms//os:windows"],
+    define_values = {"mozkey_mitsume_nano": "1"},
+)
+
+config_setting(
+    name = "mitsume_medium_flag",
+    constraint_values = ["@platforms//os:windows"],
     define_values = {"mozkey_mitsume_medium": "1"},
+)
+
+selects.config_setting_group(
+    name = "with_mitsume_nano",
+    match_all = [
+        ":mitsume_cpu",
+        ":mitsume_nano_flag",
+    ],
     visibility = ["//config:__pkg__"],
+)
+
+selects.config_setting_group(
+    name = "with_mitsume_medium",
+    match_all = [
+        ":mitsume_cpu",
+        ":mitsume_medium_flag",
+    ],
+    visibility = ["//config:__pkg__"],
+)
+
+selects.config_setting_group(
+    name = "with_mitsume_universal",
+    match_all = [
+        ":with_mitsume_nano",
+        "//:enable_win_universal_installer",
+    ],
+    visibility = ["//mitsume:__pkg__"],
 )
 
 genrule(
@@ -146,6 +172,9 @@ genrule(
         ],
         "//conditions:default": [],
     }) + select({
+        ":with_mitsume_universal": ["mitsume/arm64/mozkey_mitsume_worker_direct_16.exe"],
+        "//conditions:default": [],
+    }) + select({
         ":build_arm64_binaries": [
             "//win32/tip:mozc_tip64arm",
             "//win32/tip:mozc_tip64x",
@@ -180,6 +209,9 @@ genrule(
         "//conditions:default": "",
     }) + select({
         ":with_mitsume_medium": " --mitsume_medium",
+        "//conditions:default": "",
+    }) + select({
+        ":with_mitsume_universal": " --mitsume_arm64_worker=$(location :mitsume/arm64/mozkey_mitsume_worker_direct_16.exe)",
         "//conditions:default": "",
     }) + select({
         ":build_arm64_binaries": " " + " ".join([
