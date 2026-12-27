@@ -2116,7 +2116,6 @@ void Session::PushUndoSnapshot(std::unique_ptr<ImeContext> snapshot) {
        !HasDeferredZenzLivePresentation() && !HasVisibleZenzLiveCorrection())) {
     LiveConversionUndoState state;
     state.previous_prefix = previous_live_prefix_;
-    state.mitsume_preview = mitsume_preview_;
     state.pending_key = pending_live_conversion_key_;
     state.pending_input = pending_live_conversion_input_;
     state.pending_presentation = pending_live_conversion_presentation_;
@@ -2180,7 +2179,6 @@ void Session::PopUndoContext() {
       return;
     live_conversion_active_ = true;
     live_conversion_from_composition_ = true;
-    mitsume_preview_ = state.mitsume_preview;
   } else {
     if (state.pending_key != current_key) return;
     live_conversion_pending_ = true;

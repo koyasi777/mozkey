@@ -35,14 +35,32 @@ mozc_cc_library(
 mozc_cc_library(
     name = "nano_win",
     srcs = ["nano_win.cc"],
-    hdrs = ["nano_win.h"],
+    hdrs = [
+        "nano_win.h",
+        "nano_win_internal.h",
+    ],
     linkopts = ["Bcrypt.lib"],
+    local_defines = select({
+        "//win32/installer:with_mitsume_universal": ["MOZKEY_WINDOWS_MITSUME_UNIVERSAL"],
+        "//conditions:default": [],
+    }),
     target_compatible_with = ["@platforms//os:windows"],
     deps = [
         ":protocol",
         ":worker",
         "//base:system_util",
         "//base/win32:wide_char",
+    ],
+)
+
+mozc_cc_test(
+    name = "nano_win_test",
+    size = "small",
+    srcs = ["nano_win_test.cc"],
+    target_compatible_with = ["@platforms//os:windows"],
+    deps = [
+        ":nano_win",
+        "//testing:gunit_main",
     ],
 )
 

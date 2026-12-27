@@ -78,6 +78,50 @@ def pack(source: Path, target: Path, expected: str):
             raise ValueError("Medium output differs from the reference")
 
 
+def add_ggml_loader(source: Path):
+    """Use the same B64 input on CPUs that dispatch through ggml."""
+    text = source.read_text(encoding="utf-8")
+
+    def replace(anchor, new):
+        nonlocal text
+        if text.count(anchor) != 1:
+            raise ValueError("Review the ggml Medium loader against this engine revision")
+        text = text.replace(anchor, new)
+
+    replace("        if (!load_charlm_layer_f32(", """        // Modified by Mozkey contributors. The Rust adapter validates
+        // the entire Medium layout. Leave the upstream Nano path intact.
+        const bool packed = cfg->quant_mode == MG_QUANT_Q8_0;
+        if (packed) {
+            const auto* fc = get_req("blocks." + std::to_string(i) + ".fc1.weight");
+            if (!fc || fc->ndim != 2 || fc->shape[0] <= 0 || fc->shape[0] > INT32_MAX ||
+                cfg->device_mode != MG_DEVICE_CPU || !lm->runner.is_cpu ||
+                lm->is_swiglu || lm->use_rmsnorm ||
+                !LoadMozkeyNorms(tmap, i, D, ln1w, ln1b, ln2w, ln2b)) {
+                set_err(err_buf, err_cap, "invalid Mozkey Medium layer");
+                delete lm; return nullptr;
+            }
+            F = static_cast<int32_t>(fc->shape[0]);
+        } else if (!load_charlm_layer_f32(""")
+    upload = "        uploads.emplace_back(blk.qkv_w, std::move(w_qkv));"
+    replace(upload, "        if (packed) continue;\n" + upload)
+    anchor = "        upload_tensor_f32(kv.first, kv.second.data());\n    }\n"
+    replace(anchor, anchor + """    if (cfg->quant_mode == MG_QUANT_Q8_0) {
+        for (int i = 0; i < cfg->layers; ++i) {
+            auto& b = lm->blocks[i];
+            if (!UploadMozkeyQ8(tmap, i, "qkv.weight", b.qkv_w) ||
+                !UploadMozkeyQ8(tmap, i, "proj.weight", b.proj_w) ||
+                !UploadMozkeyQ8(tmap, i, "fc1.weight", b.fc1_w) ||
+                !UploadMozkeyQ8(tmap, i, "fc2.weight", b.fc2_w)) {
+                set_err(err_buf, err_cap, "invalid Mozkey Medium matrix");
+                delete lm; return nullptr;
+            }
+        }
+        lm->runner.name += "+b64-packed";
+    }
+""")
+    source.write_text(text, encoding="utf-8", newline="\n")
+
+
 def add_loader(crate: Path, model: Path):
     """Only edit a private archive at the pinned engine revision."""
     cpp = crate / "cpp"
@@ -89,9 +133,9 @@ def add_loader(crate: Path, model: Path):
         raise ValueError("Review Medium loader against this engine revision")
     text = text.replace(includes, '#include "direct_q8.h"\n\n' + includes)
     text = text.replace(load, """            // Modified by Mozkey contributors. Direct CPU Q8 Medium only.
-            if (use_int8) {
+            if (cfg.quant_mode == MG_QUANT_Q8_0) {
                 if (is_swiglu || use_rmsnorm ||
-                    !LoadMozkeyQ8(tmap, l, D, qkv_out, F, blk)) {
+                    !LoadMozkeyQ8(tmap, l, D, qkv_out, F, use_sme2, blk)) {
                     err = "invalid Mozkey Medium layer";
                     return false;
                 }
@@ -102,6 +146,7 @@ def add_loader(crate: Path, model: Path):
 """ + load)
     (cpp / "direct_q8.h").write_bytes(Path(__file__).with_name("direct_q8.h").read_bytes())
     src.write_text(text, encoding="utf-8", newline="\n")
+    add_ggml_loader(cpp / "ggml_charlm.cpp")
     # Bind the CPU Worker to the checked layout, including all offsets, dtypes
     # and the container version. Validate these before handing views to C++.
     with model.open("rb") as f:

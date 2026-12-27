@@ -9,6 +9,7 @@
 
 // Windows types must be declared before including bcrypt.h.
 #include <bcrypt.h>
+#include <wow64apiset.h>
 
 #include <algorithm>
 #include <array>
@@ -23,6 +24,7 @@
 
 #include "base/system_util.h"
 #include "base/win32/wide_char.h"
+#include "mitsume/nano_win_internal.h"
 #include "mitsume/protocol.h"
 
 namespace mozc::mitsume {
@@ -254,13 +256,25 @@ bool DirectBackend::Start(Model model) {
           CSTR_EQUAL)
     return false;
   const auto directory = module.substr(0, module.find_last_of(L"\\/"));
-  const auto executable = directory + L"\\mozkey_mitsume_worker.exe";
   const auto root = directory + L"\\mitsume";
+  if (!Regular(directory, true) || !Regular(root, true)) return false;
+#ifdef MOZKEY_WINDOWS_MITSUME_UNIVERSAL
+  USHORT process_machine = 0;
+  USHORT native_machine = 0;
+  if (!::IsWow64Process2(::GetCurrentProcess(), &process_machine,
+                         &native_machine)) {
+    return false;
+  }
+  const auto worker_dir =
+      internal::UniversalWorkerDirectory(directory, native_machine, Regular);
+  if (worker_dir.empty()) return false;
+#else
+  const auto& worker_dir = directory;
+#endif
+  const auto executable = worker_dir + L"\\mozkey_mitsume_worker.exe";
   const auto argument =
       root + (model == Model::kMedium ? L"\\medium" : L"\\nano");
-  if (!Regular(directory, true) || !Regular(executable, false) ||
-      !Regular(root, true) || !Regular(argument, true))
-    return false;
+  if (!Regular(executable, false) || !Regular(argument, true)) return false;
   for (const auto* file :
        {L"config.json", L"model.safetensors", L"vocab.json"}) {
     if (!Regular(argument + L"\\" + file, false)) return false;
@@ -300,7 +314,7 @@ bool DirectBackend::Start(Model model) {
       !::CreateProcessW(
           executable.c_str(), cmd.data(), nullptr, nullptr, TRUE,
           CREATE_SUSPENDED | CREATE_NO_WINDOW | EXTENDED_STARTUPINFO_PRESENT,
-          nullptr, directory.c_str(), &si.StartupInfo, &pi))
+          nullptr, worker_dir.c_str(), &si.StartupInfo, &pi))
     return false;
   child->process.reset(pi.hProcess);
   Handle thread(pi.hThread);

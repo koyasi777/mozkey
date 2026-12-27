@@ -29,13 +29,21 @@ Look under `mitsume/licenses/` on Windows or
   dictionaries `lexicon.dict` and `english.dat` are excluded.
 - [Mitsume v1 Medium](https://huggingface.co/sizumita/mitsume-v1-medium/tree/45bda2ec1a10bc71b407940744a03b692f7b5fe8)
   (Apache-2.0, sizumita). The `medium/` directory retains the original
-  configuration, vocabulary, LICENSE and README.md. In the direct Q8 x64 build
-  Mozkey contributors omit Pruner, convert 96 matrices to signed block-64 INT8
-  with F16 maxima and add a loader to `mitsume-ggml/cpp/direct_charlm_sme2.hpp`
+  configuration, vocabulary, LICENSE and README.md. For direct Q8 builds on
+  Windows and macOS, Mozkey contributors omit 141 Pruner tensors and convert
+  96 matrices to signed block-64 INT8 with F16 maxima
+  (`mozkey-direct-q8-b64-v1`). The other 102 tensors retain their original
+  F16 values. Mozkey adds loaders to
+  `mitsume-ggml/cpp/direct_charlm_sme2.hpp` and `mitsume-ggml/cpp/ggml_charlm.cpp`
   in a private build copy. The original-weight build quantizes at load time.
 - [ggml](https://github.com/ggml-org/ggml/tree/4b326040f9303c302abf1ab9703261be2286b167)
   (MIT, the ggml authors). See `ggml-LICENSE.txt`.
-- On Apple Silicon, Mozkey changes the engine's CMake input to select a local
+- For Windows ARM64 and Intel macOS, Mozkey adapts the engine's CMake and
+  Cargo build scripts in a temporary copy to build the CPU backend for the
+  target. For both Mac architectures, Mozkey adjusts the engine headers and
+  ggml CMake files in that copy to use the macOS 12 Accelerate ABI.
+- For Apple silicon, including the arm64 slice of Universal builds, Mozkey
+  sets a shared Arm CPU baseline in the engine's CMake files and selects a local
   [KleidiAI](https://github.com/ARM-software/kleidiai/tree/c80157210987eedaab2509638ef5e15950c53a8c)
   checkout. See `kleidiai-Apache-2.0.txt`, `kleidiai-BSD-3-Clause.txt` and
   the source attributions in `Mitsume-notices.txt`.

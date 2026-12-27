@@ -16,6 +16,7 @@
 #include "mitsume/mac_runtime.h"
 
 namespace {
+using mozc::mitsume::Model;
 using mozc::mitsume::Query;
 using mozc::mitsume::internal::NanoProcess;
 using Clock = std::chrono::steady_clock;
@@ -23,10 +24,11 @@ using Clock = std::chrono::steady_clock;
 const Query kPhoto{"しゃしんをとる", "", {"写真を撮る", "写真を取る"}};
 const Query kMeal{"はし", "食事の", {"橋", "箸"}};
 
-bool ScoreTwice(NanoProcess& process) {
-  for (const auto* query : {&kPhoto, &kMeal}) {
-    auto evidence = process.Convert(*query);
-    if (!evidence || !evidence->Matches(query->reading, query->surfaces))
+bool ScoreTwice(NanoProcess& process, Model model = Model::kNano) {
+  for (auto query : {kPhoto, kMeal}) {
+    query.model = model;
+    auto evidence = process.Convert(query);
+    if (!evidence || !evidence->Matches(query.reading, query.surfaces))
       return false;
   }
   return true;
@@ -65,30 +67,28 @@ int Child(std::string_view mode) {
 }  // namespace
 
 int main(int argc, char** argv) {
-  if (argc == 2 && std::string_view(argv[1]) == "--installed") {
-    const auto runtime = mozc::mitsume::InstalledMacRuntime();
+  if (argc >= 2 && std::string_view(argv[1]) == "--installed") {
+    if (argc != 2 && (argc != 3 || std::string_view(argv[2]) != "--medium"))
+      return 1;
+    const Model model = argc == 3 ? Model::kMedium : Model::kNano;
+    const auto runtime =
+        mozc::mitsume::InstalledMacRuntime(model == Model::kMedium);
     NanoProcess process;
     if (runtime.worker.empty() ||
-        !process.Start(runtime.worker, runtime.model_directory) ||
-        !ScoreTwice(process))
+        !process.Start(runtime.worker, runtime.model_directory, model) ||
+        !ScoreTwice(process, model))
       return 1;
     std::cout << "INSTALLED_MITSUME_IPC=PASS" << std::endl;
     return 0;
   }
   if (argc == 2) return Child(argv[1]);
   if (argc == 3 || (argc == 4 && std::string_view(argv[3]) == "--medium")) {
-    using mozc::mitsume::Model;
     const Model model = argc == 4 ? Model::kMedium : Model::kNano;
     // Local package audit only. Never linked into the production converter.
     NanoProcess process;
     if (!mozc::mitsume::MacNanoEnabled() ||
-        !process.Start(argv[1], argv[2], model))
+        !process.Start(argv[1], argv[2], model) || !ScoreTwice(process, model))
       return 1;
-    for (auto query : {kPhoto, kMeal}) {
-      query.model = model;
-      auto scores = process.Convert(query);
-      if (!scores || !scores->Matches(query.reading, query.surfaces)) return 1;
-    }
     std::cout << "PACKAGED_MITSUME_IPC=PASS" << std::endl;
     return 0;
   }
