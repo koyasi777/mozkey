@@ -13,8 +13,13 @@ permissions:
   contents: read
 
 jobs:
+  classify_changes:
+    uses: ./.github/workflows/classify_windows_only_pr.yml
+
   macos_source_gate:
     name: macOS offline source contract and Python tests
+    needs: classify_changes
+    if: needs.classify_changes.outputs.windows_only != 'true'
     runs-on: macos-15
     timeout-minutes: 15
     steps:

@@ -17,8 +17,13 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  classify_changes:
+    uses: ./.github/workflows/classify_windows_only_pr.yml
+
   build_and_verify_arm64:
     name: Build formal PKG and verify on Apple Silicon
+    needs: classify_changes
+    if: needs.classify_changes.outputs.windows_only != 'true'
     runs-on: macos-15
     timeout-minutes: 120
 
@@ -207,7 +212,10 @@ jobs:
 
   verify_real_scorer_sigkill_noninterference:
     name: Real scorer SIGKILL and unrelated worker (${{ matrix.arch }})
-    needs: build_and_verify_arm64
+    needs: [classify_changes, build_and_verify_arm64]
+    # Expand the matrix even when the build is skipped so both named checks
+    # report a result. For Windows-only changes they only report the skip.
+    if: ${{ !cancelled() && (needs.build_and_verify_arm64.result == 'success' || needs.classify_changes.outputs.windows_only == 'true') }}
     strategy:
       fail-fast: false
       matrix:
@@ -216,23 +224,30 @@ jobs:
             arch: arm64
           - runner: macos-15-intel
             arch: x86_64
-    runs-on: ${{ matrix.runner }}
+    runs-on: ${{ needs.classify_changes.outputs.windows_only == 'true' && 'ubuntu-latest' || matrix.runner }}
     timeout-minutes: 30
 
     steps:
+      - name: Report Windows-only change
+        if: needs.classify_changes.outputs.windows_only == 'true'
+        run: echo 'Full macOS package validation skipped for a Windows-only PR.'
+
       - name: Checkout identical Mozkey commit
+        if: needs.classify_changes.outputs.windows_only != 'true'
         uses: actions/checkout@v6
         with:
           submodules: false
           persist-credentials: false
 
       - name: Download exact formal package
+        if: needs.classify_changes.outputs.windows_only != 'true'
         uses: actions/download-artifact@v6
         with:
           name: mozkey-zenz-formal-universal-package
           path: formal-package
 
       - name: Validate source, architecture, and package identity
+        if: needs.classify_changes.outputs.windows_only != 'true'
         shell: /bin/zsh {0}
         run: |
           set -euo pipefail
@@ -248,6 +263,7 @@ jobs:
           echo "SOURCE_AND_PKG_IDENTITY=PASS native=${{ matrix.arch }}"
 
       - name: Test real scorer SIGKILL and unrelated worker noninterference
+        if: needs.classify_changes.outputs.windows_only != 'true'
         shell: /bin/zsh {0}
         run: |
           set -euo pipefail
@@ -260,7 +276,7 @@ jobs:
             --output-root "$RUNNER_TEMP/pr3-real-scorer-sigkill"
 
       - name: Upload SIGKILL verification summary
-        if: always()
+        if: always() && needs.classify_changes.outputs.windows_only != 'true'
         uses: actions/upload-artifact@v6
         with:
           name: mozkey-pr3-real-scorer-sigkill-${{ matrix.arch }}
