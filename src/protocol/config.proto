@@ -466,6 +466,9 @@ message Config {
   optional bool show_candidate_window_on_initial_conversion = 72
       [default = false];
 
+  // Show the history deletion / candidate suppression shortcut in the footer.
+  optional bool show_candidate_action_hint = 1074 [default = true];
+
   // Never interpret an old experimental switch as consent for this feature.
   reserved 1411, 1412, 1413;
   optional bool use_mitsume_unified_ranking = 1414 [default = false];

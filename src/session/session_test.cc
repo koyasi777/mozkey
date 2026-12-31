@@ -32637,6 +32637,43 @@ TEST_F(SessionTest, CandidateActionFooterUsesPredictionSpecificShortcut) {
   EXPECT_FALSE(window->footer().logo_visible());
 }
 
+TEST_F(SessionTest, CandidateActionHintCanBeHiddenWithoutChangingBindings) {
+  MockEngine engine;
+  std::shared_ptr<MockConverter> converter = CreateEngineConverterMock(&engine);
+  Session session(engine);
+  SetCustomKeymapForSession(
+      "status\tkey\tcommand\n"
+      "Conversion\tCtrl Delete\tDeleteSelectedCandidate\n"
+      "Prediction\tCtrl Delete\tDeleteSelectedCandidate\n",
+      &session);
+  auto config = session.context().GetConfig();
+
+  for (const auto category : {commands::CONVERSION, commands::PREDICTION}) {
+    commands::Output output;
+    auto* window = output.mutable_candidate_window();
+    window->set_category(category);
+    window->set_focused_index(0);
+    auto* candidate = window->add_candidate();
+    candidate->set_index(0);
+    auto* annotation = candidate->mutable_annotation();
+    annotation->set_deletable(category == commands::PREDICTION);
+    annotation->set_suppressible(category == commands::CONVERSION);
+    window->mutable_footer()->set_index_visible(true);
+    window->mutable_footer()->set_label("fallback");
+
+    config.set_show_candidate_action_hint(false);
+    session.SetConfig(config);
+    SessionTestPeer(session).MaybeUpdateCandidateActionFooter(&output);
+    EXPECT_FALSE(window->footer().has_label());
+    EXPECT_TRUE(window->footer().index_visible());
+
+    config.set_show_candidate_action_hint(true);
+    session.SetConfig(config);
+    SessionTestPeer(session).MaybeUpdateCandidateActionFooter(&output);
+    EXPECT_FALSE(window->footer().label().empty());
+  }
+}
+
 TEST_F(SessionTest, CandidateActionFooterClearsLabelWithoutActionBinding) {
   MockEngine engine;
   std::shared_ptr<MockConverter> converter = CreateEngineConverterMock(&engine);

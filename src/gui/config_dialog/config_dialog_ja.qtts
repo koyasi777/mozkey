@@ -463,6 +463,11 @@ Default: 600 ms (0.6 seconds).</source>
     </message>
     <message>
         <location filename="config_dialog.ui" line="0"/>
+        <source>Show history deletion and candidate hiding shortcuts in the candidate window</source>
+        <translation>候補ウィンドウに履歴削除・候補非表示の操作案内を表示する</translation>
+    </message>
+    <message>
+        <location filename="config_dialog.ui" line="0"/>
         <source>Show ruby window during live conversion</source>
         <translation>ライブ変換中にルビ表示を出す</translation>
     </message>

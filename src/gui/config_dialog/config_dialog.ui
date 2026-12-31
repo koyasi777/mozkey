@@ -1386,6 +1386,13 @@
                  </widget>
                 </item>
                 <item row="10" column="0" colspan="8">
+                 <widget class="QCheckBox" name="showCandidateActionHintCheckBox">
+                  <property name="text">
+                   <string>Show history deletion and candidate hiding shortcuts in the candidate window</string>
+                  </property>
+                 </widget>
+                </item>
+                <item row="11" column="0" colspan="8">
                  <layout class="QHBoxLayout" name="mitsumeSettingsLayout">
                   <property name="spacing"><number>8</number></property>
                   <item>
@@ -4240,6 +4247,7 @@ Default: 600 ms (0.6 seconds).</string>
   <tabstop>useJapaneseLayout</tabstop>
   <tabstop>autoSwitchCompositionMode</tabstop>
   <tabstop>showCandidateWindowOnInitialConversionCheckBox</tabstop>
+  <tabstop>showCandidateActionHintCheckBox</tabstop>
   <tabstop>mitsumeRankingCheckBox</tabstop>
   <tabstop>mitsumeModelComboBox</tabstop>
   <tabstop>liveConversionCheckBox</tabstop>

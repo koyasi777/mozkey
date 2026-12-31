@@ -7235,6 +7235,7 @@ void ConfigDialog::ConvertFromProto(const config::Config &config) {
                                      !config.use_auto_conversion());
   SET_CHECKBOX(showCandidateWindowOnInitialConversionCheckBox,
                show_candidate_window_on_initial_conversion);
+  SET_CHECKBOX(showCandidateActionHintCheckBox, show_candidate_action_hint);
 
   liveConversionDelaySpinBox->setValue(static_cast<int>(std::min<uint32_t>(
       config.live_conversion_delay_msec(), liveConversionDelaySpinBox->maximum())));
@@ -7689,6 +7690,7 @@ void ConfigDialog::ConvertToProto(config::Config *config) const {
   GET_CHECKBOX(liveConversionCheckBox, use_live_conversion);
   GET_CHECKBOX(showCandidateWindowOnInitialConversionCheckBox,
                show_candidate_window_on_initial_conversion);
+  GET_CHECKBOX(showCandidateActionHintCheckBox, show_candidate_action_hint);
   config->set_live_conversion_delay_msec(
       static_cast<uint32_t>(liveConversionDelaySpinBox->value()));
   config->set_live_conversion_min_key_length(

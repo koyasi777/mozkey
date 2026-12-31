@@ -1170,7 +1170,7 @@ AI 補正結果が表示されていない通常変換中、または予測候�
 
 ユーザー辞書由来の候補も非表示にできますが、元のユーザー辞書エントリ自体は削除しません。「非表示候補」に作成された対応する抑制単語をユーザー辞書ツールから削除すると、元の候補を再び表示できます。非表示操作によって通常候補が1件も残らなくなる場合や、コマンド候補・無効な候補など、非表示対象として扱えない候補では抑制を行いません。
 
-候補ウィンドウのフッターには、候補番号と、選択中の候補に対して実行できる操作を表示します。キーを変更すると、案内も現在の割り当てに合わせて変わります。現在の候補に有効な `DeleteSelectedCandidate` の割り当てがない場合、操作案内は表示されません。
+候補ウィンドウのフッターには、候補番号と、選択中の候補に対して実行できる操作を表示します。設定の「候補ウィンドウに履歴削除・候補非表示の操作案内を表示する」をオフにすると、候補番号とキー操作を維持したまま案内だけを非表示にできます。キーを変更すると、案内も現在の割り当てに合わせて変わります。現在の候補に有効な `DeleteSelectedCandidate` の割り当てがない場合、操作案内は表示されません。
 
 | キー設定ファイルの表記 | macOS のキー設定画面 | macOS のフッターの例 | Windows のフッターの例 |
 |---|---|---|---|
@@ -2985,7 +2985,7 @@ As a result, when the same candidate is available from both learned history and 
 
 User-dictionary candidates can also be hidden, but hiding never deletes the original user-dictionary entry itself. Removing the corresponding suppression entry from `非表示候補` in the user dictionary tool makes the original candidate visible again. Mozkey does not add suppression when doing so would remove the only regular candidate, or for command/meta/invalid candidates that are not valid hide targets.
 
-The candidate footer shows the candidate index and the action available for the selected candidate. The shortcut follows your current key binding. If no `DeleteSelectedCandidate` binding applies, Mozkey omits the action label.
+The candidate footer shows the candidate index and the action available for the selected candidate. Turn off **Show history deletion and candidate hiding shortcuts in the candidate window** to hide the hint while keeping the index and shortcuts enabled. The shortcut follows your current key binding. If no `DeleteSelectedCandidate` binding applies, Mozkey omits the action label.
 
 | Keymap file | macOS key editor | Example macOS footer | Example Windows footer |
 |---|---|---|---|
