@@ -12887,6 +12887,14 @@ void Session::MaybeUpdateCandidateActionFooter(
     return;
   }
 
+  commands::Footer* footer = candidate_window->mutable_footer();
+  // Keep the compact action footer free of the legacy logo area.
+  footer->set_logo_visible(false);
+  if (!context_->GetConfig().show_candidate_action_hint()) {
+    footer->clear_label();
+    return;
+  }
+
   const keymap::KeyMapManager& keymap = context_->GetKeyMapManager();
   constexpr keymap::ConversionState::Commands kCommand =
       keymap::ConversionState::DELETE_SELECTED_CANDIDATE;
@@ -12904,9 +12912,6 @@ void Session::MaybeUpdateCandidateActionFooter(
       break;
   }
 
-  commands::Footer* footer = candidate_window->mutable_footer();
-  // Keep the compact action footer free of the legacy logo area.
-  footer->set_logo_visible(false);
   if (bindings.empty()) {
     // Do not advertise the engine fallback when the action is unbound.
     footer->clear_label();

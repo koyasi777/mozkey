@@ -323,6 +323,11 @@ Default: 600 ms (0.6 seconds).</translation>
     </message>
     <message>
         <location filename="config_dialog.ui" line="0"/>
+        <source>Show history deletion and candidate hiding shortcuts in the candidate window</source>
+        <translation>Show history deletion and candidate hiding shortcuts in the candidate window</translation>
+    </message>
+    <message>
+        <location filename="config_dialog.ui" line="0"/>
         <source>Show ruby window during live conversion</source>
         <translation></translation>
     </message>
