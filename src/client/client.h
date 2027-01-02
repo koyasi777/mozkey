@@ -143,6 +143,9 @@ class Client : public ClientInterface {
   bool ClearNagamochiHistory() override;
   bool ClearZenzSessionFeedback() override;
   bool ClearZenzSessionObservations() override;
+  bool GetLinuxProfileFeedbackStatus(
+      commands::LinuxProfileFeedbackStatus* status) override;
+  bool ClearLinuxProfileObservations() override;
   bool ClearLinuxProfileFeedback() override;
   bool ClearUserHistory() override;
   bool ClearUserPrediction() override;

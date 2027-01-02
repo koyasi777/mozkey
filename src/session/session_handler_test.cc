@@ -1008,6 +1008,66 @@ TEST_F(SessionHandlerTest, ProfileFeedbackClearInvalidatesAllReaders) {
   }
 }
 
+TEST_F(SessionHandlerTest, SavedObservationEraseRetiresReadersAndRetainsBlocks) {
+  absl::SetFlag(&FLAGS_create_session_min_interval, 0);
+  auto cfg = config::ConfigHandler::GetCopiedConfig();
+  cfg.set_use_linux_session_feedback(false);
+  cfg.set_use_linux_profile_feedback(true);
+  cfg.set_use_live_conversion(false);
+  cfg.set_history_learning_level(config::Config::DEFAULT_HISTORY);
+  ASSERT_TRUE(config::ConfigHandler::SetConfig(cfg));
+  SessionHandler handler(CreateMockDataEngine());
+  KeyMapManagerAccessorTestPeer peer(handler);
+  auto inspect = [&](int used, int blocked) {
+    commands::Command cmd;
+    cmd.mutable_input()->set_type(
+        commands::Input::GET_LINUX_PROFILE_FEEDBACK_STATUS);
+    ASSERT_TRUE(handler.EvalCommand(&cmd));
+    ASSERT_EQ(cmd.output().error_code(), commands::Output::SESSION_SUCCESS);
+    const auto& status = cmd.output().linux_profile_feedback_status();
+    EXPECT_EQ(status.used(), used);
+    EXPECT_EQ(status.capacity(), 128);
+    EXPECT_EQ(status.manual_blocks(), blocked);
+    EXPECT_FALSE(cmd.output().has_config());
+    EXPECT_FALSE(cmd.output().has_result());
+  };
+  inspect(0, 0);
+  uint64_t ids[2] = {};
+  for (auto& id : ids) {
+    ASSERT_TRUE(CreateSession(handler, &id));
+    commands::Command key;
+    auto& input = *key.mutable_input();
+    input.set_id(id);
+    input.set_type(commands::Input::SEND_KEY);
+    input.mutable_context()->set_revision(42);
+    input.mutable_context()->set_linux_session_feedback_eligible(true);
+    input.mutable_key()->set_key_code('a');
+    ASSERT_TRUE(handler.EvalCommand(&key));
+    auto& store = session::SessionHistoryTestPeer::Feedback(
+        **peer.session_map_()->MutableLookup(id));
+    ASSERT_TRUE(store.UsingProfile());
+    ASSERT_TRUE(store.RecordAccepted("はし", "empty", "橋"));
+    ASSERT_TRUE(store.RecordManualBlock("はし", "empty", "端"));
+  }
+  inspect(2, 1);
+  commands::Command cmd;
+  cmd.mutable_input()->set_type(commands::Input::CLEAR_LINUX_PROFILE_OBSERVATIONS);
+  ASSERT_TRUE(handler.EvalCommand(&cmd));
+  EXPECT_TRUE(cmd.output().linux_profile_observations_cleared());
+  EXPECT_FALSE(cmd.output().has_linux_profile_feedback_cleared());
+  inspect(1, 1);
+  for (auto id : ids) {
+    const auto& store = session::SessionHistoryTestPeer::Feedback(
+        **peer.session_map_()->MutableLookup(id));
+    EXPECT_FALSE(store.UsingProfile());
+    EXPECT_FALSE(store.CanUseSessionMemory());
+  }
+  cmd.Clear();
+  cmd.mutable_input()->set_type(commands::Input::CLEAR_LINUX_PROFILE_FEEDBACK);
+  ASSERT_TRUE(handler.EvalCommand(&cmd));
+  inspect(0, 0);
+}
+
 TEST_F(SessionHandlerTest, TemporaryFeedbackEraseIsIsolatedAcrossAllSessions) {
   absl::SetFlag(&FLAGS_create_session_min_interval, 0);
   auto cfg = config::ConfigHandler::GetCopiedConfig();

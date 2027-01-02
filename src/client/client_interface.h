@@ -173,6 +173,9 @@ class ClientInterface {
   virtual bool ClearNagamochiHistory() = 0;
   virtual bool ClearZenzSessionFeedback() = 0;
   virtual bool ClearZenzSessionObservations() = 0;
+  virtual bool GetLinuxProfileFeedbackStatus(
+      commands::LinuxProfileFeedbackStatus* status) { return false; }
+  virtual bool ClearLinuxProfileObservations() { return false; }
   virtual bool ClearLinuxProfileFeedback() { return false; }
   virtual bool ClearUserHistory() = 0;
   virtual bool ClearUserPrediction() = 0;

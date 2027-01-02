@@ -76,6 +76,9 @@ class ClientMock : public client::ClientInterface {
   MOCK_METHOD(bool, ClearNagamochiHistory, (), (override));
   MOCK_METHOD(bool, ClearZenzSessionFeedback, (), (override));
   MOCK_METHOD(bool, ClearZenzSessionObservations, (), (override));
+  MOCK_METHOD(bool, GetLinuxProfileFeedbackStatus,
+              (commands::LinuxProfileFeedbackStatus*), (override));
+  MOCK_METHOD(bool, ClearLinuxProfileObservations, (), (override));
   MOCK_METHOD(bool, ClearLinuxProfileFeedback, (), (override));
   MOCK_METHOD(bool, ClearUserHistory, (), (override));
   MOCK_METHOD(bool, ClearUserPrediction, (), (override));

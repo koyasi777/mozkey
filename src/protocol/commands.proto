@@ -1327,11 +1327,15 @@ message Input {
     CLEAR_ZENZ_SESSION_OBSERVATIONS = 37;
     // Explicitly remove saved Linux corrections, even when disabled.
     CLEAR_LINUX_PROFILE_FEEDBACK = 38;
+    // Settings only. Never return readings, candidates or contexts.
+    GET_LINUX_PROFILE_FEEDBACK_STATUS = 39;
+    // An older server must not interpret this as an unconditional erase.
+    CLEAR_LINUX_PROFILE_OBSERVATIONS = 40;
 
     // Number of commands.
     // When new command is added, the command should use below number
     // and NUM_OF_COMMANDS should be incremented.
-    NUM_OF_COMMANDS = 39;
+    NUM_OF_COMMANDS = 41;
   }
   required CommandType type = 1;
 
@@ -1648,7 +1652,13 @@ message DeletionRange {
   optional int32 length = 2;
 }
 
-// Next ID: 38
+message LinuxProfileFeedbackStatus {
+  optional uint32 used = 1;
+  optional uint32 capacity = 2;
+  optional uint32 manual_blocks = 3;
+}
+
+// Next ID: 45
 message Output {
   optional uint64 id = 1 [jstype = JS_STRING];
 
@@ -1795,6 +1805,8 @@ message Output {
   // Acknowledge selective removal only. Never return learned strings.
   optional bool zenz_session_observations_cleared = 41 [default = false];
   optional bool linux_profile_feedback_cleared = 42 [default = false];
+  optional LinuxProfileFeedbackStatus linux_profile_feedback_status = 43;
+  optional bool linux_profile_observations_cleared = 44 [default = false];
   // Successful explicit suppression only. The client may remember the
   // transition back to the reading, never the write itself.
   optional bool candidate_suppressed = 40 [default = false];

@@ -1207,6 +1207,47 @@ TEST(ZenzFeedbackStoreTest, ThresholdCanBeDisabledOrChangedWithoutDataLoss) {
 
 #elif defined(MOZKEY_LINUX_SESSION_FEEDBACK)
 
+TEST(ZenzFeedbackStoreTest, ProfileInspectionIsReadOnlyAndDoesNotGrantAccess) {
+  ScopedUserProfileForZenzFeedbackStoreTest root;
+  const auto directory = root.temp_file_path("ai-feedback");
+  const auto pending = root.temp_file_path("ai-feedback/aggregates.new");
+  const auto path = root.temp_file_path("ai-feedback/aggregates.tsv");
+  ZenzFeedbackStore::Profile owner, other;
+  ZenzFeedbackStore::Profile::Usage usage;
+  ASSERT_TRUE(owner.Inspect(usage));
+  EXPECT_EQ(usage.capacity, 128u);
+  EXPECT_EQ(usage.used, 0u);
+  EXPECT_FALSE(std::filesystem::exists(directory));
+  {
+    ZenzFeedbackStore store;
+    ASSERT_TRUE(store.AttachProfile(owner));
+    ASSERT_TRUE(store.RecordAccepted("はし", "", "橋"));
+    ASSERT_TRUE(store.RecordManualBlock("はし", "", "橋"));
+    ASSERT_TRUE(store.RecordAccepted("はし", "", "箸"));
+    ASSERT_TRUE(owner.Inspect(usage));
+    EXPECT_EQ(usage.used, 2u);
+    EXPECT_EQ(usage.manual_blocks, 1u);
+    EXPECT_FALSE(other.Inspect(usage));
+    EXPECT_EQ(usage.used, 0u);
+  }
+  std::ofstream(pending) << "staged";
+  std::filesystem::permissions(pending, std::filesystem::perms::owner_read |
+                                       std::filesystem::perms::owner_write);
+  ASSERT_TRUE(other.Inspect(usage));
+  EXPECT_EQ(usage.used, 2u);
+  EXPECT_EQ(usage.manual_blocks, 1u);
+  EXPECT_TRUE(std::filesystem::exists(pending));
+  ASSERT_TRUE(owner.Clear(true));
+  ASSERT_TRUE(other.Inspect(usage));
+  EXPECT_EQ(usage.used, 1u);
+  EXPECT_EQ(usage.manual_blocks, 1u);
+  std::ofstream(path) << "truncated";
+  EXPECT_FALSE(owner.Inspect(usage));
+  EXPECT_EQ(usage.capacity, 0u);
+  EXPECT_FALSE(owner.Clear(true));
+  ASSERT_TRUE(owner.Clear(false));
+}
+
 TEST(ZenzFeedbackStoreTest, ProfileRoundTripSharingWeightsRollbackAndErase) {
   ScopedUserProfileForZenzFeedbackStoreTest root;
   const auto path = root.temp_file_path("ai-feedback/aggregates.tsv");

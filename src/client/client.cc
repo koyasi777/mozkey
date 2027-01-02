@@ -905,6 +905,39 @@ bool Client::ClearZenzSessionObservations() {
          output.zenz_session_observations_cleared();
 }
 
+bool Client::GetLinuxProfileFeedbackStatus(
+    commands::LinuxProfileFeedbackStatus* status) {
+  if (!status) return false;
+  status->Clear();
+  commands::Input input;
+  input.set_id(id_);
+  input.set_type(commands::Input::GET_LINUX_PROFILE_FEEDBACK_STATUS);
+  commands::Output output;
+  if (!Call(input, &output) || !output.has_error_code() ||
+      output.error_code() != commands::Output::SESSION_SUCCESS) {
+    return false;
+  }
+  const auto& result = output.linux_profile_feedback_status();
+  if (!result.has_used() || !result.has_capacity() ||
+      !result.has_manual_blocks() || result.capacity() == 0 ||
+      result.used() > result.capacity() ||
+      result.manual_blocks() > result.used()) {
+    return false;
+  }
+  *status = result;
+  return true;
+}
+
+bool Client::ClearLinuxProfileObservations() {
+  commands::Input input;
+  input.set_id(id_);
+  input.set_type(commands::Input::CLEAR_LINUX_PROFILE_OBSERVATIONS);
+  commands::Output output;
+  return Call(input, &output) && output.has_error_code() &&
+         output.error_code() == commands::Output::SESSION_SUCCESS &&
+         output.linux_profile_observations_cleared();
+}
+
 bool Client::ClearLinuxProfileFeedback() {
   commands::Input input;
   input.set_id(id_);

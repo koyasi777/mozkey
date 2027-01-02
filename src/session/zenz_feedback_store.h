@@ -108,6 +108,12 @@ class ZenzFeedbackStore {
   // The last public session releases its loaded records and directory lock.
   class Profile {
    public:
+    struct Usage {
+      uint32_t used;
+      uint32_t capacity;
+      uint32_t manual_blocks;
+    };
+    bool Inspect(Usage& usage) const;
     bool Clear(bool keep_manual_blocks);
    private:
     friend class ZenzFeedbackStore;

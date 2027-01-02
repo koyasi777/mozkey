@@ -1269,10 +1269,10 @@ struct ZenzFeedbackStore::SessionMemory {
     return Encode() == bytes;
   }
 
-  bool Load(bool create) {
+  bool Load(LinuxFeedbackFile::Access access) {
     file = std::make_unique<LinuxFeedbackFile>();
     std::string bytes;
-    return file->Open(create) && file->Read(&bytes) && Decode(bytes);
+    return file->Open(access) && file->Read(&bytes) && Decode(bytes);
   }
 
   template <typename Edit>
@@ -1332,7 +1332,7 @@ bool ZenzFeedbackStore::AttachProfile(Profile& profile) {
   auto active = profile.active_.lock();
   if (!active) {
     active = std::make_shared<SessionMemory>();
-    if (!active->Load(true)) return false;
+    if (!active->Load(LinuxFeedbackFile::Access::kCreate)) return false;
     profile.active_ = active;
   }
   memory_ = std::move(active);
@@ -1364,13 +1364,30 @@ void ZenzFeedbackStore::ClearSessionObservations() {
   if (memory_ && !UsingProfile()) KeepOnlyBlocks(memory_->counts);
 }
 
+bool ZenzFeedbackStore::Profile::Inspect(Usage& usage) const {
+  usage = {};
+  // Only a live, authorized session owns a shared lease. An explicit settings
+  // query without a session reads once and cannot grant access to any input.
+  auto current = active_.lock();
+  if (!current) {
+    current = std::make_shared<SessionMemory>();
+    if (!current->Load(LinuxFeedbackFile::Access::kInspect)) return false;
+  }
+  usage.capacity = SessionMemory::kMaxEntries;
+  usage.used = static_cast<uint32_t>(current->counts.size());
+  usage.manual_blocks = static_cast<uint32_t>(std::count_if(
+      current->counts.begin(), current->counts.end(),
+      [](const auto& row) { return row.second.hard_rejected; }));
+  return true;
+}
+
 bool ZenzFeedbackStore::Profile::Clear(bool keep_manual_blocks) {
   auto current = active_.lock();
   if (!keep_manual_blocks) {
     // Explicit deletion also works on unreadable formats, without decoding.
     if (!current) {
       LinuxFeedbackFile file;
-      return file.Open(false) && file.Erase();
+      return file.Open(LinuxFeedbackFile::Access::kExisting) && file.Erase();
     }
     if (!current->file->Erase()) return false;
     current->counts.clear();
@@ -1378,7 +1395,7 @@ bool ZenzFeedbackStore::Profile::Clear(bool keep_manual_blocks) {
   }
   if (!current) {
     current = std::make_shared<SessionMemory>();
-    if (!current->Load(false)) return false;
+    if (!current->Load(LinuxFeedbackFile::Access::kExisting)) return false;
   }
   if (current->counts.empty()) return true;
   return current->Update([](SessionMemory& staged) {

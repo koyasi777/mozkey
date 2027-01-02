@@ -359,6 +359,58 @@ namespace gui {
 
 namespace {
 QString StatusUiText(const char* english, const char* japanese);
+
+#ifdef MOZKEY_LINUX_SESSION_FEEDBACK
+// Only an explicit settings action requests counts. Never open the profile
+// here or expose saved text to the settings process.
+void ShowLinuxFeedbackUsage(QWidget* parent, client::ClientInterface& client) {
+  commands::LinuxProfileFeedbackStatus status;
+  if (!client.CheckVersionOrRestartServer() ||
+      !client.GetLinuxProfileFeedbackStatus(&status)) {
+    QMessageBox::warning(
+        parent, parent->windowTitle(),
+        StatusUiText("Could not check saved AI feedback. Nothing was deleted.",
+                     "AI 補正の保存状況を確認できませんでした。消去は行っていません。"));
+    return;
+  }
+  auto text = StatusUiText(
+      "%1 of %2 slots used, including %3 manual blocks.",
+      "%2 組のうち %1 組を使用中です。うち %3 組は手動ブロックです。")
+      .arg(status.used()).arg(status.capacity()).arg(status.manual_blocks());
+  if (status.used() == status.capacity()) {
+    text += StatusUiText(
+        "\nStorage is full. New combinations cannot be saved.",
+        "\n保存上限に達しています。新しい組み合わせは記録できません。");
+  }
+  QMessageBox box(QMessageBox::Information, parent->windowTitle(), text,
+                  QMessageBox::Close, parent);
+  box.setDefaultButton(QMessageBox::Close);
+  box.setEscapeButton(QMessageBox::Close);
+  auto* clear = box.addButton(
+      StatusUiText("Clear automatic records…", "自動記録だけを消去…"),
+      QMessageBox::ActionRole);
+  clear->setObjectName(QStringLiteral("clearLinuxProfileObservationsButton"));
+  clear->setEnabled(status.used() != 0);
+  box.exec();
+  if (box.clickedButton() != clear) return;
+  if (QMessageBox::question(
+          parent, parent->windowTitle(),
+          StatusUiText("Clear all saved acceptance and rejection counts? "
+                       "Manual blocks, field memory and Mozc history will remain.",
+                       "保存した補正の採用・却下の自動記録をすべて消去しますか？ "
+                       "手動ブロック、入力欄の一時記憶、Mozc の履歴は残ります。"),
+          QMessageBox::Ok | QMessageBox::Cancel,
+          QMessageBox::Cancel) != QMessageBox::Ok) return;
+  if (!client.CheckVersionOrRestartServer() ||
+      !client.ClearLinuxProfileObservations()) {
+    QMessageBox::critical(
+        parent, parent->windowTitle(),
+        StatusUiText("Could not confirm deletion of automatic records.",
+                     "自動記録の消去を確認できませんでした。"));
+  }
+}
+#endif
+
 #ifdef _WIN32
 void NotifyDisplayAttributeUpdate();
 #endif  // _WIN32
@@ -897,6 +949,13 @@ ConfigDialog::ConfigDialog()
       zenzFeedbackLearningSubsectionWidget);
   linux_profile_feedback_->setObjectName(QStringLiteral("linuxProfileFeedbackCheckBox"));
   scopes->addWidget(linux_profile_feedback_);
+  auto* usage = new QPushButton(
+      StatusUiText("Check saved feedback…", "AI 補正の保存状況を確認…"),
+      zenzFeedbackLearningSubsectionWidget);
+  usage->setObjectName(QStringLiteral("linuxProfileFeedbackUsageButton"));
+  connect(usage, &QPushButton::clicked, this,
+          [this] { ShowLinuxFeedbackUsage(this, *client_); });
+  scopes->addWidget(usage, 0, Qt::AlignLeft);
   auto* erase = new QPushButton(
       StatusUiText("Clear saved feedback…", "保存した補正と手動ブロックを消去…"),
       zenzFeedbackLearningSubsectionWidget);
@@ -905,7 +964,8 @@ ConfigDialog::ConfigDialog()
   horizontalLayout_zenzFeedbackLearningSubsection->insertLayout(0, scopes);
   QWidget::setTabOrder(zenzMozcHistoryLearningCheckBox, linux_session_feedback_);
   QWidget::setTabOrder(linux_session_feedback_, linux_profile_feedback_);
-  QWidget::setTabOrder(linux_profile_feedback_, erase);
+  QWidget::setTabOrder(linux_profile_feedback_, usage);
+  QWidget::setTabOrder(usage, erase);
   QWidget::setTabOrder(erase, zenzFeedbackRecordingCheckBox);
   connect(erase, &QPushButton::clicked, this, [this] {
     if (QMessageBox::question(

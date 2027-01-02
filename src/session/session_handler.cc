@@ -695,9 +695,31 @@ bool SessionHandler::EvalCommand(commands::Command* command) {
           commands::Output::SESSION_SUCCESS);
       eval_succeeded = true;
       break;
-    case commands::Input::CLEAR_LINUX_PROFILE_FEEDBACK:
-      eval_succeeded = feedback_profile_.Clear(/*keep_manual_blocks=*/false);
-      command->mutable_output()->set_linux_profile_feedback_cleared(eval_succeeded);
+    case commands::Input::GET_LINUX_PROFILE_FEEDBACK_STATUS: {
+      session::ZenzFeedbackStore::Profile::Usage usage;
+      eval_succeeded = feedback_profile_.Inspect(usage);
+      if (eval_succeeded) {
+        auto* out = command->mutable_output();
+        auto* status = out->mutable_linux_profile_feedback_status();
+        status->set_used(usage.used);
+        status->set_capacity(usage.capacity);
+        status->set_manual_blocks(usage.manual_blocks);
+        out->set_error_code(commands::Output::SESSION_SUCCESS);
+      }
+      break;
+    }
+    case commands::Input::CLEAR_LINUX_PROFILE_OBSERVATIONS:
+    case commands::Input::CLEAR_LINUX_PROFILE_FEEDBACK: {
+      const bool preserve = command->input().type() ==
+                            commands::Input::CLEAR_LINUX_PROFILE_OBSERVATIONS;
+      eval_succeeded = feedback_profile_.Clear(preserve);
+      if (preserve) {
+        command->mutable_output()->set_linux_profile_observations_cleared(
+            eval_succeeded);
+      } else {
+        command->mutable_output()->set_linux_profile_feedback_cleared(
+            eval_succeeded);
+      }
       if (eval_succeeded) {
         // Revoke pending comparisons and rollback handles before another
         // session can record a new observation for the same pair.
@@ -709,6 +731,7 @@ bool SessionHandler::EvalCommand(commands::Command* command) {
         command->mutable_output()->set_error_code(commands::Output::SESSION_SUCCESS);
       }
       break;
+    }
     case commands::Input::CLEAR_ZENZ_SESSION_FEEDBACK:
       for (SessionElement& element : *session_map_) {
         if (element.value && !element.value->UsingProfileFeedback()) {

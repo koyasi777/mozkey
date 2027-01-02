@@ -47,7 +47,9 @@ LinuxFeedbackFile::~LinuxFeedbackFile() {
   if (directory_ >= 0) close(directory_);
 }
 
-bool LinuxFeedbackFile::Open(bool create) {
+bool LinuxFeedbackFile::Open(Access access) {
+  const bool create = access == Access::kCreate;
+  const bool writable = access != Access::kInspect;
   if (directory_ >= 0) return false;
   const std::string path = SystemUtil::GetUserProfileDirectory();
   if (path.empty() || path.front() != '/') return false;
@@ -63,9 +65,11 @@ bool LinuxFeedbackFile::Open(bool create) {
   if (dir.fd < 0) return !create && errno == ENOENT;
   if (fstat(dir.fd, &st) != 0 || st.st_uid != geteuid() ||
       (st.st_mode & 07777) != 0700 ||
-      flock(dir.fd, LOCK_EX | LOCK_NB) != 0 || !Remove(dir.fd, kPending)) {
+      flock(dir.fd, LOCK_EX | LOCK_NB) != 0 ||
+      (writable && !Remove(dir.fd, kPending))) {
     return false;
   }
+  writable_ = writable;
   directory_ = dir.fd;
   dir.fd = -1;
   return true;
@@ -93,6 +97,7 @@ bool LinuxFeedbackFile::Read(std::string* bytes) const {
 }
 
 bool LinuxFeedbackFile::Replace(absl::string_view bytes) const {
+  if (!writable_) return false;
   if (bytes.empty()) return Erase();
   if (directory_ < 0 || bytes.size() > kMaxBytes ||
       !SafeOrMissing(directory_, kSnapshot)) return false;
@@ -122,8 +127,10 @@ bool LinuxFeedbackFile::Replace(absl::string_view bytes) const {
 }
 
 bool LinuxFeedbackFile::Erase() const {
-  return directory_ < 0 ||
-         (Remove(directory_, kPending) && Remove(directory_, kSnapshot));
+  // Clearing a profile that has never been created is a successful no-op.
+  if (directory_ < 0) return true;
+  return writable_ && Remove(directory_, kPending) &&
+         Remove(directory_, kSnapshot);
 }
 }  // namespace mozc::session
 #endif

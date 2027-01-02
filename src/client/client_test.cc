@@ -895,6 +895,65 @@ TEST_F(ClientTest, ProfileFeedbackErasureRequiresSpecificAcknowledgement) {
   EXPECT_FALSE(generated.has_config());
 }
 
+TEST_F(ClientTest, ProfileUsageRequiresConsistentCounters) {
+  ASSERT_TRUE(SetupConnection(123));
+  commands::Output reply;
+  reply.set_id(0);
+  reply.set_error_code(commands::Output::SESSION_SUCCESS);
+  commands::LinuxProfileFeedbackStatus result;
+  result.set_used(123);
+  SetMockOutput(reply);
+  EXPECT_FALSE(client_->GetLinuxProfileFeedbackStatus(&result));
+  EXPECT_FALSE(result.has_used());
+  auto* status = reply.mutable_linux_profile_feedback_status();
+  status->set_capacity(128);
+  status->set_used(128);
+  SetMockOutput(reply);
+  EXPECT_FALSE(client_->GetLinuxProfileFeedbackStatus(&result));
+  status->set_manual_blocks(129);
+  SetMockOutput(reply);
+  EXPECT_FALSE(client_->GetLinuxProfileFeedbackStatus(&result));
+  status->set_used(129);
+  SetMockOutput(reply);
+  EXPECT_FALSE(client_->GetLinuxProfileFeedbackStatus(&result));
+  status->set_used(128);
+  status->set_manual_blocks(17);
+  SetMockOutput(reply);
+  ASSERT_TRUE(client_->GetLinuxProfileFeedbackStatus(&result));
+  EXPECT_EQ(result.used(), 128);
+  EXPECT_EQ(result.manual_blocks(), 17);
+  commands::Input generated;
+  GetGeneratedInput(&generated);
+  EXPECT_EQ(generated.type(), commands::Input::GET_LINUX_PROFILE_FEEDBACK_STATUS);
+  EXPECT_FALSE(generated.has_context());
+  reply.set_error_code(commands::Output::SESSION_FAILURE);
+  SetMockOutput(reply);
+  EXPECT_FALSE(client_->GetLinuxProfileFeedbackStatus(&result));
+  EXPECT_FALSE(result.has_used());
+}
+
+TEST_F(ClientTest, SavedObservationEraseCannotFallBackToFullErase) {
+  ASSERT_TRUE(SetupConnection(123));
+  commands::Output reply;
+  reply.set_id(0);
+  reply.set_error_code(commands::Output::SESSION_SUCCESS);
+  reply.set_linux_profile_feedback_cleared(true);
+  SetMockOutput(reply);
+  EXPECT_FALSE(client_->ClearLinuxProfileObservations());
+  reply.clear_linux_profile_feedback_cleared();
+  reply.set_linux_profile_observations_cleared(true);
+  SetMockOutput(reply);
+  EXPECT_FALSE(client_->ClearLinuxProfileFeedback());
+  SetMockOutput(reply);
+  EXPECT_TRUE(client_->ClearLinuxProfileObservations());
+  commands::Input generated;
+  GetGeneratedInput(&generated);
+  EXPECT_EQ(generated.type(), commands::Input::CLEAR_LINUX_PROFILE_OBSERVATIONS);
+  reply.set_error_code(commands::Output::SESSION_FAILURE);
+  SetMockOutput(reply);
+  EXPECT_FALSE(client_->ClearLinuxProfileObservations());
+}
+
 TEST_F(ClientTest, SelectiveFeedbackEraseRequiresItsOwnAcknowledgement) {
   ASSERT_TRUE(SetupConnection(123));
   commands::Output reply;
