@@ -196,7 +196,8 @@ bool Converter::StartConversion(const ConversionRequest& request,
 
   segments->InitForConvert(key);
   ApplyConversion(segments, request);
-  return IsValidSegments(request, *segments);
+  return !request.options().deadline.Expired() &&
+         IsValidSegments(request, *segments);
 }
 
 std::shared_ptr<const LocalLexiconScope> Converter::CaptureLocalScope(
@@ -392,13 +393,16 @@ Converter::StartConversionWithAlternatives(const ConversionRequest& request,
 
 bool Converter::StartReverseConversion(Segments* segments,
                                        const absl::string_view key) const {
-  segments->Clear();
-  if (key.empty()) {
-    return false;
-  }
-  segments->InitForConvert(key);
+  return StartReverseConversionUntil(segments, key, {});
+}
 
-  return reverse_converter_.ReverseConvert(key, segments);
+bool Converter::StartReverseConversionUntil(Segments* segments,
+                                            absl::string_view key,
+                                            ConversionDeadline deadline) const {
+  segments->Clear();
+  if (key.empty() || deadline.Expired()) return false;
+  segments->InitForConvert(key);
+  return reverse_converter_.ReverseConvert(key, segments, deadline);
 }
 
 // static
@@ -1664,11 +1668,24 @@ void Converter::CancelConversion(Segments* segments) const {
 void Converter::ResetConversion(Segments* segments) const { segments->Clear(); }
 
 void Converter::RevertConversion(Segments* segments) const {
-  if (segments->revert_id() == 0) {
+  RevertImpl(segments, RevertMode::kApplicationEdit);
+}
+
+void Converter::RevertCommittedConversion(Segments* segments) const {
+  RevertImpl(segments, RevertMode::kWholeCommit);
+}
+
+void Converter::RevertImpl(Segments* segments, RevertMode mode) const {
+  if (segments == nullptr || segments->revert_id() == 0) {
     return;
   }
-  rewriter_->Revert(*segments);
-  predictor_->Revert(segments->revert_id());
+  if (mode == RevertMode::kWholeCommit) {
+    rewriter_->RevertCommit(*segments);
+    predictor_->RevertCommit(segments->revert_id());
+  } else {
+    rewriter_->Revert(*segments);
+    predictor_->Revert(segments->revert_id());
+  }
   segments->set_revert_id(0);
 }
 
@@ -1872,6 +1889,8 @@ void Converter::ApplyWithView(Segments* segments,
       return;
     }
   } else if (!immutable_converter_->Convert(request.options(), segments)) {
+    // Incomplete paths must never enter the ordinary fallback rewriters.
+    if (request.options().deadline.Expired()) return;
     // Conversion can fail for keys like "12". Even in such cases, rewriters
     // (e.g., number and variant rewriters) can populate some candidates.
     // Therefore, this is not an error.
@@ -1884,7 +1903,9 @@ void Converter::ApplyWithView(Segments* segments,
 void Converter::ApplyPredictionAndRewriters(const ConversionRequest& request,
                                             Segments* segments,
                                             LexiconConversion* view) const {
+  if (request.options().deadline.Expired()) return;
   MaybeApplyPredictionToConversion(request, segments, view);
+  if (request.options().deadline.Expired()) return;
   if (!view || !view->failed) ApplyPostProcessing(request, segments, view);
 }
 
@@ -2157,7 +2178,7 @@ void Converter::MaybeApplyPredictionToConversion(
   // SupplementalModel (PostCorrection).
   const std::vector<prediction::Result> results =
       PredictForConversion(request, *segments, *default_result);
-  if (results.empty()) {
+  if (results.empty() || request.options().deadline.Expired()) {
     return;
   }
 

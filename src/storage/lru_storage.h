@@ -98,6 +98,14 @@ class LruStorage {
   // CAUTION: despite the name, it does nothing if there's no value of |key|.
   bool TryInsert(absl::string_view key, const char* value);
 
+  // Restores a previous value and timestamp without inserting or evicting.
+  // The caller must check that the current write is still theirs to undo.
+  // Moves the entry in timestamp order; ties within a second are unspecified.
+  // Fails without changes for a missing entry, a closed storage, a value of
+  // the wrong size, or a zero timestamp (reserved for unused slots).
+  bool RestoreExisting(absl::string_view key, absl::string_view value,
+                       uint32_t last_access_time);
+
   // Deletes the element if exists.  Returns false on failure (it's not failure
   // if the element for |key| doesn't exist.)
   bool Delete(absl::string_view key);

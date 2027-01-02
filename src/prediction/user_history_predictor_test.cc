@@ -5608,6 +5608,119 @@ TEST_F(UserHistoryPredictorTest, GuessRevertedValueOffset) {
   EXPECT_EQ(run_test("渋谷駅", "停車駅"), 0);
 }
 
+TEST_F(UserHistoryPredictorTest, RevertCommitDoesNotRestoreMatchingText) {
+  auto* predictor = GetUserHistoryPredictorWithClearedHistory();
+  UserHistoryPredictorTestPeer peer(*predictor);
+  constexpr absl::string_view kKey = "とうきょうえき";
+  constexpr absl::string_view kValue = "東京駅";
+  auto commit = [&](uint32_t id) {
+    SegmentsProxy segments;
+    const auto request = SetUpInputForConversion(kKey, &composer_, &segments);
+    segments.AddCandidate(0, kValue);
+    predictor->Finish(request, segments.MakeLearningResults(), id);
+  };
+  auto frequency = [&] {
+    const auto entry = peer.storage_().Lookup(kKey, kValue);
+    return entry ? entry->suggestion_freq() : 0;
+  };
+  commit(1);
+  commit(2);
+  ASSERT_EQ(frequency(), 2);
+  predictor->RevertCommit(2);
+  ASSERT_EQ(frequency(), 1);
+  // This may be unrelated preceding text, or the retained text after
+  // CancelLastLearning. Neither should reapply the reverted increment.
+  context_.set_preceding_text(kValue);
+  SegmentsProxy segments;
+  predictor->CommitContext(SetUpInputForSuggestion("", &composer_, &segments));
+  EXPECT_EQ(frequency(), 1);
+  commit(3);
+  predictor->Revert(2);  // A stale copy must not undo commit 3.
+  EXPECT_EQ(frequency(), 2);
+}
+
+TEST_F(UserHistoryPredictorTest, ProtectedContextDropsPartialRestore) {
+  auto* predictor = GetUserHistoryPredictorWithClearedHistory();
+  UserHistoryPredictorTestPeer peer(*predictor);
+  auto exercise = [&](auto protect, bool via_predict) {
+    SegmentsProxy segments;
+    constexpr absl::string_view kKey = "とうきょうえき";
+    constexpr absl::string_view kValue = "東京駅";
+    predictor->ClearAllHistory();
+    const auto request = SetUpInputForConversion(kKey, &composer_, &segments);
+    segments.AddCandidate(0, kValue);
+    predictor->Finish(request, segments.MakeLearningResults(), kRevertId);
+    predictor->Revert(kRevertId);
+    context_.set_preceding_text(kValue);
+    const auto saved_config = config_;
+    protect();
+    if (via_predict) {
+      predictor->Predict(SetUpInputForSuggestion("とう", &composer_, &segments));
+    } else {
+      predictor->CommitContext(
+          SetUpInputForSuggestion("", &composer_, &segments));
+    }
+    config_ = saved_config;
+    context_.Clear();
+    context_.set_preceding_text(kValue);
+    predictor->CommitContext(SetUpInputForSuggestion("", &composer_, &segments));
+    const auto entry = peer.storage_().Lookup(kKey, kValue);
+    EXPECT_TRUE(!entry || entry->suggestion_freq() == 0);
+    context_.Clear();
+  };
+  exercise([&] { context_.set_is_private_input(true); }, true);
+  exercise([&] { context_.set_input_field_type(commands::Context::PASSWORD); },
+           false);
+  exercise([&] { config_.set_incognito_mode(true); }, true);
+  exercise([&] { config_.set_history_learning_level(Config::READ_ONLY); }, false);
+  exercise([&] { config_.set_history_learning_level(Config::NO_HISTORY); }, true);
+  exercise([&] { config_.set_use_history_suggest(false); }, false);
+}
+
+TEST_F(UserHistoryPredictorTest, ClearAndReloadInvalidateRevertState) {
+  auto* predictor = GetUserHistoryPredictorWithClearedHistory();
+  UserHistoryPredictorTestPeer peer(*predictor);
+  constexpr absl::string_view kKey = "とうきょうえき";
+  constexpr absl::string_view kValue = "東京駅";
+  auto commit = [&](uint32_t id) {
+    SegmentsProxy segments;
+    const auto request = SetUpInputForConversion(kKey, &composer_, &segments);
+    segments.AddCandidate(0, kValue);
+    predictor->Finish(request, segments.MakeLearningResults(), id);
+  };
+  auto frequency = [&] {
+    const auto entry = peer.storage_().Lookup(kKey, kValue);
+    return entry ? entry->suggestion_freq() : 0;
+  };
+  for (bool reload : {false, true}) {
+    SCOPED_TRACE(reload);
+    predictor->ClearAllHistory();
+    context_.Clear();
+    commit(1);
+    commit(2);
+    predictor->Revert(2);
+    ASSERT_EQ(frequency(), 1);
+    if (reload) {
+      predictor->Sync();
+      predictor->Wait();
+      predictor->Reload();
+      predictor->Wait();
+    } else {
+      predictor->ClearAllHistory();
+    }
+    const int expected = reload ? 1 : 0;
+    ASSERT_EQ(frequency(), expected);
+    context_.set_preceding_text(kValue);
+    SegmentsProxy segments;
+    predictor->CommitContext(SetUpInputForSuggestion("", &composer_, &segments));
+    EXPECT_EQ(frequency(), expected);
+    context_.Clear();
+    commit(3);
+    predictor->RevertCommit(1);
+    EXPECT_EQ(frequency(), expected + 1);
+  }
+}
+
 TEST_F(UserHistoryPredictorTest, PartialRevert) {
   std::vector<Result> results;
 

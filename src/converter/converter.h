@@ -115,6 +115,9 @@ class Converter final : public ConverterInterface {
   bool StartReverseConversion(Segments* segments,
                               absl::string_view key) const override;
   [[nodiscard]]
+  bool StartReverseConversionUntil(Segments* segments, absl::string_view key,
+                                   ConversionDeadline deadline) const override;
+  [[nodiscard]]
   bool StartPrediction(const ConversionRequest& request,
                        Segments* segments) const override;
 
@@ -169,6 +172,7 @@ class Converter final : public ConverterInterface {
   void CancelConversion(Segments* segments) const override;
   void ResetConversion(Segments* segments) const override;
   void RevertConversion(Segments* segments) const override;
+  void RevertCommittedConversion(Segments* segments) const override;
   void DiscardConversionRevertState(Segments* segments) const override;
 
   [[nodiscard]]
@@ -254,6 +258,8 @@ class Converter final : public ConverterInterface {
 
  private:
   friend class ConverterTestPeer;
+  enum class RevertMode { kApplicationEdit, kWholeCommit };
+  void RevertImpl(Segments* segments, RevertMode mode) const;
   bool ResizeOne(Segments* segments, const ConversionRequest& request,
                  size_t index, int offset, LexiconConversion* view) const;
   bool ResizeWithView(Segments* segments, const ConversionRequest& request,

@@ -395,11 +395,16 @@ bool UserHistoryPredictor::Sync() {
 
 bool UserHistoryPredictor::Reload() {
   storage_.Wait();
+  // Neither undo snapshots nor a pending prefix belong to the new storage.
+  revert_cache_.Clear();
+  last_committed_entries_.store(nullptr);
   storage_.AsyncLoad();
   return true;
 }
 
 bool UserHistoryPredictor::ClearAllHistory() {
+  revert_cache_.Clear();
+  last_committed_entries_.store(nullptr);
   storage_.Clear();  // Clear is blocking.
   return true;
 }
@@ -2533,7 +2538,16 @@ void UserHistoryPredictor::InsertHistoryForConversionSegments(
 }
 
 void UserHistoryPredictor::Revert(uint32_t revert_id) {
-  if (storage_.IsSyncerInCriticalSection()) {
+  RevertInternal(revert_id, /*allow_partial_restore=*/true);
+}
+
+void UserHistoryPredictor::RevertCommit(uint32_t revert_id) {
+  RevertInternal(revert_id, /*allow_partial_restore=*/false);
+}
+
+void UserHistoryPredictor::RevertInternal(uint32_t revert_id,
+                                          bool allow_partial_restore) {
+  if (allow_partial_restore && storage_.IsSyncerInCriticalSection()) {
     MOZC_VLOG(2) << "Syncer is running";
     return;
   }
@@ -2543,14 +2557,18 @@ void UserHistoryPredictor::Revert(uint32_t revert_id) {
     return;
   }
 
-  // `last_committed_entries` keeps the original entries before Revert.
-  auto last_committed_entries = std::make_shared<RevertEntries>();
+  // Each handle is consumed once, including when the caller has cloned
+  // Segments. A stale Revert must not overwrite a subsequent commit.
+  revert_cache_.Erase(revert_id);
+  std::shared_ptr<RevertEntries> last_committed_entries;
+  if (allow_partial_restore && !revert_entries.reversible_external_learning) {
+    last_committed_entries = std::make_shared<RevertEntries>();
+    last_committed_entries->result = revert_entries.result;
+  }
 
-  // `revert_entries.entries` store the entries before the commit,
-  // while `last_committed_entries->entries` will store the entries after the
-  // commit.
-  last_committed_entries->result = revert_entries.result;
-
+  // Keep the snapshot taken by AsyncSave on one side of the rollback.
+  // A whole-commit undo must not be dropped when that snapshot is in flight.
+  auto lock = storage_.AcquireUniqueLock();
   for (const auto& [key_begin, value_begin, revert_entry] :
        revert_entries.entries) {
     // We do not explicitly remove the entry from the `dic_`, but simply
@@ -2563,8 +2581,10 @@ void UserHistoryPredictor::Revert(uint32_t revert_id) {
         committed_entry) {
       // Stores the entries after the commit so we can redo the commit
       // operations after Revert().
-      last_committed_entries->entries.emplace_back(key_begin, value_begin,
-                                                   *committed_entry);
+      if (last_committed_entries) {
+        last_committed_entries->entries.emplace_back(key_begin, value_begin,
+                                                     *committed_entry);
+      }
       // Performs the actual revert operation. dic_ will store the
       // reverted entries.
       *committed_entry = revert_entry;
@@ -2578,18 +2598,14 @@ void UserHistoryPredictor::Revert(uint32_t revert_id) {
     if (EntrySnapshot committed_history_entry =
             storage_.MutableLookup(revert_history_entry);
         committed_history_entry) {
-      last_committed_entries->history_entry = *committed_history_entry;
+      if (last_committed_entries) {
+        last_committed_entries->history_entry = *committed_history_entry;
+      }
       *committed_history_entry = revert_history_entry;
     }
   }
 
-  if (revert_entries.reversible_external_learning) {
-    // External Zenz rollback is final for this transaction. Do not let the next
-    // input partially re-commit a surviving prefix.
-    last_committed_entries_.store(nullptr);
-  } else {
-    last_committed_entries_.store(std::move(last_committed_entries));
-  }
+  last_committed_entries_.store(std::move(last_committed_entries));
 }
 
 void UserHistoryPredictor::DiscardRevert(uint32_t revert_id) {
@@ -2849,6 +2865,18 @@ void UserHistoryPredictor::MaybeProcessPartialRevertEntry(
   }
 
   last_committed_entries_.store(nullptr);
+
+  // Reconstructing the prefix writes history, including new entries.
+  // A private/read-only context must neither supply text for that operation
+  // nor carry the pending restore into a later, unrelated input field.
+  if (request.incognito_mode() || request.context().is_private_input() ||
+      request.context().input_field_type() == commands::Context::PASSWORD ||
+      request.composer().GetInputFieldType() == commands::Context::PASSWORD ||
+      request.config().history_learning_level() !=
+          config::Config::DEFAULT_HISTORY ||
+      !request.config().use_history_suggest()) {
+    return;
+  }
 
   // Gets the actual cursor position after committing the result.
   const int32_t actual_value_end = GuessRevertedValueOffset(

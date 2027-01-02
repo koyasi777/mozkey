@@ -65,6 +65,7 @@ class MergerRewriter : public RewriterInterface {
     }
 
     for (const std::unique_ptr<RewriterInterface>& rewriter : rewriters_) {
+      if (request.options().deadline.Expired()) return std::nullopt;
       std::optional<ResizeSegmentsRequest> resize_request =
           rewriter->CheckResizeSegmentsRequest(request, segments);
       if (resize_request.has_value()) {
@@ -98,6 +99,7 @@ class MergerRewriter : public RewriterInterface {
 
     bool is_updated = false;
     for (const std::unique_ptr<RewriterInterface>& rewriter : rewriters_) {
+      if (request.options().deadline.Expired()) return false;
       if (rewriter->capability(request) & capability_type) {
         is_updated |= rewriter->Rewrite(request, segments);
       }
@@ -158,6 +160,12 @@ class MergerRewriter : public RewriterInterface {
   void Revert(const Segments& segments) override {
     for (const std::unique_ptr<RewriterInterface>& rewriter : rewriters_) {
       rewriter->Revert(segments);
+    }
+  }
+
+  void RevertCommit(const Segments& segments) override {
+    for (const auto& rewriter : rewriters_) {
+      rewriter->RevertCommit(segments);
     }
   }
 

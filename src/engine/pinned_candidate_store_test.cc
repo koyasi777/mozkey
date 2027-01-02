@@ -1,6 +1,10 @@
 // Copyright 2026 Mozkey contributors.
 #include "engine/pinned_candidate_store.h"
 
+#if defined(__linux__) && !defined(__ANDROID__) && !defined(OS_CHROMEOS)
+#include <sys/stat.h>
+#endif
+
 #include <atomic>
 #include <cstddef>
 #include <functional>
@@ -15,6 +19,31 @@
 
 namespace mozc::engine {
 namespace {
+
+#if defined(__linux__) && !defined(__ANDROID__) && !defined(OS_CHROMEOS)
+TEST(PinnedCandidateStoreTest, PrivateReplacementPreservesUnrelatedFiles) {
+  auto dir = mozc::TempDirectory::Default().CreateTempDirectory();
+  ASSERT_TRUE(dir.ok());
+  const auto path = FileUtil::JoinPath(dir->path(), "pins.tsv");
+  const auto unrelated = path + ".tmp";
+  ASSERT_TRUE(FileUtil::SetContents(unrelated, "unrelated").ok());
+  PinnedCandidateStore store(path);
+  ASSERT_TRUE(store.Pin("はし", "橋"));
+  struct stat st;
+  ASSERT_EQ(::stat(path.c_str(), &st), 0);
+  EXPECT_EQ(st.st_mode & 0777, 0600);
+  ASSERT_EQ(::chmod(path.c_str(), 0644), 0);
+  ASSERT_TRUE(store.Pin("はこ", "箱"));
+  ASSERT_EQ(::stat(path.c_str(), &st), 0);
+  EXPECT_EQ(st.st_mode & 0777, 0600);
+  ASSERT_TRUE(store.Unpin("はし", "橋"));
+  ASSERT_TRUE(store.Unpin("はこ", "箱"));
+  ASSERT_EQ(::stat(path.c_str(), &st), 0);
+  EXPECT_EQ(st.st_size, 0);
+  EXPECT_EQ(st.st_mode & 0777, 0600);
+  EXPECT_EQ(FileUtil::GetContents(unrelated).value(), "unrelated");
+}
+#endif
 
 TEST(PinnedCandidateStoreTest, Phase12BatchPinsCheckSnapshot) {
   auto dir = mozc::TempDirectory::Default().CreateTempDirectory();

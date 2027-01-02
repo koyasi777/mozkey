@@ -636,6 +636,7 @@ mozc_cc_library(
     deps = [
         ":segments",
         "//request:conversion_request",
+        "//request:options",
         "@com_google_absl//absl/strings",
         "@com_google_absl//absl/types:span",
     ],
@@ -817,6 +818,7 @@ mozc_cc_library(
         "//base/strings:assign",
         "//protocol:commands_cc_proto",
         "//request:conversion_request",
+        "//request:options",
         "@com_google_absl//absl/log",
         "@com_google_absl//absl/log:check",
         "@com_google_absl//absl/strings:string_view",
@@ -839,6 +841,7 @@ mozc_cc_test(
         "//protocol:user_dictionary_storage_cc_proto",
         "//rewriter",
         "//testing:gunit_main",
+        "//request:options",
         "@com_google_absl//absl/log:check",
         "@com_google_absl//absl/strings",
         "@com_google_absl//absl/strings:string_view",

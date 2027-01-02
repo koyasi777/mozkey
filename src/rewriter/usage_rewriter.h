@@ -40,6 +40,7 @@
 
 #include "absl/base/attributes.h"
 #include "absl/container/flat_hash_map.h"
+#include "absl/container/inlined_vector.h"
 #include "absl/strings/string_view.h"
 #include "base/bits.h"
 #include "base/container/serialized_string_array.h"
@@ -88,14 +89,23 @@ class UsageRewriter : public RewriterInterface {
   ASSERT_ALIGNED(UsageDictItem, conjugation_id);
   ASSERT_ALIGNED(UsageDictItem, meaning_index);
 
-  using StrPair = std::pair<std::string, std::string>;
+  // A surface has one fallback and usually only one reading. Keep them
+  // together so that exact and heuristic lookups share the same index.
+  struct Surface {
+    const UsageDictItem* fallback = nullptr;
+    absl::InlinedVector<std::pair<std::string, const UsageDictItem*>, 1>
+        readings;
+  };
+  const UsageDictItem* Find(absl::string_view key, absl::string_view value) const;
+
   static std::string GetKanjiPrefixAndOneHiragana(absl::string_view word);
 
   const UsageDictItem* LookupUnmatchedUsageHeuristically(
       const converter::Candidate& candidate) const;
   const UsageDictItem* LookupUsage(const converter::Candidate& candidate) const;
 
-  absl::flat_hash_map<StrPair, const UsageDictItem*> key_value_usageitem_map_;
+  absl::flat_hash_map<std::string, Surface> surfaces_;
+  size_t num_entries_ = 0;  // Distinct (reading, surface) pairs, including fallback.
   const dictionary::DictionaryInterface& dictionary_;
   const dictionary::PosMatcher pos_matcher_;
   absl::string_view base_conjugation_suffix_data_;

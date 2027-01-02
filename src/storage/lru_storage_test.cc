@@ -484,6 +484,79 @@ TEST_F(LruStorageTest, DeleteElementsBefore) {
   EXPECT_EQ(values, kExpectedAfterDelete);
 }
 
+TEST_F(LruStorageTest, RestoreExistingPreservesBinaryValueTimeAndLru) {
+  ScopedClockMock clock(absl::FromUnixSeconds(10));
+  TempFile file(testing::MakeTempFileOrDie());
+  LruStorage storage;
+  ASSERT_TRUE(storage.OpenOrCreate(file.path().c_str(), 4, 3, kSeed));
+  const std::string original("a\0b\0", 4);
+  ASSERT_TRUE(storage.Insert("first", "1111"));
+  clock->Advance(absl::Seconds(10));
+  ASSERT_TRUE(storage.Insert("target", original.data()));
+  clock->Advance(absl::Seconds(10));
+  ASSERT_TRUE(storage.Insert("last", "3333"));
+  clock->Advance(absl::Seconds(10));
+  ASSERT_TRUE(storage.TryInsert("target", "edit"));
+
+  ASSERT_TRUE(storage.RestoreExisting("target", original, 20));
+  const auto verify = [&]() {
+    EXPECT_EQ(storage.used_size(), 3);
+    uint32_t timestamp = 0;
+    ASSERT_NE(storage.Lookup("target", &timestamp), nullptr);
+    EXPECT_EQ(timestamp, 20);
+    EXPECT_EQ(storage.LookupAsString("target"), original);
+    std::vector<std::string> values;
+    storage.GetAllValues(&values);
+    EXPECT_THAT(values, ::testing::ElementsAre("3333", original, "1111"));
+  };
+  verify();
+  storage.Close();
+  ASSERT_TRUE(storage.Open(file.path().c_str()));
+  verify();
+
+  // Exercise both directions and a value borrowed from the mapped record.
+  ASSERT_TRUE(storage.RestoreExisting("target", "edit", 40));
+  std::vector<std::string> values;
+  storage.GetAllValues(&values);
+  EXPECT_THAT(values, ::testing::ElementsAre("edit", "3333", "1111"));
+  ASSERT_TRUE(storage.RestoreExisting("target", storage.LookupAsString("target"),
+                                      5));
+  ASSERT_TRUE(storage.Insert("new", "4444"));
+  EXPECT_EQ(storage.Lookup("target"), nullptr);
+  EXPECT_EQ(storage.LookupAsString("first"), "1111");
+  EXPECT_EQ(storage.DeleteElementsBefore(20), 1);
+  EXPECT_EQ(storage.Lookup("first"), nullptr);
+}
+
+TEST_F(LruStorageTest, RestoreExistingRejectsInvalidInputWithoutChanges) {
+  ScopedClockMock clock(absl::FromUnixSeconds(10));
+  TempFile file(testing::MakeTempFileOrDie());
+  LruStorage storage;
+  EXPECT_FALSE(storage.RestoreExisting("key", "edit", 1));
+  ASSERT_TRUE(storage.OpenOrCreate(file.path().c_str(), 4, 2, kSeed));
+  ASSERT_TRUE(storage.Insert("key", "keep"));
+  clock->Advance(absl::Seconds(10));
+  ASSERT_TRUE(storage.Insert("other", "also"));
+  EXPECT_FALSE(storage.RestoreExisting("key", "edit", 0));
+  EXPECT_FALSE(storage.RestoreExisting("key", "abc", 30));
+  EXPECT_FALSE(storage.RestoreExisting("key", "abcde", 30));
+  EXPECT_FALSE(storage.RestoreExisting("absent", "edit", 30));
+  uint32_t timestamp = 0;
+  ASSERT_NE(storage.Lookup("key", &timestamp), nullptr);
+  EXPECT_EQ(timestamp, 10);
+  std::vector<std::string> values;
+  storage.GetAllValues(&values);
+  EXPECT_THAT(values, ::testing::ElementsAre("also", "keep"));
+  ASSERT_TRUE(storage.Delete("key"));
+  EXPECT_FALSE(storage.RestoreExisting("key", "edit", 30));
+  EXPECT_EQ(storage.used_size(), 1);
+  ASSERT_TRUE(storage.Clear());
+  EXPECT_FALSE(storage.RestoreExisting("other", "edit", 30));
+  EXPECT_EQ(storage.used_size(), 0);
+  storage.Close();
+  EXPECT_FALSE(storage.RestoreExisting("key", "edit", 30));
+}
+
 TEST_F(LruStorageTest, UnopenedAndClosedStorageOperations) {
   LruStorage storage;
   const uint32_t value = 12345;

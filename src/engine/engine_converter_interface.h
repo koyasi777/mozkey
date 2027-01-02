@@ -47,6 +47,7 @@
 #include "mitsume/evidence.h"
 #include "protocol/commands.pb.h"
 #include "protocol/config.pb.h"
+#include "request/options.h"
 #include "transliteration/transliteration.h"
 
 namespace mozc {
@@ -94,6 +95,7 @@ struct ConversionPreferences {
 
   // One validated foreground operation. Never persist this flag.
   bool local_lexicon = false;
+  ConversionDeadline deadline;
 };
 
 // Class handling ConverterInterface with a session state.  This class
@@ -114,9 +116,10 @@ class EngineConverterInterface {
   // Check if the current state is in the state bitmap.
   virtual bool CheckState(States) const = 0;
 
-  // Indicate if the conversion session is active or not.  In general,
-  // Convert functions make it active and Cancel, Reset and Commit
-  // functions make it deactive.
+  // True only if the current ordinary conversion can actually promote
+  // the pin. Recheck at asynchronous boundaries, as another session may
+  // change personal preferences while a correction is pending.
+  virtual bool HasApplicablePin() const { return false; }
   virtual bool HasLocalPin(absl::string_view) const { return false; }
   virtual bool IsSuppressedPair(absl::string_view, absl::string_view) const {
     return false;
@@ -127,6 +130,9 @@ class EngineConverterInterface {
     return true;
   }
 
+  // Indicate if the conversion session is active or not.  In general,
+  // Convert functions make it active and Cancel, Reset and Commit
+  // functions make it deactive.
   virtual bool IsActive() const = 0;
 
   // Return the default conversion preferences to be used for custom
@@ -165,7 +171,8 @@ class EngineConverterInterface {
                    preferences);
   }
   // Get reading text (e.g. from "猫" to "ねこ").
-  virtual bool GetReadingText(absl::string_view str, std::string* reading) = 0;
+  virtual bool GetReadingText(absl::string_view str, std::string* reading,
+                              ConversionDeadline deadline = {}) = 0;
 
   // Send a transliteration request to the converter.
   virtual bool ConvertToTransliteration(
@@ -421,6 +428,22 @@ class EngineConverterInterface {
     return {};
   }
 
+  // A display-only query over the current viewport, even when the window
+  // is hidden. Never changes the selection, ranking, or conversion state.
+  virtual bool HasExactConversionAlternative(
+      absl::string_view /*reading*/, absl::string_view /*value*/) const {
+    return false;
+  }
+
+  // Called synchronously between ordinary Convert and the first output.
+  // Prefer an existing lexical alternative only if the native selection is
+  // still the verified baseline. Never synthesize, pin or mark a user choice.
+  virtual bool PreferOrdinaryAlternative(absl::string_view /*reading*/,
+                                         absl::string_view /*baseline*/,
+                                         absl::string_view /*value*/) {
+    return false;
+  }
+
   // Check the exact visible regular candidate before persisting a pin. IDs
   // are ephemeral and may also refer to meta or command candidates.
   virtual bool CanPinCandidate(int candidate_id, absl::string_view reading,
@@ -480,6 +503,10 @@ class EngineConverterInterface {
   // Revert the last "Commit" operation
   virtual void Revert() = 0;
 
+  // The complete commit was undone, or its learning explicitly canceled.
+  // No subsequent application edit is needed to determine the retained text.
+  virtual void RevertCommit() { Revert(); }
+
   // Keep learning from the last commit and consume its undo metadata only.
   // Converters without reversible learning have nothing to finalize.
   virtual void ConfirmLastCommitLearning() {}
@@ -489,11 +516,14 @@ class EngineConverterInterface {
   // Returns false if the candidate was not found or deletion failed.
   virtual bool DeleteCandidateFromHistory(std::optional<int> id) = 0;
 
-  // Handles the keymap-level DeleteSelectedCandidate action.
-  // History-derived candidates lose only their history. Other suppressible
-  // regular candidates are registered as suppression words.
-  virtual bool DeleteOrSuppressCandidate(std::optional<int> id) {
+  // The keymap action removes history for learned candidates and suppresses
+  // other eligible candidates. Explicit suppression must never erase history.
+  enum class CandidateRemoval { kFromKeymap, kSuppressOnly };
+  virtual bool DeleteOrSuppressCandidate(
+      std::optional<int> id,
+      CandidateRemoval mode = CandidateRemoval::kFromKeymap) {
     (void)id;
+    (void)mode;
     return false;
   }
 
@@ -584,6 +614,13 @@ class EngineConverterInterface {
 
   virtual void set_use_cascading_window(bool use_cascading_window) = 0;
 
+  // A single-panel client shows either the parent or the active child list.
+  // The default for converters without this presentation is a flat list.
+  virtual void SetSinglePanelGroups(bool enabled) {
+    set_use_cascading_window(false);
+  }
+  virtual bool ShowingChildPanel() const { return false; }
+
   // Looks up user-dictionary entries whose key is a prefix of |key|.
   virtual void LookupUserDictionaryPrefixEntries(
       absl::string_view key,
@@ -599,7 +636,8 @@ class EngineConverterInterface {
     return std::nullopt;
   }
   // A group header and a command must never be submitted as text.
-  virtual bool CanCommitShortcutSelection(size_t app_owned_page_size) const {
+  virtual bool CanCommitShortcutSelection(size_t app_owned_page_size,
+                                          bool from_child_panel) const {
     return false;
   }
 

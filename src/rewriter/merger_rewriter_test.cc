@@ -38,6 +38,7 @@
 #include "protocol/commands.pb.h"
 #include "protocol/config.pb.h"
 #include "request/conversion_request.h"
+#include "request/options.h"
 #include "rewriter/rewriter_interface.h"
 #include "testing/gunit.h"
 #include "testing/mozctest.h"
@@ -113,6 +114,20 @@ class MergerRewriterTest : public testing::TestWithTempUserProfile {};
 
 ConversionRequest ConvReq(ConversionRequest::RequestType request_type) {
   return ConversionRequestBuilder().SetRequestType(request_type).Build();
+}
+
+TEST_F(MergerRewriterTest, NoRewritingAfterRequestExpires) {
+  MergerRewriter merger;
+  Segments segments;
+  std::string calls;
+  merger.AddRewriter(std::make_unique<TestRewriter>(&calls, "a", true));
+  ConversionOptions options;
+  options.deadline.limit = ConversionDeadline::Clock::time_point::min();
+  const auto request = ConversionRequestBuilder().SetOptions(options).Build();
+  EXPECT_FALSE(merger.Rewrite(request, &segments));
+  EXPECT_TRUE(calls.empty());
+  EXPECT_TRUE(merger.Rewrite(ConversionRequest(), &segments));
+  EXPECT_EQ(calls, "a.Rewrite();");
 }
 
 TEST_F(MergerRewriterTest, Rewrite) {

@@ -110,6 +110,9 @@ class RewriterInterface {
   // Reverts the last Finish operation.
   virtual void Revert(const Segments& segments) {}
 
+  // Unlike an application-side edit, a complete rollback cannot be partial.
+  virtual void RevertCommit(const Segments& segments) { Revert(segments); }
+
   // Discards only rollback metadata for a confirmed Finish operation.
   virtual void DiscardRevert(const Segments& segments) {}
 

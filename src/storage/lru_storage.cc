@@ -493,6 +493,46 @@ bool LruStorage::TryInsert(const absl::string_view key, const char* value) {
   return true;
 }
 
+bool LruStorage::RestoreExisting(absl::string_view key, absl::string_view value,
+                                 uint32_t last_access_time) {
+  if (!IsOpen() || value.size() != value_size_ || last_access_time == 0) {
+    return false;
+  }
+  const uint64_t fp = LegacyFingerprintWithSeed(key, seed_);
+  const auto it = lru_map_.find(fp);
+  if (it == lru_map_.end()) {
+    return false;
+  }
+  const auto node = it->second;
+  char* const record = *node;
+  const uint32_t current_time = GetTimeStamp(record);
+  if (current_time == 0 || GetFP(record) != fp) {
+    return false;
+  }
+
+  // Eviction and DeleteElementsBefore() both rely on the oldest entry being
+  // at the back. Walk only the distance moved; splice preserves map iterators.
+  if (last_access_time < current_time) {
+    auto pos = std::next(node);
+    while (pos != lru_list_.end() && GetTimeStamp(*pos) > last_access_time) {
+      ++pos;
+    }
+    lru_list_.splice(pos, lru_list_, node);
+  } else if (last_access_time > current_time) {
+    auto pos = node;
+    while (pos != lru_list_.begin() &&
+           GetTimeStamp(*std::prev(pos)) < last_access_time) {
+      --pos;
+    }
+    lru_list_.splice(pos, lru_list_, node);
+  }
+
+  // The supplied view can refer to this entry's mapped value.
+  std::memmove(record + kItemHeaderSize, value.data(), value_size_);
+  StoreUnaligned<uint32_t>(last_access_time, record + sizeof(uint64_t));
+  return true;
+}
+
 bool LruStorage::Delete(const absl::string_view key) {
   const uint64_t fp = LegacyFingerprintWithSeed(key, seed_);
   return Delete(fp);

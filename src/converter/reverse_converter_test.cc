@@ -42,9 +42,28 @@
 #include "protocol/commands.pb.h"
 #include "protocol/config.pb.h"
 #include "protocol/user_dictionary_storage.pb.h"
+#include "request/options.h"
 #include "testing/gunit.h"
 
 namespace mozc {
+
+TEST(ReverseConverterTest, DeadlinePrecedesBothMathAndDictionaryLookup) {
+  auto modules =
+      engine::Modules::Create(std::make_unique<testing::MockDataManager>())
+          .value();
+  const ImmutableConverter immutable_converter(*modules);
+  const converter::ReverseConverter reverse_converter(immutable_converter);
+  const ConversionDeadline expired{ConversionDeadline::Clock::time_point::min()};
+  for (absl::string_view input : {"１＋１", "本"}) {
+    Segments segments;
+    segments.add_segment()->set_key(input);
+    EXPECT_FALSE(reverse_converter.ReverseConvert(input, &segments, expired));
+    ASSERT_EQ(segments.segments_size(), 1);
+    EXPECT_EQ(segments.conversion_segment(0).candidates_size(), 0);
+    EXPECT_TRUE(reverse_converter.ReverseConvert(input, &segments));
+    EXPECT_GT(segments.conversion_segment(0).candidates_size(), 0);
+  }
+}
 
 TEST(ReverseConverterTest, ReverseConvert) {
   std::unique_ptr<const engine::Modules> modules =

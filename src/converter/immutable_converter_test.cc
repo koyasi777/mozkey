@@ -1349,7 +1349,8 @@ TEST_F(LexiconLatticeTest, LexiconReloadRejectsPartialAndSpecialEntries) {
   }
 }
 
-#if defined(_WIN32) || defined(__APPLE__)
+#if defined(_WIN32) || defined(__APPLE__) || \
+    (defined(__linux__) && !defined(__ANDROID__) && !defined(OS_CHROMEOS))
 TEST_F(LexiconLatticeTest, Phase16ReaderScope) {
   using File = dictionary::LocalLexiconFile;
   const auto profile = SystemUtil::GetUserProfileDirectory();
@@ -1412,7 +1413,7 @@ TEST_F(LexiconLatticeTest, LexiconReloadRevokesPendingReadsAndRejectsReplay) {
   EXPECT_TRUE(watcher.IsCurrent(watcher.Acquire(cfg)));
 }
 
-#endif  // defined(_WIN32) || defined(__APPLE__)
+#endif  // desktop local lexicon reader
 
 TEST_F(LexiconLatticeTest, LexiconReloadBoundsRegistrationsAndRows) {
   testing::MockDataManager dm;
@@ -2186,6 +2187,44 @@ TEST(ImmutableConverterTest, FunctionalNiShikaPenalizesKanjiHijack) {
 
   fixture->GetConverterTestPeer().ApplyFunctionalKanaGuard("", &lattice);
   EXPECT_GT(numeral->wcost, 0);
+}
+
+TEST(ImmutableConverterTest, FunctionalPathRunsFromEachRequestedBoundary) {
+  auto fixture = std::make_unique<MockDataAndImmutableConverter>();
+  const auto& pos = fixture->GetPosMatcher();
+  const auto particle = pos.GetAcceptableParticleAtBeginOfSegmentId();
+  const auto number = pos.GetKanjiNumberId();
+  for (bool linked : {false, true}) {
+    SCOPED_TRACE(linked);
+    Lattice lattice;
+    lattice.SetKey("にはにはに");
+    auto add = [&](size_t start, const char* key, const char* value,
+                   uint16_t id) {
+      Node* node = lattice.NewNode();
+      node->key = key;
+      node->value = value;
+      node->lid = node->rid = id;
+      node->node_type = Node::NOR_NODE;
+      node->wcost = 0;
+      lattice.Insert(start, node);
+      return node;
+    };
+    const size_t width = std::string("に").size();
+    Node* old = add(0, "に", "二", number);
+    add(0, "には", "には", particle);
+    Node* one = add(2 * width, "に", "二", number);
+    Node* two = add(2 * width, "に", "二", number);
+    // A whole phrase supports the first guard. Only a suffix path
+    // beginning at は can provide numeric evidence after 二.
+    add(2 * width, "には", "には", particle);
+    add(2 * width, "に", "に", particle);
+    if (linked) add(3 * width, "は", "は", particle);
+    add(4 * width, "に", "二", number);
+    fixture->GetConverterTestPeer().ApplyFunctionalKanaGuard("には", &lattice);
+    EXPECT_EQ(old->wcost, 0);
+    EXPECT_EQ(one->wcost, linked ? 1000 : 2800);
+    EXPECT_EQ(two->wcost, one->wcost);
+  }
 }
 
 TEST(ImmutableConverterTest, FunctionalNiShikaNeedsRealKanaPath) {

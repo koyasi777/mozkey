@@ -2354,6 +2354,183 @@ TEST_F(UserSegmentHistoryRewriterTest, SupportInnerSegmentsOnLearning) {
   }
 }
 
+Segments LearnedChoice(uint64_t id, int index = 2, bool rerank = true) {
+  Segments segs;
+  InitSegments(&segs, 1);
+  Segment* s = segs.mutable_segment(0);
+  s->move_candidate(index, 0);
+  if (rerank) {
+    s->mutable_candidate(0)->attributes |= converter::Attribute::RERANKED;
+  }
+  s->set_segment_type(Segment::FIXED_VALUE);
+  segs.set_revert_id(id);
+  return segs;
+}
+
+std::string FirstChoice(UserSegmentHistoryRewriter& rewriter,
+                        const ConversionRequest& request) {
+  Segments segs;
+  InitSegments(&segs, 1);
+  rewriter.Rewrite(request, &segs);
+  return segs.segment(0).candidate(0).value;
+}
+
+TEST_F(UserSegmentHistoryRewriterTest, RevertingRepeatPreservesOldPreference) {
+  auto r = CreateUserSegmentHistoryRewriter();
+  const ConversionRequest request = CreateConversionRequest();
+  r->Finish(request, LearnedChoice(1));
+  ASSERT_EQ(FirstChoice(*r, request), "candidate2");
+  for (bool rerank : {false, true}) {
+    const Segments later = LearnedChoice(rerank ? 3 : 2, 2, rerank);
+    r->Finish(request, later);
+    r->Revert(later);
+    EXPECT_EQ(FirstChoice(*r, request), "candidate2");
+  }
+}
+
+TEST_F(UserSegmentHistoryRewriterTest, ClearInvalidatesExternalRollback) {
+  auto r = CreateUserSegmentHistoryRewriter();
+  const ConversionRequest request = CreateConversionRequest();
+  for (bool clear_all : {true, false}) {
+    r->Finish(request, LearnedChoice(1));
+    const Segments external = LearnedChoice(2);
+    r->Finish(CreateReversibleExternalConversionRequest(), external);
+    if (clear_all) {
+      r->Clear();
+    } else {
+      ASSERT_TRUE(r->ClearHistoryEntry(external, 0, 0));
+    }
+    ASSERT_EQ(FirstChoice(*r, request), "candidate0");
+    r->Revert(external);
+    EXPECT_EQ(FirstChoice(*r, request), "candidate0");
+  }
+}
+
+TEST_F(UserSegmentHistoryRewriterTest, NoReplayAfterClearOrCompletedRevert) {
+  auto r = CreateUserSegmentHistoryRewriter();
+  const ConversionRequest request = CreateConversionRequest();
+  for (bool clear_all : {false, true}) {
+    r->Clear();
+    const Segments old = LearnedChoice(10);
+    r->Finish(request, old);
+    if (clear_all) {
+      r->Clear();
+    } else {
+      r->Revert(old);
+    }
+    ASSERT_EQ(FirstChoice(*r, request), "candidate0");
+    r->Finish(request, LearnedChoice(11));
+    r->Revert(old);
+    EXPECT_EQ(FirstChoice(*r, request), "candidate2");
+  }
+}
+
+TEST_F(UserSegmentHistoryRewriterTest, OlderUndoCannotDeleteLaterChoice) {
+  auto r = CreateUserSegmentHistoryRewriter();
+  const ConversionRequest request = CreateConversionRequest();
+  for (bool discard : {false, true}) {
+    r->Clear();
+    const Segments old = LearnedChoice(101);
+    const Segments latest = LearnedChoice(102);
+    r->Finish(request, old);
+    r->Finish(request, latest);
+    if (discard) r->DiscardRevert(latest);
+    r->Revert(old);
+    EXPECT_EQ(FirstChoice(*r, request), "candidate2");
+  }
+}
+
+TEST_F(UserSegmentHistoryRewriterTest, ReadOnlyDoesNotApplyPartialRevert) {
+  auto r = CreateUserSegmentHistoryRewriter();
+  const ConversionRequest request = CreateConversionRequest();
+  const Segments commit = LearnedChoice(82);
+  r->Finish(request, commit);
+  r->Revert(commit);
+  config::Config config = request.config();
+  config.set_history_learning_level(Config::READ_ONLY);
+  const ConversionRequest read = ConversionRequestBuilder()
+                                     .SetConfig(config)
+                                     .Build();
+  EXPECT_EQ(FirstChoice(*r, read), "candidate2");
+  EXPECT_EQ(FirstChoice(*r, request), "candidate0");
+}
+
+TEST_F(UserSegmentHistoryRewriterTest, WholeCommitIsFinalBeforeAnotherInput) {
+  auto r = CreateUserSegmentHistoryRewriter();
+  const ConversionRequest request = CreateConversionRequest();
+  UserSegmentHistoryRewriterTestPeer peer(*r);
+  const Segments commit = LearnedChoice(1);
+  r->Finish(request, commit);
+  ASSERT_EQ(FirstChoice(*r, request), "candidate2");
+  r->RevertCommit(commit);
+  // No other session, Rewrite or finalizer must be needed before shutdown.
+  EXPECT_EQ(peer.storage_()->used_size(), 0);
+  EXPECT_EQ(peer.revert_cache_().LookupWithoutInsert(1), nullptr);
+  r.reset();
+  r = CreateUserSegmentHistoryRewriter();
+  commands::Context context;
+  context.set_preceding_text("candidate2");
+  const auto same_prefix = ConversionRequestBuilder()
+                               .SetConfig(request.config())
+                               .SetContext(context)
+                               .Build();
+  EXPECT_EQ(FirstChoice(*r, same_prefix), "candidate0");
+}
+
+TEST_F(UserSegmentHistoryRewriterTest, NestedRollbacksUnwindInReverseOrder) {
+  auto r = CreateUserSegmentHistoryRewriter();
+  const ConversionRequest request = CreateConversionRequest();
+  const auto external = CreateReversibleExternalConversionRequest();
+  const Segments a = LearnedChoice(112), b = LearnedChoice(113);
+  r->Finish(external, a);
+  r->Finish(external, b);
+  r->Revert(b);
+  ASSERT_EQ(FirstChoice(*r, request), "candidate2");
+  r->Revert(a);
+  EXPECT_EQ(FirstChoice(*r, request), "candidate0");
+}
+
+TEST_F(UserSegmentHistoryRewriterTest, ClearedPendingEditCannotDeleteNewData) {
+  auto r = CreateUserSegmentHistoryRewriter();
+  const ConversionRequest request = CreateConversionRequest();
+  const Segments old = LearnedChoice(7);
+  r->Finish(request, old);
+  r->Revert(old);
+  r->Clear();
+  r->Finish(request, LearnedChoice(8));
+  r->RevertCommit(old);
+  EXPECT_EQ(FirstChoice(*r, request), "candidate2");
+}
+
+TEST_F(UserSegmentHistoryRewriterTest, PartialEditSurvivesReconstruction) {
+  const ConversionRequest request = CreateConversionRequest();
+  auto r = CreateUserSegmentHistoryRewriter();
+  const Segments old = LearnedChoice(81);
+  r->Finish(request, old);
+  r->Revert(old);
+  r.reset();
+  r = CreateUserSegmentHistoryRewriter();
+  EXPECT_EQ(FirstChoice(*r, request), "candidate0");
+}
+
+TEST_F(UserSegmentHistoryRewriterTest, PasswordCannotResolveOrLearnEdit) {
+  const ConversionRequest request = CreateConversionRequest();
+  auto r = CreateUserSegmentHistoryRewriter();
+  const Segments old = LearnedChoice(91);
+  r->Finish(request, old);
+  r->Revert(old);
+  commands::Context context;
+  context.set_input_field_type(commands::Context::PASSWORD);
+  context.set_preceding_text("candidate2");
+  const auto password = ConversionRequestBuilder()
+                            .SetConfig(request.config())
+                            .SetContext(context)
+                            .Build();
+  r->Finish(password, LearnedChoice(92, 3));
+  EXPECT_EQ(FirstChoice(*r, password), "candidate0");
+  EXPECT_EQ(FirstChoice(*r, request), "candidate0");
+}
+
 TEST_F(UserSegmentHistoryRewriterTest, Revert) {
   Segments segments;
   std::unique_ptr<UserSegmentHistoryRewriter> rewriter(

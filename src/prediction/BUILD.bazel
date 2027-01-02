@@ -106,12 +106,14 @@ mozc_cc_test(
     deps = [
         ":user_history_storage",
         "//base:file_util",
+        "//base:file_util_mock",
         "//base:thread",
         "//base/file:temp_dir",
         "//storage:encrypted_string_storage",
         "//testing:gunit_main",
         "//testing:mozctest",
         "//testing:test_peer",
+        "@com_google_absl//absl/status",
         "@com_google_absl//absl/strings",
     ],
 )

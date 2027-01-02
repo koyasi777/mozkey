@@ -381,47 +381,47 @@ bool HasSameSpanKanaFunctionalNode(const dictionary::PosMatcher& pos_matcher,
   return false;
 }
 
-using FunctionalReachability = std::vector<std::vector<bool>>;
+// Queries start only at a competing functional phrase, its numeric suffix,
+// or the history boundary. Computing paths from every UTF-8 byte offset
+// eagerly made even a reading with no such phrase quadratic. Memoize one
+// forward walk per requested start. The guards change costs only, never
+// the edges or the POS and spelling used by IsKanaFunctionalNode.
+class FunctionalReachability {
+ public:
+  FunctionalReachability(const dictionary::PosMatcher& matcher,
+                         const Lattice& lattice, size_t begin)
+      : matcher_(matcher), lattice_(lattice), begin_(begin),
+        paths_(lattice.key().size() + 1) {}
 
-FunctionalReachability BuildFunctionalReachability(
-    const dictionary::PosMatcher& pos_matcher,
-    const Lattice& lattice,
-    size_t begin_pos) {
-  const size_t key_size = lattice.key().size();
-
-  FunctionalReachability reachable(
-      key_size + 1, std::vector<bool>(key_size + 1, false));
-
-  for (size_t i = begin_pos; i <= key_size; ++i) {
-    reachable[i][i] = true;
-  }
-
-  for (size_t start = begin_pos; start < key_size; ++start) {
-    for (size_t pos = start; pos < key_size; ++pos) {
-      if (!reachable[start][pos]) {
-        continue;
-      }
-
-      for (const Node* node : lattice.begin_nodes(pos)) {
-        if (node->end_pos > key_size) {
-          continue;
+  bool CanReach(size_t start, size_t end) const {
+    if (start < begin_ || start > end || end >= paths_.size()) return false;
+    if (start == end) return true;
+    auto& path = paths_[start];
+    if (path.empty()) {
+      path.resize(paths_.size());
+      path[start] = true;
+      const size_t last = paths_.size() - 1;
+      size_t furthest = start;
+      for (size_t pos = start; pos <= furthest && pos < last; ++pos) {
+        if (!path[pos]) continue;
+        for (const Node* node : lattice_.begin_nodes(pos)) {
+          const size_t next = node->end_pos;
+          if (next <= pos || next > last || path[next]) continue;
+          if (!IsKanaFunctionalNode(matcher_, *node)) continue;
+          path[next] = true;
+          furthest = std::max(furthest, next);
         }
-
-        if (node->end_pos == pos) {
-          continue;
-        }
-
-        if (!IsKanaFunctionalNode(pos_matcher, *node)) {
-          continue;
-        }
-
-        reachable[start][node->end_pos] = true;
       }
     }
+    return path[end];
   }
 
-  return reachable;
-}
+ private:
+  const dictionary::PosMatcher& matcher_;
+  const Lattice& lattice_;
+  const size_t begin_;
+  mutable std::vector<std::vector<bool>> paths_;
+};
 
 bool StartsWithStringView(absl::string_view text, absl::string_view prefix) {
   return text.size() >= prefix.size() &&
@@ -431,19 +431,6 @@ bool StartsWithStringView(absl::string_view text, absl::string_view prefix) {
 bool EndsWithStringView(absl::string_view text, absl::string_view suffix) {
   return text.size() >= suffix.size() &&
          text.substr(text.size() - suffix.size()) == suffix;
-}
-
-bool HasFunctionalPathInRange(const FunctionalReachability& reachable,
-                              size_t begin_pos, size_t end_pos) {
-  if (begin_pos >= reachable.size()) {
-    return false;
-  }
-
-  if (end_pos >= reachable[begin_pos].size()) {
-    return false;
-  }
-
-  return reachable[begin_pos][end_pos];
 }
 
 enum class BoundaryContextForRecomposition {
@@ -674,8 +661,7 @@ std::optional<FunctionalPrefixEvidence> FindFunctionalPrefixEvidence(
   // where the competing content node consumes the whole current span
   // ("なのか" -> "七日") and there is no separate continuation node after
   // the functional chain.
-  if (HasFunctionalPathInRange(reachable, conversion_begin_pos,
-                               competing_node.end_pos) &&
+  if (reachable.CanReach(conversion_begin_pos, competing_node.end_pos) &&
       IsSupportedWholeFunctionalChainForRecomposition(competing_key)) {
     return FunctionalPrefixEvidence{conversion_begin_pos,
                                     competing_node.end_pos, competing_key};
@@ -693,7 +679,7 @@ std::optional<FunctionalPrefixEvidence> FindFunctionalPrefixEvidence(
     if (Util::CharsLen(remaining_key) < kMinRemainingChars) {
       continue;
     }
-    if (!HasFunctionalPathInRange(reachable, conversion_begin_pos, end_pos)) {
+    if (!reachable.CanReach(conversion_begin_pos, end_pos)) {
       continue;
     }
 
@@ -961,7 +947,7 @@ bool HasKnownFunctionalKanaHijackPath(
     }
 
     const size_t phrase_end_pos = node.begin_pos + phrase.size();
-    if (!HasFunctionalPathInRange(reachable, node.begin_pos, phrase_end_pos)) {
+    if (!reachable.CanReach(node.begin_pos, phrase_end_pos)) {
       continue;
     }
 
@@ -1035,7 +1021,7 @@ bool HasNumericEvidenceAfterFunctionalPrefix(
   // From node.end_pos, "は" is functional.  After that, "偶数" is numeric
   // evidence, so the penalty should be reduced.
   for (size_t pos = node.end_pos; pos <= key_size; ++pos) {
-    if (!reachable[node.end_pos][pos]) {
+    if (!reachable.CanReach(node.end_pos, pos)) {
       continue;
     }
 
@@ -2519,6 +2505,7 @@ bool ImmutableConverter::Viterbi(const ConversionOptions& options,
           left_boundary + segments.segment(0).key().size();
       for (size_t pos = left_boundary + 1; pos < right_boundary; ++pos) {
         ViterbiInternal(conn, pos, right_boundary, lattice);
+        if (options.deadline.Expired()) return;
       }
       left_boundary = right_boundary;
     }
@@ -2528,6 +2515,7 @@ bool ImmutableConverter::Viterbi(const ConversionOptions& options,
       const size_t right_boundary = left_boundary + segment.key().size();
       for (size_t pos = left_boundary; pos < right_boundary; ++pos) {
         ViterbiInternal(conn, pos, right_boundary, lattice);
+        if (options.deadline.Expired()) return;
       }
       left_boundary = right_boundary;
     }
@@ -2542,6 +2530,7 @@ bool ImmutableConverter::Viterbi(const ConversionOptions& options,
                                 pos_matcher_);
     run_viterbi_loop(conn);
   }
+  if (options.deadline.Expired()) return false;
 
   // Process EOS.
   {
@@ -2799,7 +2788,7 @@ bool ImmutableConverter::MakeLattice(
   const size_t max_char_len =
       is_reverse ? kMaxCharLengthForReverseConversion : kMaxCharLength;
   if (conversion_key.empty() || conversion_key.size() >= max_char_len) {
-    LOG(WARNING) << "Conversion key is empty or too long: " << conversion_key;
+    LOG(WARNING) << "Conversion key is empty or too long";
     return false;
   }
 
@@ -2848,7 +2837,7 @@ bool ImmutableConverter::MakeLattice(
     dictionary_.ClearReverseLookupCache();
   }
 
-  if (!is_valid_lattice) {
+  if (!is_valid_lattice || options.deadline.Expired()) {
     // Safely bail out, since reverse look up cache was released already.
     return false;
   }
@@ -2865,6 +2854,7 @@ bool ImmutableConverter::MakeLattice(
     Resegment(*segments, history_key, conversion_key, lattice);
   }
 
+  if (options.deadline.Expired()) return false;
   if (!is_reverse && !conversion_key.empty()) {
     ApplyFunctionalKanaGuard(history_key, lattice);
     ApplyContextualRecompositionScorer(history_key, lattice);
@@ -2872,6 +2862,7 @@ bool ImmutableConverter::MakeLattice(
     ApplySahenShitaContentHijackGuard(history_key, lattice);
     ApplyAdministrativeRitsuGuard(history_key, lattice);
     ApplyPlaceSuffixGuard(history_key, lattice);
+    if (options.deadline.Expired()) return false;
     ApplyAdverbialNiGuard(history_key, lattice);
     ApplyGrammarLikeProperNounGuard(history_key, lattice);
 
@@ -3052,6 +3043,8 @@ void ImmutableConverter::MakeLatticeNodesForConversionSegments(
       (options.request_type == RequestType::REVERSE_CONVERSION);
   for (size_t pos = history_key.size(); pos < key.size(); ++pos) {
     if (lattice->end_nodes(pos).empty()) continue;
+    // Return to MakeLattice so the reverse dictionary cache is cleared.
+    if (options.deadline.Expired()) return;
 
     std::vector<Node*> rnodes =
         Lookup(pos, options, is_reverse, lattice, lexicon);
@@ -3110,8 +3103,8 @@ void ImmutableConverter::ApplyFunctionalKanaGuard(
     return;
   }
 
-  const FunctionalReachability reachable =
-      BuildFunctionalReachability(pos_matcher_, *lattice, conversion_begin_pos);
+  const FunctionalReachability reachable(pos_matcher_, *lattice,
+                                          conversion_begin_pos);
 
   for (size_t pos = conversion_begin_pos; pos < key_size; ++pos) {
     for (Node* node : lattice->begin_nodes(pos)) {
@@ -3153,8 +3146,8 @@ void ImmutableConverter::ApplyContextualRecompositionScorer(
     return;
   }
 
-  const FunctionalReachability reachable =
-      BuildFunctionalReachability(pos_matcher_, *lattice, conversion_begin_pos);
+  const FunctionalReachability reachable(pos_matcher_, *lattice,
+                                          conversion_begin_pos);
 
   constexpr int kContextualRecompositionPenalty = 1800;
   for (Node* node : lattice->begin_nodes(conversion_begin_pos)) {
@@ -3766,6 +3759,7 @@ void ImmutableConverter::InsertCandidatesImpl(
 
   size_t begin_pos = std::string::npos;
   for (Node* node = prev->next; node->next != nullptr; node = node->next) {
+    if (options.deadline.Expired()) return;
     if (begin_pos == std::string::npos) {
       begin_pos = node->begin_pos;
     }
@@ -4036,11 +4030,13 @@ bool ImmutableConverter::ConvertInternal(
   const bool is_prediction = (options.request_type == RequestType::PREDICTION ||
                               options.request_type == RequestType::SUGGESTION);
 
+  if (options.deadline.Expired()) return false;
   if (!MakeLattice(options, segments, lattice, lexicon)) {
-    LOG(WARNING) << "could not make lattice";
+    if (!options.deadline.Expired()) LOG(WARNING) << "could not make lattice";
     return false;
   }
 
+  if (options.deadline.Expired()) return false;
   if (is_prediction) {
     if (!PredictionViterbi(options, *segments, lattice)) {
       LOG(WARNING) << "prediction_viterbi failed";
@@ -4048,7 +4044,7 @@ bool ImmutableConverter::ConvertInternal(
     }
   } else {
     if (!Viterbi(options, *segments, lattice)) {
-      LOG(WARNING) << "viterbi failed";
+      if (!options.deadline.Expired()) LOG(WARNING) << "viterbi failed";
       return false;
     }
   }
@@ -4056,12 +4052,12 @@ bool ImmutableConverter::ConvertInternal(
   if (lexicon == nullptr) {
     MOZC_VLOG(2) << lattice->DebugString();
   }
+  if (options.deadline.Expired()) return false;
   if (!MakeSegments(options, *lattice, segments)) {
     LOG(WARNING) << "make segments failed";
     return false;
   }
-
-  return true;
+  return !options.deadline.Expired();
 }
 
 bool ImmutableConverter::Convert(const ConversionOptions& options,
