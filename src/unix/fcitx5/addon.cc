@@ -467,4 +467,8 @@ class Factory final : public fcitx::AddonFactory {
 };
 }  // namespace mozc::fcitx5
 
+#ifdef FCITX_ADDON_FACTORY_V2
 FCITX_ADDON_FACTORY_V2(mozkey, mozc::fcitx5::Factory)
+#else
+FCITX_ADDON_FACTORY(mozc::fcitx5::Factory)
+#endif

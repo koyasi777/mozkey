@@ -629,7 +629,9 @@ message Config {
   // Desktop Linux only. Explicit consent to keep feedback in memory for
   // this input session. Never inferred from 1011, 1041 or 1042. No disk
   // persistence or sharing between sessions. Turning this off clears it.
-  optional bool use_linux_session_feedback = 1460 [default = false];
+  // Pre-release builds used 1460, also assigned to Shift-ASCII on another
+  // branch. Never migrate that ambiguous bit into a learning permission.
+  optional bool use_linux_session_feedback = 1472 [default = false];
   // Desktop Linux only. Explicit opt-in to per-user aggregate corrections.
   // Mutually exclusive with field-only memory. Neither scope implies the other.
   optional bool use_linux_profile_feedback = 1471 [default = false];

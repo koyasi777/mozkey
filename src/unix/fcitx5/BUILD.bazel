@@ -11,6 +11,7 @@ mozc_cc_library(
     srcs = ["bridge.cc"],
     hdrs = [
         "bridge.h",
+        "candidate_compat.h",
         "menu.h",
         "surrounding_access.h",
     ],

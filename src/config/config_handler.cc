@@ -587,7 +587,37 @@ void ClearGeneratedMetadata(Config* config) {
   }
 }
 
+// Development profiles with both scopes set were previously inert. Do
+// not turn such a conflict into profile persistence when moving the session
+// flag. Preserve field 1460 itself for Shift-ASCII, known or unknown.
+void NormalizeLegacyFeedbackScope(Config* config) {
+  if (config->has_use_linux_session_feedback() ||
+      !config->use_linux_profile_feedback()) {
+    return;
+  }
+  constexpr int kAmbiguousField = 1460;
+  const auto* field = Config::descriptor()->FindFieldByNumber(kAmbiguousField);
+  bool ambiguous =
+      field != nullptr && !field->is_repeated() &&
+      field->cpp_type() == google::protobuf::FieldDescriptor::CPPTYPE_BOOL &&
+      config->GetReflection()->GetBool(*config, field);
+  const auto& fields = config->unknown_fields();
+  for (int i = 0; i < fields.field_count(); ++i) {
+    const auto& unknown = fields.field(i);
+    if (unknown.number() == kAmbiguousField &&
+        unknown.type() == google::protobuf::UnknownField::TYPE_VARINT &&
+        unknown.varint() != 0) {
+      ambiguous = true;
+    }
+  }
+  if (ambiguous) {
+    config->clear_use_linux_profile_feedback();
+    config->set_use_linux_session_feedback(false);
+  }
+}
+
 void NormalizeConfig(Config* config) {
+  NormalizeLegacyFeedbackScope(config);
 #ifdef NDEBUG
   // Delete the optional field from the config.
   config->clear_verbose_level();

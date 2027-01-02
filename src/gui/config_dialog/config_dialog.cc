@@ -8414,6 +8414,8 @@ void ConfigDialog::ConvertToProto(config::Config *config) const {
     config->set_use_linux_session_feedback(linux_session_feedback_->isChecked());
   }
   if (linux_profile_feedback_->isChecked() != config->use_linux_profile_feedback()) {
+    // Record the explicit choice of scope even if session was absent.
+    config->set_use_linux_session_feedback(linux_session_feedback_->isChecked());
     config->set_use_linux_profile_feedback(linux_profile_feedback_->isChecked());
   }
 #endif

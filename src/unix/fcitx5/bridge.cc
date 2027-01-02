@@ -30,6 +30,7 @@
 #include "config/linux_preedit.h"
 #include "protocol/candidate_window.pb.h"
 #include "unix/common/output_util.h"
+#include "unix/fcitx5/candidate_compat.h"
 #include "unix/fcitx5/menu.h"
 #include "unix/fcitx5/surrounding_access.h"
 #include "unix/ibus/candidate_menu.h"
@@ -78,15 +79,14 @@ void Refresh(fcitx::InputContext& ic, bool mode_changed, bool update_client) {
 
 // IDs are server values (including negative transliteration IDs), not offsets
 // in the visible page. The UI can outlive its input context or this page.
-class Word final : public fcitx::CandidateWord {
+class Word final : public compat::AnnotatedWord<> {
  public:
   Word(const commands::Output& output, const Window::Candidate& item,
        std::weak_ptr<Bridge> owner, uint64_t generation, fcitx::InputContext& ic)
       : owner_(std::move(owner)), generation_(generation), ref_(ic.watch()) {
     const auto& a = item.annotation();
-    setText(fcitx::Text(
-        unix_frontend::CandidateText(output, item, UseJapaneseMenu())));
-    if (a.has_description()) setComment(fcitx::Text(a.description()));
+    SetDisplay(unix_frontend::CandidateText(output, item, UseJapaneseMenu()),
+               a.description());
     if (item.has_id()) id_ = item.id();
     setPlaceHolder(!id_.has_value());
   }
@@ -112,7 +112,7 @@ class Word final : public fcitx::CandidateWord {
 
 // Keep only menu entries authorized by this server snapshot. An action
 // may arrive long after a new list was shown or the focus moved.
-class Bridge::Actions final : public fcitx::ActionableCandidateList {
+class Bridge::Actions final : public compat::Actions {
  public:
   Actions(std::weak_ptr<Bridge> owner, uint64_t generation)
       : owner_(std::move(owner)), generation_(generation) {}
@@ -185,7 +185,7 @@ class Bridge::Actions final : public fcitx::ActionableCandidateList {
     if (!owner.CheckCandidateTarget()) return false;
     auto list = active.list.lock();
     auto& panel = ic.inputPanel();
-    auto* actions = list ? dynamic_cast<Actions*>(list->toActionable()) : nullptr;
+    auto* actions = list ? dynamic_cast<Actions*>(compat::ActionsFor(*list)) : nullptr;
     if (!actions || actions->Owner().get() != &owner ||
         list->cursorIndex() < 0 || list->cursorIndex() >= list->size()) {
       return false;
@@ -241,11 +241,11 @@ class Bridge::Actions final : public fcitx::ActionableCandidateList {
     return std::any_of(entries_.begin(), entries_.end(),
                        [&](const Entry& entry) { return entry.word == &word; });
   }
-  std::vector<fcitx::CandidateAction> candidateActions(
+  std::vector<compat::Action> candidateActions(
       const fcitx::CandidateWord& word) const override {
     auto owner = Owner();
     if (!owner) return {};
-    std::vector<fcitx::CandidateAction> result;
+    std::vector<compat::Action> result;
     for (const auto& entry : entries_) {
       if (entry.word != &word) continue;
       auto& action = result.emplace_back();
@@ -291,7 +291,7 @@ class Bridge::Actions final : public fcitx::ActionableCandidateList {
     // Both keyboard and native actions belong to the displayed page.
     // A host can replace the auxiliary line while retaining the same list.
     auto& active = *owner->active_page_;
-    if (!list || list->toActionable() != this ||
+    if (!list || compat::ActionsFor(*list) != this ||
         ic->inputPanel().candidateList() != list ||
         !active.OwnsAux(ic->inputPanel().auxDown())) {
       active.actions_retired = true;
@@ -446,12 +446,12 @@ namespace {
 // A CommonCandidateList knows only the visible rows. Keep it as storage, not
 // the public interface. In particular a cursor change must update the server
 // and must never just move the local selection over an unchanged preedit.
-class Page final : public fcitx::CandidateList,
+class Page final : public compat::List,
                    private fcitx::PageableCandidateList,
                    private fcitx::CursorMovableCandidateList,
-                   private fcitx::CursorModifiableCandidateList,
+                   private compat::Cursor,
                    private fcitx::BulkCandidateList,
-                   private fcitx::BulkCursorCandidateList {
+                   private compat::BulkCursor {
  public:
   Page(const commands::Output& output, std::weak_ptr<Bridge> owner,
        uint64_t generation, fcitx::InputContext& ic, bool allow_actions,
@@ -487,8 +487,8 @@ class Page final : public fcitx::CandidateList,
     visible_.setGlobalCursorIndex(current);
     if (actions) {
       if (current >= 0 && has_details) actions->AddDetails(candidate(current));
-      visible_.setActionableImpl(std::move(actions));
-      setActionable(visible_.toActionable());
+      actions_ = std::move(actions);
+      setActionable(actions_.get());
     }
     prev_ = window.candidate(0).index() > 0;
     next_ = window.size() > 0 &&
@@ -620,6 +620,7 @@ class Page final : public fcitx::CandidateList,
   uint64_t generation_;
   unix_frontend::CandidateNeighbors neighbors_;
   fcitx::CommonCandidateList visible_;
+  std::unique_ptr<Bridge::Actions> actions_;
   std::vector<std::optional<int32_t>> ids_;
   std::vector<int32_t> first_ids_;
   bool prev_, next_;

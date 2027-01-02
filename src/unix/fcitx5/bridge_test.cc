@@ -27,6 +27,7 @@
 #include "protocol/commands.pb.h"
 #include "testing/gmock.h"
 #include "testing/gunit.h"
+#include "unix/fcitx5/candidate_compat.h"
 #include "unix/fcitx5/menu.h"
 #include "unix/fcitx5/surrounding_access.h"
 
@@ -1839,10 +1840,16 @@ void OfferPassiveSuggestion(Output* out, uint64_t generation = 81) {
   }
 }
 
+// On old hosts exercise the local callbacks without claiming native
+// cursor registration. On current hosts these are Fcitx's own accessors.
+compat::List* Capabilities(const std::shared_ptr<fcitx::CandidateList>& list) {
+  return dynamic_cast<compat::List*>(list.get());
+}
+
 int SubmitHandle(const std::shared_ptr<fcitx::CandidateList>& list, int row) {
-  if (!list || !list->toActionable() || list->size() <= row) return 0;
+  if (!list || !compat::ActionsFor(*list) || list->size() <= row) return 0;
   const auto& word = list->candidate(row);
-  auto* actions = list->toActionable();
+  auto* actions = compat::ActionsFor(*list);
   for (const auto& action : actions->candidateActions(word)) {
     if (action.text() == (UseJapaneseMenu() ? "このサジェストを確定"
                                              : "Commit suggestion")) {
@@ -1851,6 +1858,30 @@ int SubmitHandle(const std::shared_ptr<fcitx::CandidateList>& list, int row) {
     }
   }
   return 0;
+}
+
+TEST_F(BridgeTest, CandidateDescriptionIsDisplayOnly) {
+  field->surroundingText().setText("前後", 1, 1);
+  Start();
+  EXPECT_CALL(*mock, SendKeyWithContext(_, _, _))
+      .WillOnce([](auto&, auto&, Output* out) {
+        OfferPassiveSuggestion(out, 81);
+        out->mutable_candidate_window()->mutable_candidate(0)
+            ->mutable_annotation()->set_description("説明");
+        return true;
+      });
+  ASSERT_TRUE(Press());
+  const auto list = field->inputPanel().candidateList();
+  ASSERT_TRUE(list && list->size() == 2);
+  const auto& word = list->candidate(0);
+#if __has_include(<fcitx/candidateaction.h>)
+  EXPECT_EQ(word.text().toString(), "仮名");
+  EXPECT_EQ(word.comment().toString(), "説明");
+  EXPECT_EQ(compat::ActionsFor(*list), list->toActionable());
+#else
+  EXPECT_EQ(word.text().toString(), "仮名  説明");
+#endif
+  EXPECT_GT(SubmitHandle(list, 0), 0);
 }
 
 TEST_F(BridgeTest, PassiveSuggestionNativeSubmitIsBoundToWordAndPage) {
@@ -1874,9 +1905,9 @@ TEST_F(BridgeTest, PassiveSuggestionNativeSubmitIsBoundToWordAndPage) {
   EXPECT_NE(previous, id);
   EXPECT_EQ(id, SubmitHandle(list, 1));
   const auto& word = list->candidate(1);
-  auto* actions = list->toActionable();
+  auto* actions = compat::ActionsFor(*list);
   EXPECT_CALL(*mock, SendCommandWithContext(_, _, _)).Times(0);
-  old->toActionable()->triggerAction(old->candidate(1), previous);
+  compat::ActionsFor(*old)->triggerAction(old->candidate(1), previous);
   actions->triggerAction(word, previous);
   actions->triggerAction(list->candidate(0), id);
   actions->triggerAction(word, Cmd::SUBMIT_CANDIDATE);
@@ -1981,9 +2012,9 @@ TEST_F(BridgeTest, PassiveSuggestionRejectKeepsPreeditWithoutRetry) {
         out->set_consumed(false);
         return true;
       });
-  list->toActionable()->triggerAction(list->candidate(0), id);
+  compat::ActionsFor(*list)->triggerAction(list->candidate(0), id);
   EXPECT_EQ(SubmitHandle(list, 0), 0);
-  list->toActionable()->triggerAction(list->candidate(0), id);
+  compat::ActionsFor(*list)->triggerAction(list->candidate(0), id);
   EXPECT_TRUE(bridge->valid());
   EXPECT_EQ(field->inputPanel().clientPreedit().toString(), "かな");
   EXPECT_FALSE(field->inputPanel().candidateList());
@@ -2014,7 +2045,7 @@ TEST_F(BridgeTest, PassiveSuggestionSubmitRechecksBeforeSending) {
     if (c == kNewText) field->surroundingText().setText("別文", 1, 1);
     if (c == kChangedPurpose) field->setCapabilityFlags(normal | Flag::Name);
     if (c == kSensitive) field->setCapabilityFlags(normal | Flag::Sensitive);
-    list->toActionable()->triggerAction(list->candidate(0), id);
+    compat::ActionsFor(*list)->triggerAction(list->candidate(0), id);
     EXPECT_EQ(SubmitHandle(list, 0), 0);
     EXPECT_TRUE(field->commits.empty());
     EXPECT_TRUE(field->deleted.empty());
@@ -2053,7 +2084,7 @@ TEST_F(BridgeTest, PassiveSuggestionCommitRechecksTargetAndReply) {
           if (c == kCallback) Delay(out);
           return true;
         });
-    list->toActionable()->triggerAction(list->candidate(0), id);
+    compat::ActionsFor(*list)->triggerAction(list->candidate(0), id);
     EXPECT_FALSE(bridge->valid());
     EXPECT_TRUE(field->commits.empty());
     EXPECT_TRUE(field->deleted.empty());
@@ -2214,9 +2245,9 @@ TEST_F(BridgeTest, PrivacyTransitionRetainsReadingAndRevokesPreviousPage) {
   ASSERT_TRUE(Press());
   auto& panel = field->inputPanel();
   auto page = panel.candidateList();
-  ASSERT_TRUE(page && page->toActionable());
+  ASSERT_TRUE(page && compat::ActionsFor(*page));
   const auto offered =
-      page->toActionable()->candidateActions(page->candidate(0));
+      compat::ActionsFor(*page)->candidateActions(page->candidate(0));
   ASSERT_FALSE(offered.empty());
   field->setCapabilityFlags(sensitive);
   ASSERT_TRUE(bridge->RestrictComposition(normal));
@@ -2231,7 +2262,7 @@ TEST_F(BridgeTest, PrivacyTransitionRetainsReadingAndRevokesPreviousPage) {
   EXPECT_TRUE(bridge->restricted_composition());
   bridge->SetSurroundingAvailable(true);
   for (const auto& action : offered) {
-    page->toActionable()->triggerAction(page->candidate(0), action.id());
+    compat::ActionsFor(*page)->triggerAction(page->candidate(0), action.id());
   }
   page->candidate(0).select(field.get());
   Pump();
@@ -2244,7 +2275,7 @@ TEST_F(BridgeTest, PrivacyTransitionRetainsReadingAndRevokesPreviousPage) {
   bridge->SetSurroundingAvailable(true);
   ASSERT_TRUE(Press());
   ASSERT_TRUE(panel.candidateList());
-  EXPECT_TRUE(panel.candidateList()->toActionable());
+  EXPECT_TRUE(compat::ActionsFor(*panel.candidateList()));
   EXPECT_TRUE(field->deleted.empty());
 }
 
@@ -2292,14 +2323,14 @@ TEST_F(BridgeTest, PrivatePanelReadingStaysRestrictedUntilCancelled) {
   bridge->SetSurroundingAvailable(true);
   ASSERT_TRUE(Press());
   ASSERT_TRUE(panel.candidateList());
-  EXPECT_FALSE(panel.candidateList()->toActionable());
+  EXPECT_FALSE(compat::ActionsFor(*panel.candidateList()));
   EXPECT_TRUE(panel.auxUp().empty());
   EXPECT_EQ(panel.auxDown().toString(), "1/2");
   ASSERT_TRUE(Press(fcitx::Key(FcitxKey_Escape)));
   EXPECT_FALSE(bridge->restricted_composition());
   ASSERT_TRUE(Press());
   ASSERT_TRUE(panel.candidateList());
-  EXPECT_TRUE(panel.candidateList()->toActionable());
+  EXPECT_TRUE(compat::ActionsFor(*panel.candidateList()));
   EXPECT_TRUE(field->commits.empty());
   EXPECT_TRUE(field->deleted.empty());
 }
@@ -2568,7 +2599,7 @@ TEST_F(BridgeTest, CharacterFormsChildExposesOnlyItsReading) {
   auto& panel = field->inputPanel();
   auto list = panel.candidateList();
   ASSERT_TRUE(list);
-  auto* actions = list->toActionable();
+  auto* actions = compat::ActionsFor(*list);
   ASSERT_TRUE(actions);
   const auto& word = list->candidate(0);
   auto choices = actions->candidateActions(word);
@@ -2606,7 +2637,7 @@ TEST_F(BridgeTest, FocusedReadingWorksWithoutUsageAndFollowsTheTarget) {
   const auto list = panel.candidateList();
   ASSERT_TRUE(list);
   const auto& word = list->candidate(0);
-  auto* actions = list->toActionable();
+  auto* actions = compat::ActionsFor(*list);
   ASSERT_TRUE(actions);
   auto choices = actions->candidateActions(word);
   ASSERT_EQ(choices.size(), 1);
@@ -2708,8 +2739,8 @@ TEST_F(BridgeTest, UsageDelayNeverTakesAnotherOwnersStyledLine) {
   EXPECT_TRUE(panel.auxDown().formatAt(0).test(fcitx::TextFormatFlag::Bold));
   panel.setAuxDown(fcitx::Text("1/2"));
   auto list = panel.candidateList();
-  ASSERT_TRUE(list && list->toActionable());
-  EXPECT_FALSE(list->toActionable()->hasAction(list->candidate(0)));
+  ASSERT_TRUE(list && compat::ActionsFor(*list));
+  EXPECT_FALSE(compat::ActionsFor(*list)->hasAction(list->candidate(0)));
 }
 
 TEST_F(BridgeTest, UsageDelayRejectsUnannouncedTargetChange) {
@@ -2855,7 +2886,7 @@ TEST_F(BridgeTest, ReadingActionsAreBoundToTheOriginalPageAndTarget) {
   const auto list = panel.candidateList();
   ASSERT_TRUE(list);
   const auto& word = list->candidate(0);
-  auto* actions = list->toActionable();
+  auto* actions = compat::ActionsFor(*list);
   ASSERT_TRUE(actions);
   auto id = [&](const MenuText& name) {
     for (const auto& choice : actions->candidateActions(word)) {
@@ -2915,7 +2946,7 @@ TEST_F(BridgeTest, ReadingJumpsAreLocalAndSkipDuplicateNeighbors) {
   const auto list = panel.candidateList();
   ASSERT_TRUE(list);
   const auto& word = list->candidate(0);
-  auto* actions = list->toActionable();
+  auto* actions = compat::ActionsFor(*list);
   ASSERT_TRUE(actions);
   auto id = [&](const MenuText& name) {
     for (const auto& item : actions->candidateActions(word)) {
@@ -3007,8 +3038,8 @@ TEST_F(BridgeTest, PrivateTransitionRetiresNativeReadingWithoutAKeyboardMenu) {
   ASSERT_TRUE(Press());
   auto& panel = field->inputPanel();
   const auto list = panel.candidateList();
-  ASSERT_TRUE(list && list->toActionable());
-  auto* actions = list->toActionable();
+  ASSERT_TRUE(list && compat::ActionsFor(*list));
+  auto* actions = compat::ActionsFor(*list);
   const auto& word = list->candidate(0);
   for (const auto& item : actions->candidateActions(word)) {
     if (item.text() == kOpenReading.Get()) actions->triggerAction(word, item.id());
@@ -3051,7 +3082,7 @@ TEST_F(BridgeTest, StructuredCandidateListsOmitActionsButKeepOrdinaryRows) {
     ASSERT_TRUE(list);
     ASSERT_EQ(list->size(), 2);
     EXPECT_EQ(list->candidate(1).text().toString(), "カナ");
-    EXPECT_FALSE(list->toActionable());
+    EXPECT_FALSE(compat::ActionsFor(*list));
     EXPECT_EQ(panel.auxDown().toString(), "1/2");
     EXPECT_TRUE(field->commits.empty());
     EXPECT_TRUE(field->deleted.empty());
@@ -3069,8 +3100,8 @@ TEST_F(BridgeTest, NativeActionRechecksFieldAtUse) {
       });
   ASSERT_TRUE(Press());
   auto list = field->inputPanel().candidateList();
-  ASSERT_TRUE(list && list->toActionable());
-  auto* actions = list->toActionable();
+  ASSERT_TRUE(list && compat::ActionsFor(*list));
+  auto* actions = compat::ActionsFor(*list);
   const auto& word = list->candidate(0);
   auto offered = actions->candidateActions(word);
   ASSERT_FALSE(offered.empty());
@@ -3139,8 +3170,8 @@ TEST_F(BridgeTest, DisabledMenuLeavesNativeActionsAvailable) {
   const auto preview = panel.auxDown().toString();
   EXPECT_FALSE(Press(fcitx::Key(FcitxKey_Menu)));
   EXPECT_EQ(panel.auxDown().toString(), preview);
-  ASSERT_TRUE(list && list->toActionable());
-  EXPECT_TRUE(list->toActionable()->hasAction(list->candidate(0)));
+  ASSERT_TRUE(list && compat::ActionsFor(*list));
+  EXPECT_TRUE(compat::ActionsFor(*list)->hasAction(list->candidate(0)));
   EXPECT_TRUE(Press(fcitx::Key(FcitxKey_F10, fcitx::KeyState::Shift)));
   EXPECT_FALSE(panel.auxDown().toString().starts_with("Menu  "));
 }
@@ -3212,8 +3243,8 @@ TEST_F(BridgeTest, ReplacementAuxiliaryRevokesNativeDetailsAndEdits) {
   ASSERT_TRUE(Press());
   auto& panel = field->inputPanel();
   const auto list = panel.candidateList();
-  ASSERT_TRUE(list && list->toActionable());
-  auto* actions = list->toActionable();
+  ASSERT_TRUE(list && compat::ActionsFor(*list));
+  auto* actions = compat::ActionsFor(*list);
   const auto& word = list->candidate(0);
   const auto old = actions->candidateActions(word);
   ASSERT_GE(old.size(), 2);
@@ -3243,12 +3274,12 @@ TEST_F(BridgeTest, SameTextDifferentStyleCannotOwnUsage) {
   ASSERT_TRUE(Press(fcitx::Key(FcitxKey_u)));
   auto& panel = field->inputPanel();
   const auto list = panel.candidateList();
-  ASSERT_TRUE(list && list->toActionable());
+  ASSERT_TRUE(list && compat::ActionsFor(*list));
   const auto& word = list->candidate(0);
-  ASSERT_TRUE(list->toActionable()->hasAction(word));
+  ASSERT_TRUE(compat::ActionsFor(*list)->hasAction(word));
   const auto original = panel.auxDown().toString();
   panel.setAuxDown(fcitx::Text(original));
-  EXPECT_FALSE(list->toActionable()->hasAction(word));
+  EXPECT_FALSE(compat::ActionsFor(*list)->hasAction(word));
   bridge->SetSurroundingAvailable(false);
   EXPECT_EQ(panel.auxDown().toString(), original);
 }
@@ -3432,8 +3463,8 @@ TEST_F(BridgeTest, SenseIndexUsesOnlyOfferedLocalNativeHandles) {
   auto& panel = field->inputPanel();
   const auto line = [&] { return panel.auxDown().toString(); };
   const auto list = panel.candidateList();
-  ASSERT_TRUE(list && list->toActionable());
-  auto* actions = list->toActionable();
+  ASSERT_TRUE(list && compat::ActionsFor(*list));
+  auto* actions = compat::ActionsFor(*list);
   const auto& word = list->candidate(0);
   auto find = [&](const std::string& label) {
     for (const auto& option : actions->candidateActions(word)) {
@@ -3521,9 +3552,9 @@ TEST_F(BridgeTest, SenseIndexRetiresWithItsSelection) {
   ASSERT_TRUE(Press(fcitx::Key(FcitxKey_Menu)));
   ASSERT_TRUE(Press(fcitx::Key(FcitxKey_s)));
   const auto old = panel.candidateList();
-  ASSERT_TRUE(old && old->toActionable());
+  ASSERT_TRUE(old && compat::ActionsFor(*old));
   const auto& word = old->candidate(0);
-  auto* actions = old->toActionable();
+  auto* actions = compat::ActionsFor(*old);
   const auto options = actions->candidateActions(word);
   ASSERT_FALSE(options.empty());
   field->surroundingText().setCursor(2, 0);
@@ -3548,8 +3579,8 @@ TEST_F(BridgeTest, SenseHeadingsStayLocalAndStaleActionsAreIgnored) {
   ASSERT_TRUE(Press());
   auto& panel = field->inputPanel();
   const auto page = panel.candidateList();
-  ASSERT_TRUE(page && page->toActionable());
-  auto* actions = page->toActionable();
+  ASSERT_TRUE(page && compat::ActionsFor(*page));
+  auto* actions = compat::ActionsFor(*page);
   const auto& word = page->candidate(0);
   auto find = [&](const MenuText& text) {
     for (const auto& action : actions->candidateActions(word)) {
@@ -3614,10 +3645,10 @@ TEST_F(BridgeTest, UsagePagesNeverEditOrMoveCandidates) {
   ASSERT_TRUE(Press());
   auto& panel = field->inputPanel();
   const auto page = panel.candidateList();
-  ASSERT_TRUE(page && page->toActionable());
+  ASSERT_TRUE(page && compat::ActionsFor(*page));
   const auto& word = page->candidate(0);
   const auto& other = page->candidate(1);
-  auto* actions = page->toActionable();
+  auto* actions = compat::ActionsFor(*page);
   auto find = [&](const MenuText& text) {
     for (const auto& action : actions->candidateActions(word)) {
       if (action.text() == text.Get()) return action.id();
@@ -3702,31 +3733,31 @@ TEST_F(BridgeTest, UsageActionsRequireActiveListAndUnchangedTarget) {
   ASSERT_TRUE(Press());
   auto& panel = field->inputPanel();
   auto old = panel.candidateList();
-  ASSERT_TRUE(old && old->toActionable());
+  ASSERT_TRUE(old && compat::ActionsFor(*old));
   const auto& word = old->candidate(0);
-  const auto options = old->toActionable()->candidateActions(word);
+  const auto options = compat::ActionsFor(*old)->candidateActions(word);
   ASSERT_EQ(options.size(), 3);
   const int open = options.back().id();
   ASSERT_TRUE(Press());
   auto page = panel.candidateList();
-  ASSERT_TRUE(page && page != old && page->toActionable());
-  old->toActionable()->triggerAction(word, open);
+  ASSERT_TRUE(page && page != old && compat::ActionsFor(*page));
+  compat::ActionsFor(*old)->triggerAction(word, open);
   EXPECT_EQ(panel.auxDown().toString(), "1/2  次");
-  const auto current = page->toActionable()->candidateActions(page->candidate(0));
+  const auto current = compat::ActionsFor(*page)->candidateActions(page->candidate(0));
   ASSERT_EQ(current.size(), 3);
   const int next_open = current.back().id();
   EXPECT_NE(next_open, open);
-  page->toActionable()->triggerAction(page->candidate(0), open);
+  compat::ActionsFor(*page)->triggerAction(page->candidate(0), open);
   EXPECT_EQ(panel.auxDown().toString(), "1/2  次");
   field->surroundingText().setCursor(0, 1);  // No notification yet.
-  page->toActionable()->triggerAction(page->candidate(0), next_open);
+  compat::ActionsFor(*page)->triggerAction(page->candidate(0), next_open);
   field->surroundingText().setCursor(1, 1);
-  page->toActionable()->triggerAction(page->candidate(0), next_open);
+  compat::ActionsFor(*page)->triggerAction(page->candidate(0), next_open);
   EXPECT_TRUE(panel.auxDown().empty());
-  EXPECT_FALSE(page->toActionable()->hasAction(page->candidate(0)));
+  EXPECT_FALSE(compat::ActionsFor(*page)->hasAction(page->candidate(0)));
   bridge->Close();
   bridge.reset();
-  old->toActionable()->triggerAction(word, open);
+  compat::ActionsFor(*old)->triggerAction(word, open);
   EXPECT_TRUE(panel.auxDown().empty());
 }
 
@@ -3745,9 +3776,9 @@ TEST_F(BridgeTest, RetiringUsageWithdrawsBothPagesAndMenu) {
     bridge->SetSurroundingAvailable(true);
     ASSERT_TRUE(Press());
     auto page = panel.candidateList();
-    ASSERT_TRUE(page && page->toActionable());
+    ASSERT_TRUE(page && compat::ActionsFor(*page));
     const auto& word = page->candidate(0);
-    auto* menu = page->toActionable();
+    auto* menu = compat::ActionsFor(*page);
     auto trigger = [&](const MenuText& label) {
       for (const auto& choice : menu->candidateActions(word)) {
         if (choice.text() != label.Get()) continue;
@@ -3967,9 +3998,9 @@ TEST_F(BridgeTest, PanelEpochPrivateObservationRevokesRetainedList) {
     EXPECT_CALL(*mock, SendCommandWithContext(_, _, _)).Times(0);
     ASSERT_TRUE(Press());
     const auto page = field->inputPanel().candidateList();
-    ASSERT_TRUE(page && page->toActionable());
+    ASSERT_TRUE(page && compat::ActionsFor(*page));
     const auto& word = page->candidate(0);
-    auto* actions = page->toActionable();
+    auto* actions = compat::ActionsFor(*page);
     const auto retained = actions->candidateActions(word);
     ASSERT_FALSE(retained.empty());
     field->setCapabilityFlags(normal | Flag::Sensitive);
@@ -4003,8 +4034,8 @@ TEST_F(BridgeTest, PanelEpochNativeSenseEndpointsUseDistinctHandles) {
   ASSERT_TRUE(Press());
   auto& panel = field->inputPanel();
   const auto page = panel.candidateList();
-  ASSERT_TRUE(page && page->toActionable());
-  auto* actions = page->toActionable();
+  ASSERT_TRUE(page && compat::ActionsFor(*page));
+  auto* actions = compat::ActionsFor(*page);
   const auto& word = page->candidate(0);
   const auto find = [&](const std::string& label) {
     for (const auto& option : actions->candidateActions(word)) {
@@ -4164,9 +4195,9 @@ TEST_F(BridgeTest, JumpsByValidatedServerIdAcrossFixedPages) {
       });
   ASSERT_TRUE(Press());
   auto first = field->inputPanel().candidateList();
-  ASSERT_TRUE(first && first->toPageable() && first->toCursorModifiable());
+  ASSERT_TRUE(first && first->toPageable() && Capabilities(first)->toCursorModifiable());
   EXPECT_FALSE(first->toBulk());
-  EXPECT_FALSE(first->toBulkCursor());
+  EXPECT_FALSE(Capabilities(first)->toBulkCursor());
   EXPECT_FALSE(first->toModifiable());
   EXPECT_EQ(first->toPageable()->totalPages(), 3);
   EXPECT_EQ(first->toPageable()->currentPage(), 0);
@@ -4174,7 +4205,7 @@ TEST_F(BridgeTest, JumpsByValidatedServerIdAcrossFixedPages) {
   EXPECT_EQ(field->inputPanel().candidateList(), first);
   first->toPageable()->setPage(2);
   auto last = field->inputPanel().candidateList();
-  ASSERT_TRUE(last && last->toPageable() && last->toCursorModifiable());
+  ASSERT_TRUE(last && last->toPageable() && Capabilities(last)->toCursorModifiable());
   EXPECT_EQ(last->size(), 1);
   EXPECT_EQ(last->cursorIndex(), 0);
   EXPECT_TRUE(last->toPageable()->hasPrev());
@@ -4183,15 +4214,15 @@ TEST_F(BridgeTest, JumpsByValidatedServerIdAcrossFixedPages) {
   EXPECT_EQ(last->toPageable()->totalPages(), 3);
   EXPECT_EQ(field->inputPanel().auxDown().toString(), "3/3");
   first->toPageable()->setPage(1);
-  first->toCursorModifiable()->setCursorIndex(0);
-  for (int i : {-1, 0, 1, 100}) last->toCursorModifiable()->setCursorIndex(i);
+  Capabilities(first)->toCursorModifiable()->setCursorIndex(0);
+  for (int i : {-1, 0, 1, 100}) Capabilities(last)->toCursorModifiable()->setCursorIndex(i);
   EXPECT_EQ(field->inputPanel().candidateList(), last);
   last->toPageable()->setPage(1);
   auto middle = field->inputPanel().candidateList();
-  ASSERT_TRUE(middle && middle->toPageable() && middle->toCursorModifiable());
+  ASSERT_TRUE(middle && middle->toPageable() && Capabilities(middle)->toCursorModifiable());
   EXPECT_EQ(middle->toPageable()->currentPage(), 1);
   EXPECT_EQ(middle->cursorIndex(), 0);
-  middle->toCursorModifiable()->setCursorIndex(1);
+  Capabilities(middle)->toCursorModifiable()->setCursorIndex(1);
   EXPECT_EQ(middle->cursorIndex(), 0);  // immutable snapshot
   auto moved = field->inputPanel().candidateList();
   ASSERT_TRUE(moved);
@@ -4248,16 +4279,16 @@ TEST_F(BridgeTest, SinglePageBulkCursorRoundTripsThroughTheServer) {
       });
   ASSERT_TRUE(Press());
   auto page = field->inputPanel().candidateList();
-  ASSERT_TRUE(page && page->toBulk() && page->toBulkCursor());
+  ASSERT_TRUE(page && page->toBulk() && Capabilities(page)->toBulkCursor());
   EXPECT_EQ(page->toBulk()->totalSize(), 2);
   EXPECT_EQ(&page->toBulk()->candidateFromAll(1), &page->candidate(1));
-  EXPECT_EQ(page->toBulkCursor()->globalCursorIndex(), 0);
-  page->toBulkCursor()->setGlobalCursorIndex(-1);
-  page->toBulkCursor()->setGlobalCursorIndex(2);
-  page->toBulkCursor()->setGlobalCursorIndex(1);
+  EXPECT_EQ(Capabilities(page)->toBulkCursor()->globalCursorIndex(), 0);
+  Capabilities(page)->toBulkCursor()->setGlobalCursorIndex(-1);
+  Capabilities(page)->toBulkCursor()->setGlobalCursorIndex(2);
+  Capabilities(page)->toBulkCursor()->setGlobalCursorIndex(1);
   auto moved = field->inputPanel().candidateList();
-  ASSERT_TRUE(moved && moved->toBulkCursor());
-  EXPECT_EQ(moved->toBulkCursor()->globalCursorIndex(), 1);
+  ASSERT_TRUE(moved && Capabilities(moved)->toBulkCursor());
+  EXPECT_EQ(Capabilities(moved)->toBulkCursor()->globalCursorIndex(), 1);
   EXPECT_EQ(page->cursorIndex(), 0);
   EXPECT_TRUE(field->commits.empty());
 }
@@ -4299,8 +4330,8 @@ TEST_F(BridgeTest, SlidingAndAmbiguousSnapshotsNeverAdvertiseRandomAccess) {
   check([](auto&, auto& a) { a.mutable_candidates(0)->set_id(-19); });
   check([](auto& w, auto&) { w.mutable_candidate(1)->clear_id(); });
   auto page = field->inputPanel().candidateList();
-  ASSERT_TRUE(page && page->toCursorModifiable());
-  page->toCursorModifiable()->setCursorIndex(1);
+  ASSERT_TRUE(page && Capabilities(page)->toCursorModifiable());
+  Capabilities(page)->toCursorModifiable()->setCursorIndex(1);
   EXPECT_EQ(page->cursorIndex(), 0);
 }
 
@@ -4343,15 +4374,15 @@ TEST_F(BridgeTest, ReplacedPanelRevokesOldListWithoutAnotherKey) {
   ASSERT_TRUE(Press());
   auto& panel = field->inputPanel();
   auto old = panel.candidateList();
-  ASSERT_TRUE(old && old->toActionable() && old->toCursorModifiable());
+  ASSERT_TRUE(old && compat::ActionsFor(*old) && Capabilities(old)->toCursorModifiable());
   const auto& word = old->candidate(0);
   auto replacement = std::make_unique<fcitx::CommonCandidateList>();
   panel.setCandidateList(std::move(replacement));
   panel.setAuxDown(fcitx::Text("別の表示"));
   word.select(field.get());
-  old->toCursorModifiable()->setCursorIndex(1);
-  for (const auto& action : old->toActionable()->candidateActions(word)) {
-    old->toActionable()->triggerAction(word, action.id());
+  Capabilities(old)->toCursorModifiable()->setCursorIndex(1);
+  for (const auto& action : compat::ActionsFor(*old)->candidateActions(word)) {
+    compat::ActionsFor(*old)->triggerAction(word, action.id());
   }
   EXPECT_EQ(panel.auxDown().toString(), "別の表示");
   EXPECT_EQ(panel.clientPreedit().toString(), "かな");
@@ -4376,8 +4407,8 @@ TEST_F(BridgeTest, HighlightReplyCannotEditTheDocument) {
       });
   ASSERT_TRUE(Press());
   auto page = field->inputPanel().candidateList();
-  ASSERT_TRUE(page && page->toCursorModifiable());
-  page->toCursorModifiable()->setCursorIndex(1);
+  ASSERT_TRUE(page && Capabilities(page)->toCursorModifiable());
+  Capabilities(page)->toCursorModifiable()->setCursorIndex(1);
   EXPECT_FALSE(field->inputPanel().candidateList());
   EXPECT_FALSE(bridge->valid());
   EXPECT_EQ(page->cursorIndex(), 0);
@@ -4426,10 +4457,10 @@ TEST_F(BridgeTest, SelectionRoundTripRevokesAllCandidateActions) {
   EXPECT_CALL(*mock, SendCommandWithContext(_, _, _)).Times(0);
   ASSERT_TRUE(Press());
   auto page = field->inputPanel().candidateList();
-  ASSERT_TRUE(page && page->toActionable() && page->toCursorMovable() &&
-              page->toCursorModifiable() && page->toPageable());
+  ASSERT_TRUE(page && compat::ActionsFor(*page) && page->toCursorMovable() &&
+              Capabilities(page)->toCursorModifiable() && page->toPageable());
   const auto& word = page->candidate(0);
-  const auto offered = page->toActionable()->candidateActions(word);
+  const auto offered = compat::ActionsFor(*page)->candidateActions(word);
   ASSERT_EQ(offered.size(), 2);
   field->surroundingText().setCursor(3, 1);
   bridge->SetSurroundingAvailable(true);
@@ -4437,12 +4468,12 @@ TEST_F(BridgeTest, SelectionRoundTripRevokesAllCandidateActions) {
   field->surroundingText().setCursor(1, 1);
   bridge->SetSurroundingAvailable(true);
   word.select(field.get());
-  page->toCursorModifiable()->setCursorIndex(1);
+  Capabilities(page)->toCursorModifiable()->setCursorIndex(1);
   page->toCursorMovable()->nextCandidate();
   page->toPageable()->next();
   page->toPageable()->setPage(2);
   for (const auto& action : offered) {
-    page->toActionable()->triggerAction(word, action.id());
+    compat::ActionsFor(*page)->triggerAction(word, action.id());
   }
   EXPECT_TRUE(field->commits.empty());
   EXPECT_TRUE(field->deleted.empty());
@@ -4463,7 +4494,7 @@ TEST_F(BridgeTest, CandidateChecksLiveCursorAndBoundedText) {
     bridge->SetSurroundingAvailable(true);
     ASSERT_TRUE(Press());
     auto page = field->inputPanel().candidateList();
-    ASSERT_TRUE(page && page->toBulkCursor());
+    ASSERT_TRUE(page && Capabilities(page)->toBulkCursor());
     change();
     page->candidate(0).select(field.get());
   };
@@ -4609,9 +4640,9 @@ TEST_F(BridgeTest, HideUsesCurrentWordWithNoHistoryFallback) {
   ASSERT_TRUE(Press());
   auto& panel = field->inputPanel();
   auto list = panel.candidateList();
-  ASSERT_TRUE(list && list->toActionable());
+  ASSERT_TRUE(list && compat::ActionsFor(*list));
   const auto& word = list->candidate(0);
-  auto* actions = list->toActionable();
+  auto* actions = compat::ActionsFor(*list);
   const auto offered = actions->candidateActions(word);
   ASSERT_EQ(offered.size(), 2);
   EXPECT_EQ(offered.back().text(), kHideCandidate.Get());
@@ -4623,8 +4654,8 @@ TEST_F(BridgeTest, HideUsesCurrentWordWithNoHistoryFallback) {
   EXPECT_EQ(generation, 16);
   actions->triggerAction(word, offered.back().id());
   auto next = panel.candidateList();
-  ASSERT_TRUE(next && next->toActionable());
-  next->toActionable()->triggerAction(next->candidate(0), offered.back().id());
+  ASSERT_TRUE(next && compat::ActionsFor(*next));
+  compat::ActionsFor(*next)->triggerAction(next->candidate(0), offered.back().id());
   EXPECT_EQ(generation, 16);
   ASSERT_TRUE(Press(fcitx::Key(FcitxKey_Menu)));
   EXPECT_EQ(panel.auxDown().toString(),
@@ -4658,13 +4689,13 @@ TEST_F(BridgeTest, NativeHandlesStayWithTheIssuingWordAndList) {
   ASSERT_TRUE(Press());
   auto& panel = field->inputPanel();
   const auto old = panel.candidateList();
-  ASSERT_TRUE(old && old->toActionable());
-  const auto offered = old->toActionable()->candidateActions(old->candidate(0));
+  ASSERT_TRUE(old && compat::ActionsFor(*old));
+  const auto offered = compat::ActionsFor(*old)->candidateActions(old->candidate(0));
   ASSERT_EQ(offered.size(), 2);
   ASSERT_TRUE(Press());
   const auto page = panel.candidateList();
-  ASSERT_TRUE(page && page != old && page->toActionable());
-  auto* actions = page->toActionable();
+  ASSERT_TRUE(page && page != old && compat::ActionsFor(*page));
+  auto* actions = compat::ActionsFor(*page);
   const auto first = actions->candidateActions(page->candidate(0));
   const auto second = actions->candidateActions(page->candidate(1));
   ASSERT_EQ(first.size(), 2);
@@ -4706,8 +4737,8 @@ TEST_F(BridgeTest, NativeUnpinAndHistoryUseFreshHandles) {
   ASSERT_TRUE(Press());
   for (const auto& label : {kUnpin, kDeleteFromHistory}) {
     const auto page = field->inputPanel().candidateList();
-    ASSERT_TRUE(page && page->toActionable());
-    auto* actions = page->toActionable();
+    ASSERT_TRUE(page && compat::ActionsFor(*page));
+    auto* actions = compat::ActionsFor(*page);
     const auto& word = page->candidate(0);
     const auto choices = actions->candidateActions(word);
     const auto found = std::find_if(choices.begin(), choices.end(),
@@ -4740,9 +4771,9 @@ TEST_F(BridgeTest, ActionsBindRawValueAndReadingToPage) {
       });
   ASSERT_TRUE(Press());
   auto page = field->inputPanel().candidateList();
-  ASSERT_TRUE(page && page->toActionable());
+  ASSERT_TRUE(page && compat::ActionsFor(*page));
   const auto& word = page->candidate(0);
-  auto* actions = page->toActionable();
+  auto* actions = compat::ActionsFor(*page);
   const auto offered = actions->candidateActions(word);
   ASSERT_EQ(offered.size(), 2);
   ASSERT_EQ(offered.front().text(), kPin.Get());
@@ -4769,7 +4800,7 @@ TEST_F(BridgeTest, IncognitoAndSensitiveDisableActions) {
     ASSERT_TRUE(Press());
     const auto page = field->inputPanel().candidateList();
     ASSERT_TRUE(page);
-    EXPECT_FALSE(page->toActionable());
+    EXPECT_FALSE(compat::ActionsFor(*page));
     EXPECT_EQ(field->inputPanel().auxDown().toString(), "1/2");
     EXPECT_EQ(field->inputPanel().auxUp().toString(), sensitive ? "" : "かな");
   }
@@ -5843,7 +5874,7 @@ TEST_F(BridgeTest, BoundSelectionEqualBytesRetireCaretCandidate) {
   ASSERT_TRUE(Press());
   const auto list = field->inputPanel().candidateList();
   ASSERT_TRUE(list);
-  auto* actions = list->toActionable();
+  auto* actions = compat::ActionsFor(*list);
   ASSERT_TRUE(actions);
   const auto& word = list->candidate(0);
   ASSERT_TRUE(actions->hasAction(word));

@@ -1879,6 +1879,44 @@ TEST_F(ConfigHandlerTest, SavedProfilesKeepTheirFeedbackPolicyUntilReset) {
   ExpectMozkeyProductDefaults(ConfigHandler::GetCopiedConfig());
 }
 
+TEST_F(ConfigHandlerTest, AmbiguousFieldNeverGrantsFeedbackConsent) {
+  static_assert(Config::kUseLinuxSessionFeedbackFieldNumber == 1472);
+  TempDirectory dir = testing::MakeTempDirectoryOrDie();
+  const auto path = FileUtil::JoinPath(dir.path(), "legacy.db");
+  ConfigHandler::SetConfigFileNameForTesting(path);
+  for (bool bit : {false, true}) {
+    for (bool profile : {false, true}) {
+      Config legacy;
+      legacy.set_use_live_conversion(false);
+      legacy.set_use_linux_profile_feedback(profile);
+      // Wire tag 1460, type varint. One fixture for both schemas.
+      std::string bytes = legacy.SerializeAsString();
+      bytes.append("\xa0\x5b", 2);
+      bytes.push_back(bit ? 1 : 0);
+      ASSERT_OK(FileUtil::SetContents(path, bytes));
+      ConfigHandler::Reload();
+      Config loaded = ConfigHandler::GetCopiedConfig();
+      EXPECT_FALSE(loaded.use_linux_session_feedback());
+      EXPECT_EQ(loaded.use_linux_profile_feedback(), profile && !bit);
+      EXPECT_FALSE(loaded.use_live_conversion());
+      loaded.set_use_live_conversion(true);
+      ASSERT_TRUE(ConfigHandler::SetConfig(loaded));
+      ConfigHandler::Reload();
+      loaded = ConfigHandler::GetCopiedConfig();
+      EXPECT_FALSE(loaded.use_linux_session_feedback());
+      EXPECT_EQ(loaded.use_linux_profile_feedback(), profile && !bit);
+      EXPECT_TRUE(loaded.use_live_conversion());
+      EXPECT_NE(loaded.SerializeAsString().find(bytes.substr(bytes.size() - 3)),
+                std::string::npos);
+      loaded.set_use_linux_session_feedback(false);
+      loaded.set_use_linux_profile_feedback(true);
+      ASSERT_TRUE(ConfigHandler::SetConfig(loaded));
+      ConfigHandler::Reload();
+      EXPECT_TRUE(ConfigHandler::GetCopiedConfig().use_linux_profile_feedback());
+    }
+  }
+}
+
 TEST_F(ConfigHandlerTest, LinuxFeedbackConsentSurvivesOnlyExplicitConfiguration) {
   TempDirectory dir = testing::MakeTempDirectoryOrDie();
   ConfigHandler::SetConfigFileNameForTesting(
