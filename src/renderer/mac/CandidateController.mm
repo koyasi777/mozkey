@@ -111,6 +111,43 @@ mozc::Rect GetNearestDisplayRect(const mozc::Rect &rect) {
                        : mozc::Rect(0, 0, 0, 0);
 }
 
+// Keep the inline position of the selected segment or reading. Only the
+// perpendicular exclusion span may expand. Reject unrelated or single-line boxes.
+mozc::Rect CompositionExclusion(const mozc::Rect &anchor,
+                                const mozc::Rect &bounds, bool vertical) {
+  if (bounds.IsRectEmpty() || bounds.Left() > anchor.Left() + 1 ||
+      bounds.Right() < anchor.Right() - 1 || bounds.Top() > anchor.Top() + 1 ||
+      bounds.Bottom() < anchor.Bottom() - 1) {
+    return anchor;
+  }
+  if (vertical) {
+    if (bounds.Left() >= anchor.Left() - 1 && bounds.Right() <= anchor.Right() + 1)
+      return anchor;
+    const int left = std::min(anchor.Left(), bounds.Left());
+    return mozc::Rect(left, anchor.Top(), std::max(anchor.Right(), bounds.Right()) - left,
+                      anchor.Height());
+  }
+  if (bounds.Top() >= anchor.Top() - 1 && bounds.Bottom() <= anchor.Bottom() + 1)
+    return anchor;
+  const int top = std::min(anchor.Top(), bounds.Top());
+  return mozc::Rect(anchor.Left(), top, anchor.Width(),
+                    std::max(anchor.Bottom(), bounds.Bottom()) - top);
+}
+
+// An insertion bar has no advance. Without the end of a vertical marked
+// range, placing a badge just below that bar can cover the text. Reserve
+// the unmeasured continuation for collision checks only. Do not invent
+// full bounds or move the candidate, ruby or a fixed reading window.
+mozc::Rect StatusAnchor(const mozc::Rect &anchor, const mozc::Rect &display,
+                        bool vertical, bool has_bounds, bool at_start) {
+  if (!vertical || has_bounds || anchor.Width() <= 0 || display.IsRectEmpty()) {
+    return anchor;
+  }
+  const int top = at_start ? anchor.Top() : std::min(anchor.Top(), display.Top());
+  const int bottom = std::max(anchor.Bottom(), display.Bottom());
+  return mozc::Rect(anchor.Left(), top, anchor.Width(), bottom - top);
+}
+
 // Returns the height of the base screen.
 int GetBaseScreenHeight() {
   NSRect baseFrame = NSZeroRect;
@@ -121,6 +158,19 @@ int GetBaseScreenHeight() {
     }
   }
   return baseFrame.size.height;
+}
+
+// All following windows use the same measured extent in renderer coordinates.
+mozc::Rect MarkedBounds(const RendererCommand &command) {
+  if (!command.has_conversion_status_preedit_bounds()) {
+    return mozc::Rect(0, 0, 0, 0);
+  }
+  const auto &box = command.conversion_status_preedit_bounds();
+  if (box.right() <= box.left() || box.bottom() <= box.top()) {
+    return mozc::Rect(0, 0, 0, 0);
+  }
+  return mozc::Rect(box.left(), box.top() - GetBaseScreenHeight(),
+                    box.right() - box.left(), box.bottom() - box.top());
 }
 
 }  // namespace
@@ -165,6 +215,17 @@ bool CandidateController::ExecCommand(const RendererCommand &command) {
   if (command.type() != RendererCommand::UPDATE) {
     return false;
   }
+  // A geometry refresh carries the full output because the Mac server
+  // can coalesce IPC messages. Reposition the usage window but preserve
+  // its existing show/hide deadline until the candidate state changes.
+  const bool keep_usage_deadline =
+      command.visible() && command_.visible() &&
+      !command_.output().live_conversion() &&
+      !command_.output().pre_live_conversion_reading() &&
+      command.output().candidate_window().has_usages() &&
+      command_.output().candidate_window().has_usages() &&
+      command.output().candidate_window().SerializePartialAsString() ==
+          command_.output().candidate_window().SerializePartialAsString();
   command_.CopyFrom(command);
   // Resolve the host writing direction before any candidate window performs
   // layout, then propagate that exact snapshot to both candidate windows.
@@ -314,12 +375,12 @@ bool CandidateController::ExecCommand(const RendererCommand &command) {
     cascading_window_->Hide();
   }
 
-  if (infolist_visible && !cascading_visible) {
+  if (infolist_visible && !cascading_visible && !keep_usage_deadline) {
     const commands::CandidateWindow &candidate_window = command_.output().candidate_window();
     if (candidate_window.has_focused_index() && candidate_window.candidate_size() > 0) {
       const int focused_row =
           candidate_window.focused_index() - candidate_window.candidate(0).index();
-      if (candidate_window.candidate_size() >= focused_row &&
+      if (focused_row >= 0 && focused_row < candidate_window.candidate_size() &&
           candidate_window.candidate(focused_row).has_information_id()) {
         infolist_window_->DelayShow(candidate_window.usages().delay());
       } else {
@@ -328,7 +389,7 @@ bool CandidateController::ExecCommand(const RendererCommand &command) {
     } else {
       infolist_window_->DelayHide(kHideWindowDelay);
     }
-  } else {
+  } else if (!infolist_visible || cascading_visible) {
     // Hide infolist window immediately.
     infolist_window_->Hide();
   }
@@ -359,17 +420,9 @@ void CandidateController::UpdateConversionStatus() {
       command_.preedit_rectangle().top() - GetBaseScreenHeight(),
       command_.preedit_rectangle().right() - command_.preedit_rectangle().left(),
       command_.preedit_rectangle().bottom() - command_.preedit_rectangle().top());
-  mozc::Rect full_preedit;
-  const mozc::Rect* full_preedit_ptr = nullptr;
-  if (command_.has_conversion_status_preedit_bounds()) {
-    const auto& box = command_.conversion_status_preedit_bounds();
-    if (box.right() > box.left() && box.bottom() > box.top()) {
-      full_preedit = mozc::Rect(
-          box.left(), box.top() - GetBaseScreenHeight(),
-          box.right() - box.left(), box.bottom() - box.top());
-      full_preedit_ptr = &full_preedit;
-    }
-  }
+  const mozc::Rect full_preedit = MarkedBounds(command_);
+  const mozc::Rect *full_preedit_ptr =
+      full_preedit.IsRectEmpty() ? nullptr : &full_preedit;
   mozc::Rect ruby_rect;
   const mozc::Rect *ruby_ptr = nullptr;
   if (ruby_window_->IsVisible()) {
@@ -386,9 +439,12 @@ void CandidateController::UpdateConversionStatus() {
   const mozc::Rect* obstacle = has_candidate_rect_ && candidate_window_->IsVisible()
       ? &candidate_rect_ : nullptr;
   mozc::Rect target;
-  if (!PlaceConversionStatusIndicator(preedit, ruby_ptr, obstacle, display,
-        size, IsVerticalWriting(writing_direction_), style, &target,
-        full_preedit_ptr)) {
+  const bool vertical = IsVerticalWriting(writing_direction_);
+  const mozc::Rect status_anchor = StatusAnchor(
+      preedit, display, vertical, full_preedit_ptr != nullptr,
+      command_.output().candidate_window().position() == 0);
+  if (!PlaceConversionStatusIndicator(status_anchor, ruby_ptr, obstacle, display,
+        size, vertical, style, &target, full_preedit_ptr)) {
     conversion_status_window_->Hide();
     return;
   }
@@ -422,6 +478,11 @@ void CandidateController::AlignWindows() {
 
   const bool is_vertical = IsVerticalWriting(writing_direction_);
 
+  // Select the display from the active character, not a different line.
+  const mozc::Rect display_rect = GetNearestDisplayRect(preedit_rect);
+  preedit_rect =
+      CompositionExclusion(preedit_rect, MarkedBounds(command_), is_vertical);
+
   // Expand the placement obstacle to keep the candidate/suggestion window a
   // readable distance away from the composition.  Vertical writing can place
   // the window on either side, so use the same clearance on both sides.
@@ -432,9 +493,6 @@ void CandidateController::AlignWindows() {
     // Preserve the historical horizontal-writing clearance.
     preedit_rect.DeflateRect(0, -kWindowMargin, 0, 0);  // (dx, dy, dw, dh)
   }
-
-  // Find out the nearest display.
-  const mozc::Rect display_rect = GetNearestDisplayRect(preedit_rect);
 
   // Align candidate window.
   // Initialize the position.  We use (left, bottom) of preedit as
@@ -560,16 +618,20 @@ bool CandidateController::AlignRubyWindow(
 
   mozc::Rect ruby_rect;
   const bool is_vertical = IsVerticalWriting(writing_direction_);
+  // Choose the screen from the head. Clear all measured rows or columns
+  // even when the preferred side has no room and placement must flip.
+  const mozc::Rect span =
+      CompositionExclusion(preedit_rect, MarkedBounds(command_), is_vertical);
   const int ruby_gap = ruby_window_->GetCompositionGap();
   const bool placement_succeeded =
       is_vertical
           ? WindowUtil::GetRubyWindowRectForVerticalWriting(
-                preedit_rect, ruby_size,
+                span, ruby_size,
                 ruby_window_->GetTextTopOffset(),
                 ruby_gap + kVerticalRubyGapAdjustment,
                 display_rect, avoid_rect, &ruby_rect)
           : WindowUtil::GetRubyWindowRect(
-                preedit_rect, ruby_size,
+                span, ruby_size,
                 ruby_gap,
                 display_rect, avoid_rect, &ruby_rect);
   if (!placement_succeeded) {

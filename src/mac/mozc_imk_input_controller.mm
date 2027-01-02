@@ -68,6 +68,7 @@
 #include "protocol/candidate_window.pb.h"
 #include "protocol/commands.pb.h"
 #include "protocol/config.pb.h"
+#include "renderer/conversion_status_indicator.h"
 #include "renderer/renderer_client.h"
 
 using mozc::kProductNameInEnglish;
@@ -80,11 +81,21 @@ using mozc::commands::Preedit;
 using mozc::commands::RendererCommand;
 using mozc::commands::SessionCommand;
 using mozc::config::Config;
+using mozc::mac::LayoutRect;
+using mozc::mac::RangeEdge;
+using mozc::mac::RendererAnchors;
+using mozc::mac::RendererLayout;
 // less<> is necessary to compare between std::string and absl::string_view.
 using SetOfString = std::set<std::string, std::less<>>;
 
 @interface MozcImkInputController ()
+- (void)scheduleDelayedCallback:(const Output::Callback *)callback client:(id)sender;
 - (void)cancelDelayedSessionCommand;
+- (void)cancelRendererUpdate;
+- (void)endRendererSession;
+- (void)scheduleRendererUpdate:(NSTimeInterval)interval;
+- (void)delayedUpdateCandidates;
+- (void)rendererScreenChanged:(NSNotification *)notification;
 - (void)invalidateMitsumeFocus;
 - (BOOL)isSecureEventInputEnabledForContext;
 - (void)delayedInvokeSessionCommandFromTimer:(NSTimer *)timer;
@@ -101,6 +112,19 @@ namespace {
 // Global object used as a singleton used as a proxy to receive messages from
 // the renderer process.
 RendererReceiver *gRendererReceiver = nil;
+// IMK creates multiple controllers but they all address the same renderer.
+// Activation, geometry queries and publication run on the main run loop.
+__weak MozcImkInputController *gActiveController = nil;
+
+std::shared_ptr<mozc::renderer::RendererInterface> SharedRenderer() {
+  static std::weak_ptr<mozc::renderer::RendererInterface> shared;
+  auto renderer = shared.lock();
+  if (!renderer) {
+    renderer = mozc::renderer::RendererClient::Create();
+    shared = renderer;
+  }
+  return renderer;
+}
 
 // TODO(horo): This value should be get from system configuration.
 //  DoubleClickInterval can be get from NSEvent (MacOSX ver >= 10.6)
@@ -209,18 +233,45 @@ bool CanSurroundingText(absl::string_view bundle_id) {
   return bundle_id != "com.evernote.Evernote";
 }
 
+// A pending correction can return the identical presentation on successive
+// polls. Only the server's continuation is then due. Never suppress a key,
+// a new generation, completion, or a reply with any additional side effect.
+// Compare the entire output, including selection, styling and candidate data.
+// Differences in serialization merely fall back to normal processing.
+bool IsUnchangedCorrectionPoll(const SessionCommand &request,
+                               const Output &previous, const Output &reply) {
+  if (request.type() != SessionCommand::APPLY_ZENZ_LIVE_CORRECTION ||
+      !request.has_live_conversion_generation() ||
+      request.live_conversion_key().empty() || !reply.consumed() ||
+      !reply.zenz_live_correction_pending() || !reply.preedit().segment_size() ||
+      reply.has_result() || reply.has_deletion_range() || reply.has_url() ||
+      reply.has_launch_tool_mode() || reply.has_config() ||
+      reply.has_command_sequence_resume_generation() ||
+      !reply.callback().has_session_command() || !reply.callback().delay_millisec()) {
+    return false;
+  }
+  return request.SerializePartialAsString() ==
+             reply.callback().session_command().SerializePartialAsString() &&
+         previous.SerializePartialAsString() == reply.SerializePartialAsString();
+}
+
 bool HasLiveConversionReading(const Output &output) {
   return output.has_preedit() &&
          (output.live_conversion() || output.pre_live_conversion_reading());
 }
 
-bool ShouldDisplayRendererForOutput(const Output &output,
+bool ShouldDisplayRendererForOutput(const Output &output, bool show_ruby,
                                     bool show_conversion_status_indicator) {
   const bool status_visible = show_conversion_status_indicator &&
       output.has_preedit() && output.preedit().segment_size() > 0;
-  return (output.has_candidate_window() &&
-          output.candidate_window().candidate_size() > 0) ||
-         HasLiveConversionReading(output) || status_visible;
+  if (status_visible || (show_ruby && HasLiveConversionReading(output))) return true;
+  if (output.candidate_window().candidate_size() == 0) return false;
+  // Match CandidateController: during live conversion only a passive
+  // suggestion may accompany the reading. Pre-live suppresses all lists.
+  if (output.live_conversion()) {
+    return !mozc::renderer::ShouldHideConversionStatusForCandidate(output, true);
+  }
+  return !output.pre_live_conversion_reading();
 }
 
 bool ShouldSuppressCandidateWindowForLiveConversion(
@@ -239,40 +290,6 @@ bool ShouldSuppressCandidateWindowForLiveConversion(
   // candidate-selection state and a passive suggestion state.  Do not infer
   // this state from the physical key or require a particular category.
   return !candidate_window.has_focused_index();
-}
-
-bool ShouldRecalculateRendererPosition(const RendererCommand &command,
-                                       bool show_conversion_status_indicator) {
-  return !command.visible() || (command.has_output() &&
-      (HasLiveConversionReading(command.output()) ||
-       (show_conversion_status_indicator &&
-        command.output().has_preedit())));
-}
-
-int32_t GetRendererAnchorPosition(const Output &output) {
-  // CandidateWindow::position is the protocol-defined position within the
-  // composition.  Live conversion must not replace it with cursor - 1,
-  // because doing so moves a suggestion toward the end of a multi-character
-  // preedit.
-  if (output.has_candidate_window()) {
-    return output.candidate_window().position();
-  }
-
-  // A live-conversion ruby window can be displayed without a candidate
-  // window.  Such a window is anchored to the start of the composition.
-  return 0;
-}
-
-void SetRendererRectangle(
-    const NSRect &line_rect, const NSPoint &baseline,
-    RendererCommand::Rectangle *rectangle) {
-  const int right_offset = line_rect.size.width;
-  const int top_offset = -line_rect.size.height;
-
-  rectangle->set_left(baseline.x);
-  rectangle->set_right(baseline.x + right_offset);
-  rectangle->set_top(baseline.y + top_offset);
-  rectangle->set_bottom(baseline.y);
 }
 
 NSUInteger CodePointOffsetToUtf16Offset(NSString *text, uint32_t code_point_offset) {
@@ -319,6 +336,300 @@ NSString *TrimIncompleteSurrogateEdges(NSString *text) {
     return text;
   }
   return [text substringWithRange:NSMakeRange(begin, end - begin)];
+}
+
+void SetRectangle(const LayoutRect &rect, RendererCommand::Rectangle *out) {
+  out->set_left(rect.left);
+  out->set_top(rect.top);
+  out->set_right(rect.right);
+  out->set_bottom(rect.bottom);
+}
+
+bool ValidRect(NSRect rect) {
+  using mozc::mac::ValidCoordinate;
+  return ValidCoordinate(rect.origin.x) && ValidCoordinate(rect.origin.y) &&
+         ValidCoordinate(rect.size.width) && ValidCoordinate(rect.size.height) &&
+         ValidCoordinate(NSMaxX(rect)) && ValidCoordinate(NSMaxY(rect));
+}
+
+// IMK indices are relative to the inline session, unlike firstRect's
+// document ranges. The legacy IMKBaseline already uses the renderer Y axis.
+std::optional<LayoutRect> ReadAnchor(id<IMKTextInput> client, NSUInteger index,
+                                     std::optional<bool> *vertical, double primary_top,
+                                     std::optional<LayoutRect> *line_hint = nullptr) {
+  NSRect line = NSZeroRect;
+  NSDictionary *data = [client attributesForCharacterIndex:index
+                                      lineHeightRectangle:&line];
+  if (!data || !ValidRect(line)) return std::nullopt;
+  id orientation = data[IMKTextOrientationName];
+  if ([orientation isKindOfClass:[NSNumber class]]) {
+    *vertical = ![orientation boolValue];
+  }
+  if (line_hint && (vertical->value_or(false) ? NSWidth(line) > 0
+                                              : NSHeight(line) > 0)) {
+    *line_hint = mozc::mac::MakeAnchor(NSMinX(line), primary_top - NSMinY(line),
+                                       NSWidth(line), NSHeight(line));
+  }
+  id value = data[@"IMKBaseline"];
+  NSPoint baseline;
+  if (value != nil) {
+    if (![value isKindOfClass:[NSValue class]]) return std::nullopt;
+    baseline = [value pointValue];
+  } else {
+    // Do not turn a missing dictionary key into (0,0). A usable line rect
+    // on its own is in AppKit screen points, including negative origins.
+    NSScreen *primary = [NSScreen screens].firstObject;
+    if (!primary) return std::nullopt;
+    baseline = NSMakePoint(vertical->value_or(false) ? NSMaxX(line) : NSMinX(line),
+                           NSMaxY([primary frame]) - NSMinY(line));
+  }
+  return mozc::mac::MakeAnchor(baseline.x, baseline.y, NSWidth(line), NSHeight(line));
+}
+
+bool AnchorOnScreen(const LayoutRect &anchor, NSArray<NSScreen *> *screens) {
+  const double height = NSMaxY([screens.firstObject frame]);
+  for (NSScreen *screen in screens) {
+    const NSRect frame = [screen frame];
+    if (mozc::mac::TouchesDisplay(anchor, height, NSMinX(frame), NSMinY(frame),
+                                  NSWidth(frame), NSHeight(frame))) {
+      return true;
+    }
+  }
+  return false;
+}
+
+// Do not infer a break from a bidirectional run, combining sequence or
+// the interior of a surrogate pair. Inspect only the IME-owned preedit.
+bool SimpleHorizontalRun(NSString *text) {
+  if (text.length < 2 || text.length > 1024) return false;
+  for (NSUInteger i = 0; i < text.length; ++i) {
+    const unichar c = [text characterAtIndex:i];
+    if ((c >= 0x20 && c <= 0x7e) || (c >= 0x3000 && c <= 0x301f) ||
+        (c >= 0x3041 && c <= 0x3096) || (c >= 0x309d && c <= 0x30ff) ||
+        (c >= 0x3400 && c <= 0x4dbf) || (c >= 0x4e00 && c <= 0x9fff) ||
+        (c >= 0xff01 && c <= 0xff9d)) continue;
+    return false;
+  }
+  return true;
+}
+
+int DownwardRoom(const LayoutRect &head, const LayoutRect &tail,
+                 NSArray<NSScreen *> *screens, double primary_top) {
+  for (NSScreen *screen in screens) {
+    const NSRect f = [screen frame];
+    const auto contains = [&](const LayoutRect &a) {
+      return mozc::mac::TouchesDisplay(a, primary_top, NSMinX(f), NSMinY(f),
+                                        NSWidth(f), NSHeight(f));
+    };
+    if (!contains(head) || !contains(tail)) continue;
+    // GetNearestScreen uses the bottom, not the midpoint, of the rectangle.
+    // Leave a point before the seam. Do not move an anchor on the seam.
+    const double room = primary_top - NSMinY(f) - head.bottom;
+    return room >= 1 && mozc::mac::ValidCoordinate(room)
+               ? static_cast<int>(room) - 1 : 0;
+  }
+  return -1;
+}
+
+// Use the same range origin for the candidate, reading and all fragments.
+NSRect NormalizedRangeRect(NSRect r, RangeEdge edge) {
+  const double lower = mozc::mac::RangeLowerY(r.origin.y, r.size.height, edge);
+  r = NSRectFromCGRect(CGRectStandardize(NSRectToCGRect(r)));
+  r.origin.y = lower;
+  return r;
+}
+
+struct RangeFragment {
+  NSRect rect = NSZeroRect;
+  NSUInteger length = 0;
+};
+
+// Fragment measurement is optional. A host that rejects the larger range
+// must not invalidate the already checked character rectangle.
+std::optional<RangeFragment> ReadFirstFragment(id<IMKTextInput> client, NSRange range) {
+  @try {
+    NSRange actual = NSMakeRange(NSNotFound, 0);
+    NSRect part = [client firstRectForCharacterRange:range actualRange:&actual];
+    if (!ValidRect(part) || actual.location != range.location || !actual.length ||
+        actual.length > range.length) return std::nullopt;
+    return RangeFragment{part, actual.length};
+  } @catch (NSException *exception) {
+    (void)exception;
+    return std::nullopt;
+  }
+}
+
+// Use a single document-relative marked range for every anchor in a sample.
+// A candidate can start at a different character (or line) from the ruby.
+struct MarkedGeometry {
+  RendererAnchors anchors;
+  NSRange marked;
+  NSRect reference;
+  NSUInteger index;
+  std::optional<RangeFragment> first_fragment;
+};
+
+std::optional<NSRect> ReadCharacterRect(id<IMKTextInput> client, NSRange marked,
+                                        NSUInteger offset, NSUInteger units) {
+  if (offset >= marked.length || units == 0 || units > marked.length - offset) {
+    return std::nullopt;
+  }
+  const NSRange target = NSMakeRange(marked.location + offset, units);
+  NSRange actual = NSMakeRange(NSNotFound, 0);
+  NSRect rect = [client firstRectForCharacterRange:target actualRange:&actual];
+  // An expanded grapheme is fine, but not an adjacent or truncated range.
+  if (!ValidRect(rect) || actual.location < marked.location ||
+      actual.location > target.location || actual.length > NSMaxRange(marked) - actual.location ||
+      NSMaxRange(actual) < NSMaxRange(target)) return std::nullopt;
+  return rect;
+}
+
+template <typename IsCurrent>
+std::optional<MarkedGeometry> ReadMarkedGeometry(
+    id<IMKTextInput> client, NSUInteger length, NSUInteger offset, NSUInteger units,
+    NSUInteger start_units, bool ruby, std::optional<bool> vertical, double primary_top,
+    std::optional<uint64_t> locked_start, RangeEdge locked_edge,
+    const std::optional<RendererAnchors> &previous,
+    const std::optional<LayoutRect> &baseline, const std::optional<LayoutRect> &line,
+    NSRange *unresolved, IsCurrent current) {
+  if (!length || offset >= length || length > static_cast<NSUInteger>(NSNotFound)) {
+    return std::nullopt;
+  }
+  @try {
+    const NSRange marked = [client markedRange];
+    if (!current() || marked.length != length ||
+        marked.location > static_cast<NSUInteger>(NSNotFound) - length ||
+        (locked_start && *locked_start != marked.location)) return std::nullopt;
+    RangeEdge edge = RangeEdge::kUnknown;
+    const auto to_anchor = [&](NSRect r) {
+      return mozc::mac::RangeAnchor(r.origin.x, r.origin.y, r.size.width, r.size.height,
+                                    primary_top, vertical.value_or(false), edge);
+    };
+    const auto reference = ReadCharacterRect(client, marked, offset, units);
+    if (!current()) return std::nullopt;
+    if (!reference) {
+      *unresolved = marked;
+      return std::nullopt;
+    }
+    // Never pin the new position to a potentially frozen attribute. Use
+    // only the independently observed edge convention of this composition.
+    const bool is_vertical = vertical.value_or(false);
+    edge = locked_edge;
+    if (!locked_start && previous && previous->marked_start == marked.location &&
+        previous->vertical.value_or(false) == is_vertical) {
+      edge = previous->edge;
+    }
+    std::optional<RangeFragment> first_fragment;
+    if (is_vertical && !locked_start) {
+      // When an output grows beyond one glyph, independent column
+      // evidence can correct an earlier caret hint. Never recalibrate
+      // during stationary polling. Cache failed queries as well.
+      if (offset == 0 && length > units && length <= 1024) {
+        first_fragment = ReadFirstFragment(client, marked).value_or(RangeFragment{});
+        if (!current()) return std::nullopt;
+        if (first_fragment->length > units) {
+          const NSRect &r = *reference;
+          const NSRect &f = first_fragment->rect;
+          const RangeEdge observed = mozc::mac::MatchVerticalFragment(
+              r.origin.x, r.origin.y, r.size.width, r.size.height,
+              f.origin.x, f.origin.y, f.size.width, f.size.height);
+          if (observed != RangeEdge::kUnknown) edge = observed;
+        }
+      }
+      if (edge == RangeEdge::kUnknown && NSHeight(*reference) > 0) {
+        const auto raw = to_anchor(*reference);
+        if (!raw) return std::nullopt;
+        if (baseline) {
+          edge = mozc::mac::MatchVerticalCaret(*raw, NSHeight(*reference), *baseline);
+        }
+        if (edge == RangeEdge::kUnknown && line) {
+          edge = mozc::mac::MatchVerticalCaret(*raw, NSHeight(*reference), *line);
+        }
+      }
+    } else if (!is_vertical && edge == RangeEdge::kUnknown && NSHeight(*reference) > 0) {
+      const auto raw = to_anchor(*reference);
+      if (!raw) return std::nullopt;
+      if (baseline) edge = mozc::mac::MatchRangeEdge(*raw, *baseline);
+      if (edge == RangeEdge::kUnknown && line) {
+        edge = mozc::mac::MatchRangeEdge(*raw, *line);
+      }
+    }
+    const auto candidate = to_anchor(*reference);
+    if (!candidate) return std::nullopt;
+    std::optional<LayoutRect> first;
+    if (ruby) {
+      if (offset == 0) {
+        first = candidate;
+      } else {
+        const auto start = ReadCharacterRect(client, marked, 0, start_units);
+        if (!current() || !start) return std::nullopt;
+        first = to_anchor(*start);
+        if (!first) return std::nullopt;
+      }
+    }
+    return MarkedGeometry{{*candidate, first, vertical, marked.location, edge}, marked,
+                          NormalizedRangeRect(*reference, edge), marked.location + offset,
+                          first_fragment};
+  } @catch (NSException *exception) {
+    (void)exception;
+    return std::nullopt;
+  }
+}
+
+// Optional full bounds share the reference above, independent of whether a
+// conversion status indicator happens to be visible. Never read document text.
+template <typename IsCurrent>
+std::optional<LayoutRect> ReadMarkedBounds(id<IMKTextInput> client,
+                                           const MarkedGeometry &geometry,
+                                           double primary_top, IsCurrent current) {
+  const NSRange marked = geometry.marked;
+  const bool vertical = geometry.anchors.vertical.value_or(false);
+  if (marked.length > 1024 || NSWidth(geometry.reference) <= 0 ||
+      (!vertical && NSIsEmptyRect(geometry.reference))) return std::nullopt;
+  // A full column in an unknown Y convention can end at the start of
+  // the actual text. Let the renderer protect the unmeasured column.
+  if (vertical && geometry.anchors.edge == RangeEdge::kUnknown) return std::nullopt;
+  @try {
+    const NSTimeInterval started = NSProcessInfo.processInfo.systemUptime;
+    const NSUInteger end = NSMaxRange(marked);
+    NSRect total = NSZeroRect;
+    NSUInteger cursor = marked.location;
+    bool covered = false;
+    for (int fragment = 0; fragment < 64 && cursor < end; ++fragment) {
+      if (NSProcessInfo.processInfo.systemUptime - started > 0.006) return std::nullopt;
+      const auto span = fragment == 0 && geometry.first_fragment
+                            ? geometry.first_fragment
+                            : ReadFirstFragment(client, NSMakeRange(cursor, end - cursor));
+      if (!current() || !span || !span->length) return std::nullopt;
+      const NSRect part = NormalizedRangeRect(span->rect, geometry.anchors.edge);
+      if (NSIsEmptyRect(part)) return std::nullopt;
+      // A union can contain an unrelated point in the gap between lines.
+      // Require coverage by the fragment containing the requested index.
+      if (cursor <= geometry.index && geometry.index < cursor + span->length) {
+        const NSRect r = geometry.reference;
+        covered = NSMinX(part) <= NSMinX(r) + 1 && NSMaxX(part) >= NSMaxX(r) - 1 &&
+                  NSMinY(part) <= NSMinY(r) + 1 && NSMaxY(part) >= NSMaxY(r) - 1;
+      }
+      total = cursor == marked.location ? part : NSUnionRect(total, part);
+      cursor += span->length;
+    }
+    if (cursor != end || !covered) return std::nullopt;
+    const double left = NSMinX(total);
+    const double right = NSMaxX(total);
+    const double top = primary_top - NSMaxY(total);
+    const double bottom = primary_top - NSMinY(total);
+    using mozc::mac::ValidCoordinate;
+    if (left < right && top < bottom && ValidCoordinate(left) &&
+        ValidCoordinate(top) && ValidCoordinate(right) && ValidCoordinate(bottom)) {
+      return LayoutRect{static_cast<int>(std::floor(left)),
+                        static_cast<int>(std::floor(top)),
+                        static_cast<int>(std::ceil(right)),
+                        static_cast<int>(std::ceil(bottom))};
+    }
+  } @catch (NSException *exception) {
+    (void)exception;
+  }
+  return std::nullopt;
 }
 
 // Some IMK clients report zero document length even at a nonzero
@@ -405,8 +716,9 @@ std::optional<std::string> ReadLeftOfUnmeasuredCaret(
   yenSignCharacter_ = mozc::config::Config::YEN_SIGN;
   hasWritingDirection_ = false;
   verticalWriting_ = false;
-  liveConversionAnchorLeft_ = 0;
-  hasLiveConversionAnchorLeft_ = false;
+  rendererActive_ = server == nil;
+  showRuby_ = true;
+  fixedRuby_ = false;
   suppressLiveConversion_ = false;
   useLiveConversion_ = false;
   useConversionStatusIndicator_ = false;
@@ -418,7 +730,7 @@ std::optional<std::string> ReadLeftOfUnmeasuredCaret(
   // construction. Avoid creating production process/IPC dependencies in the
   // server == nil test environment.
   if (server != nil) {
-    mozcRenderer_ = mozc::renderer::RendererClient::Create();
+    mozcRenderer_ = SharedRenderer();
     mozcClient_ = mozc::client::ClientFactory::NewClient();
   }
   lastKeyDownTime_ = 0;
@@ -453,6 +765,8 @@ std::optional<std::string> ReadLeftOfUnmeasuredCaret(
 }
 
 - (void)dealloc {
+  [rendererTimer_ invalidate];
+  [[NSNotificationCenter defaultCenter] removeObserver:self];
   [self cancelDelayedSessionCommand];
   keyCodeMap_ = nil;
   originalString_ = nil;
@@ -489,17 +803,26 @@ std::optional<std::string> ReadLeftOfUnmeasuredCaret(
 }
 
 - (void)activateServer:(id)sender {
+  ++inputRevision_;
   [self invalidateMitsumeFocus];
-  if (useMitsume_) [self cancelDelayedSessionCommand];
+  [self cancelDelayedSessionCommand];
+  MozcImkInputController *previous = gActiveController;
+  if (previous && previous != self) [previous endRendererSession];
+  if (previous == self && rendererCommand_.has_output()) [self clearCandidates];
+  gActiveController = self;
+  rendererActive_ = true;
   if (imkClientForTest_) {
     return;
   }
   [super activateServer:sender];
   [self setupClientBundle:sender];
-  if (rendererCommand_.visible() && mozcRenderer_) {
-    mozcRenderer_->ExecCommand(rendererCommand_);
-  }
   [self handleConfig];
+  // Only a fresh output may restore UI after losing the input session.
+  [[NSNotificationCenter defaultCenter]
+      removeObserver:self name:NSApplicationDidChangeScreenParametersNotification object:nil];
+  [[NSNotificationCenter defaultCenter]
+      addObserver:self selector:@selector(rendererScreenChanged:)
+             name:NSApplicationDidChangeScreenParametersNotification object:nil];
   if (secureEventInputStateForTest_ < 0) {
     mozc::typing_sound::WarmUp();
   }
@@ -522,21 +845,38 @@ std::optional<std::string> ReadLeftOfUnmeasuredCaret(
   [keyCodeMap_ updateCommandBindings:nullptr];
   [self invalidateMitsumeFocus];
   [keyCodeMap_ resetModifierState];
-  [self cancelDelayedSessionCommand];
+  [self endRendererSession];
   if (imkClientForTest_) {
     return;
-  }
-
-  RendererCommand clearCommand;
-  clearCommand.set_type(RendererCommand::UPDATE);
-  clearCommand.set_visible(false);
-  clearCommand.clear_output();
-  if (mozcRenderer_) {
-    mozcRenderer_->ExecCommand(clearCommand);
   }
   DLOG(INFO) << kProductNameInEnglish << " client (" << self << "): deactivated";
   DLOG(INFO) << "sender bundleID: " << clientBundle_;
   [super deactivateServer:sender];
+}
+
+- (void)endRendererSession {
+  ++inputRevision_;
+  [self cancelDelayedSessionCommand];
+  [[NSNotificationCenter defaultCenter]
+      removeObserver:self name:NSApplicationDidChangeScreenParametersNotification object:nil];
+  if (!rendererActive_) return;
+  [self clearCandidates];
+  [self resetWritingDirection];
+  rendererActive_ = false;
+  if (gActiveController == self) {
+    gActiveController = nil;
+    [gRendererReceiver setCurrentController:nil];
+  }
+}
+
+- (void)inputControllerWillClose {
+  [self endRendererSession];
+  [super inputControllerWillClose];
+}
+
+- (void)hidePalettes {
+  if (rendererActive_) [self clearCandidates];
+  [super hidePalettes];
 }
 
 - (NSUInteger)recognizedEvents:(id)sender {
@@ -585,6 +925,9 @@ std::optional<std::string> ReadLeftOfUnmeasuredCaret(
   useLiveConversion_ =
       config.use_live_conversion() && !suppressLiveConversion_;
   useConversionStatusIndicator_ = config.show_conversion_status_indicator();
+  showRuby_ = config.show_live_conversion_ruby_window();
+  fixedRuby_ =
+      config.ruby_window_placement_mode() == Config::RUBY_WINDOW_FIXED_SCREEN;
   const bool mitsume = mozc::mitsume::MacNanoEnabled() &&
                        config.use_mitsume_unified_ranking() &&
                        !config.use_auto_conversion() && !config.incognito_mode() &&
@@ -629,6 +972,8 @@ std::optional<std::string> ReadLeftOfUnmeasuredCaret(
 
 // Mode changes to direct and clean up the status.
 - (void)switchModeToDirect:(id)sender {
+  [self cancelDelayedSessionCommand];
+  [self cancelRendererUpdate];
   mode_ = mozc::commands::DIRECT;
   DLOG(INFO) << "Mode switch: HIRAGANA, KATAKANA, etc. -> DIRECT";
   KeyEvent keyEvent;
@@ -638,10 +983,8 @@ std::optional<std::string> ReadLeftOfUnmeasuredCaret(
   if (output.has_result()) {
     [self commitText:output.result().value().c_str() client:sender];
   }
-  if ([composedString_ length] > 0) {
-    [self updateComposedString:nullptr];
-    [self clearCandidates];
-  }
+  if ([composedString_ length] > 0) [self updateComposedString:nullptr];
+  if (rendererCommand_.has_output()) [self clearCandidates];
 }
 
 - (void)switchMode:(CompositionMode)new_mode client:(id)sender {
@@ -650,20 +993,7 @@ std::optional<std::string> ReadLeftOfUnmeasuredCaret(
   }
 
   if (new_mode == mozc::commands::DIRECT) {
-    // Turn off the IME and commit the composing text.
-    DLOG(INFO) << "Mode switch: HIRAGANA, KATAKANA, etc. -> DIRECT";
-    KeyEvent keyEvent;
-    Output output;
-    keyEvent.set_special_key(mozc::commands::KeyEvent::OFF);
-    mozcClient_->SendKey(keyEvent, &output);
-    if (output.has_result()) {
-      [self commitText:output.result().value().c_str() client:sender];
-    }
-    if ([composedString_ length] > 0) {
-      [self updateComposedString:nullptr];
-      [self clearCandidates];
-    }
-    mode_ = mozc::commands::DIRECT;
+    [self switchModeToDirect:sender];
     return;
   }
 
@@ -700,6 +1030,7 @@ std::optional<std::string> ReadLeftOfUnmeasuredCaret(
     return;
   }
 
+  [self cancelRendererUpdate];
   mitsumePrefix_.reset();
   [sender insertText:[NSString stringWithUTF8String:text] replacementRange:replacementRange_];
   replacementRange_ = NSMakeRange(NSNotFound, 0);
@@ -788,6 +1119,10 @@ std::optional<std::string> ReadLeftOfUnmeasuredCaret(
     return;
   }
 
+  const uint64_t revision = ++inputRevision_;
+  // A client call below (insertText/setMarkedText) may spin a nested loop.
+  if (rendererClient_ && rendererClient_ != [self client]) [self clearCandidates];
+  [self cancelRendererUpdate];
   DLOG(INFO) << output->Utf8DebugString();
   if (output->has_url()) {
     NSString *url = [NSString stringWithUTF8String:output->url().c_str()];
@@ -796,6 +1131,7 @@ std::optional<std::string> ReadLeftOfUnmeasuredCaret(
 
   if (output->has_result()) {
     [self commitText:output->result().value().c_str() client:sender];
+    if (revision != inputRevision_) return;
   }
 
   // Handles deletion range.  We do not even handle it for some
@@ -822,11 +1158,14 @@ std::optional<std::string> ReadLeftOfUnmeasuredCaret(
     }
   }
 
+  if (revision != inputRevision_) return;
   [keyCodeMap_ updateCommandBindings:output];
+  const uint64_t generation = rendererGeneration_;
   [self updateComposedString:&(output->preedit())
                 liveConversion:output->live_conversion()
          zenzCorrectionApplied:output->zenz_live_correction_applied()];
-  [self updateCandidates:output];
+  if (revision != inputRevision_) return;
+  if (generation == rendererGeneration_) [self updateCandidates:output];
 
   if (output->has_mode()) {
     CompositionMode new_mode = output->mode();
@@ -860,26 +1199,30 @@ std::optional<std::string> ReadLeftOfUnmeasuredCaret(
     }
   }
 
+  if (revision != inputRevision_) return;
   // Handle callbacks.
   if (output->has_callback() && output->callback().has_session_command()) {
     const Output::Callback &callback = output->callback();
     const SessionCommand &callback_command = callback.session_command();
     if (callback.has_delay_millisec() && callback.delay_millisec() > 0) {
-      [self cancelDelayedSessionCommand];
-      delayedSessionCommand_ = std::make_unique<SessionCommand>(callback_command);
-      delayedSessionCommandClient_ = sender;
-      const NSTimeInterval delay =
-          static_cast<NSTimeInterval>(callback.delay_millisec()) / 1000.0;
-      delayedSessionCommandTimer_ =
-          [NSTimer scheduledTimerWithTimeInterval:delay
-                                           target:self
-                                         selector:@selector(delayedInvokeSessionCommandFromTimer:)
-                                         userInfo:nil
-                                          repeats:NO];
+      [self scheduleDelayedCallback:&callback client:sender];
     } else {
       [self dispatchSessionCommand:&callback_command client:sender];
     }
   }
+}
+
+- (void)scheduleDelayedCallback:(const Output::Callback *)callback client:(id)sender {
+  [self cancelDelayedSessionCommand];
+  delayedSessionCommand_ = std::make_unique<SessionCommand>(callback->session_command());
+  delayedSessionCommandClient_ = sender;
+  const NSTimeInterval delay = static_cast<NSTimeInterval>(callback->delay_millisec()) / 1000.0;
+  delayedSessionCommandTimer_ =
+      [NSTimer scheduledTimerWithTimeInterval:delay
+                                       target:self
+                                     selector:@selector(delayedInvokeSessionCommandFromTimer:)
+                                     userInfo:nil
+                                      repeats:NO];
 }
 
 - (void)cancelDelayedSessionCommand {
@@ -921,6 +1264,7 @@ std::optional<std::string> ReadLeftOfUnmeasuredCaret(
   } else if (command->type() == SessionCommand::UNDO) {
     [self invokeUndo:sender];
   } else {
+    const uint64_t revision = inputRevision_;
     Output output_for_callback;
     mozc::commands::Context current;
     if (command->type() == SessionCommand::APPLY_LIVE_CONVERSION ||
@@ -947,7 +1291,20 @@ std::optional<std::string> ReadLeftOfUnmeasuredCaret(
     const auto &context = current.has_revision() || current.has_vertical_writing()
                               ? current
                               : mozc::commands::Context::default_instance();
-    if (mozcClient_->SendCommandWithContext(*command, context, &output_for_callback)) {
+    if (mozcClient_->SendCommandWithContext(*command, context, &output_for_callback) &&
+        revision == inputRevision_ && rendererActive_) {
+      // Retain the existing layout timer, including a change awaiting its
+      // second observation. The next AI poll keeps its original deadline.
+      // Limit reuse to a non-reentrant reply for the current presentation.
+      if (command->type() == SessionCommand::APPLY_ZENZ_LIVE_CORRECTION &&
+          sender && sender == [self client] && sender == rendererClient_ &&
+          rendererActive_ && revision == inputRevision_ && [rendererTimer_ isValid] &&
+          composedString_.length && replacementRange_.location == NSNotFound &&
+          rendererCommand_.has_output() &&
+          IsUnchangedCorrectionPoll(*command, rendererCommand_.output(), output_for_callback)) {
+        [self scheduleDelayedCallback:&output_for_callback.callback() client:sender];
+        return;
+      }
       [self processOutput:&output_for_callback client:sender];
     }
   }
@@ -1091,10 +1448,13 @@ std::optional<std::string> ReadLeftOfUnmeasuredCaret(
 }
 
 - (void)commitComposition:(id)sender {
+  [self cancelDelayedSessionCommand];
   if ([composedString_ length] == 0) {
+    if (rendererCommand_.has_output()) [self clearCandidates];
     DLOG(INFO) << "Nothing is committed.";
     return;
   }
+  ++inputRevision_;
   [self commitText:[[composedString_ string] UTF8String] client:sender];
 
   SessionCommand command;
@@ -1110,12 +1470,25 @@ std::optional<std::string> ReadLeftOfUnmeasuredCaret(
 }
 
 
+- (void)cancelRendererUpdate {
+  ++rendererGeneration_;
+  [rendererTimer_ invalidate];
+  rendererTimer_ = nil;
+  rendererClient_ = nil;
+  forceLayout_ = false;
+}
+
 - (void)clearCandidates {
-  hasLiveConversionAnchorLeft_ = false;
+  [self cancelRendererUpdate];
+  rendererLayout_ = {};
+  lastBoundsCheck_ = 0;
+  rendererCommand_.clear_preedit_rectangle();
+  rendererCommand_.clear_ruby_preedit_rectangle();
+  rendererCommand_.clear_conversion_status_preedit_bounds();
   rendererCommand_.set_type(RendererCommand::UPDATE);
   rendererCommand_.set_visible(false);
   rendererCommand_.clear_output();
-  if (mozcRenderer_) {
+  if (rendererActive_ && mozcRenderer_) {
     mozcRenderer_->ExecCommand(rendererCommand_);
   }
 }
@@ -1185,184 +1558,227 @@ std::optional<std::string> ReadLeftOfUnmeasuredCaret(
   }
 }
 
-- (void)delayedUpdateCandidates {
-  if (!mozcRenderer_) {
+- (void)rendererScreenChanged:(NSNotification *)notification {
+  if (!rendererActive_ || !rendererClient_) return;
+  // Screen topology/visibleFrame can change even at identical coordinates.
+  forceLayout_ = true;
+  [self scheduleRendererUpdate:0];
+}
+
+- (void)scheduleRendererUpdate:(NSTimeInterval)interval {
+  if (!rendererActive_ || !mozcRenderer_ || !rendererCommand_.has_output()) return;
+  if (!rendererClient_) {
+    [self clearCandidates];
     return;
   }
-
-  if (!rendererCommand_.has_output() ||
-      !ShouldDisplayRendererForOutput(rendererCommand_.output(),
-                                      useConversionStatusIndicator_)) {
-    hasLiveConversionAnchorLeft_ = false;
-    rendererCommand_.set_visible(false);
-    mozcRenderer_->ExecCommand(rendererCommand_);
-    return;
-  }
-
-  if (!HasLiveConversionReading(rendererCommand_.output())) {
-    hasLiveConversionAnchorLeft_ = false;
-  }
-
-  // The candidate window position is not recalculated if the
-  // candidate already appears on the screen.  Therefore, if a user
-  // moves client application window by mouse, candidate window won't
-  // follow the move of window.  This is done because:
-  //  - some applications like Emacs or Google Chrome don't return the
-  //    cursor position correctly.  The candidate window moves
-  //    frequently with those application, which irritates users.
-  //  - Kotoeri does this too.
-  if (!ShouldRecalculateRendererPosition(rendererCommand_,
-                                         useConversionStatusIndicator_)) {
-    // Call ExecCommand anyway to update other information like candidate words.
-    mozcRenderer_->ExecCommand(rendererCommand_);
-    return;
-  }
-
-  rendererCommand_.set_visible(true);
-  rendererCommand_.clear_conversion_status_preedit_bounds();
-
-  NSRect preeditRect = NSZeroRect;
-  const Output &output = rendererCommand_.output();
-  const int32_t position = GetRendererAnchorPosition(output);
-
-  // Some applications throw an exception from
-  // attributesForCharacterIndex:lineHeightRectangle:.
-  DLOG(INFO) << "attributesForCharacterIndex: " << position;
-  @try {
-    NSDictionary *clientData =
-        [[self client] attributesForCharacterIndex:position
-                              lineHeightRectangle:&preeditRect];
-    [self updateWritingDirectionFromAttributes:clientData];
-
-    // IMKBaseline is the left-bottom coordinate of the requested character.
-    const NSPoint baseline = [clientData[@"IMKBaseline"] pointValue];
-
-    int candidate_left = baseline.x;
-    if (HasLiveConversionReading(output)) {
-      if (!hasLiveConversionAnchorLeft_) {
-        liveConversionAnchorLeft_ = baseline.x;
-        hasLiveConversionAnchorLeft_ = true;
-      }
-      candidate_left = liveConversionAnchorLeft_;
+  [rendererTimer_ invalidate];
+  const uint64_t generation = rendererGeneration_;
+  __weak MozcImkInputController *weakSelf = self;
+  rendererTimer_ = [NSTimer timerWithTimeInterval:interval repeats:NO block:^(NSTimer *timer) {
+    MozcImkInputController *controller = weakSelf;
+    if (controller && generation == controller->rendererGeneration_ &&
+        timer == controller->rendererTimer_) {
+      [controller delayedUpdateCandidates];
     }
+  }];
+  rendererTimer_.tolerance = interval * 0.1;
+  [[NSRunLoop mainRunLoop] addTimer:rendererTimer_ forMode:NSRunLoopCommonModes];
+}
 
-    SetRendererRectangle(
-        preeditRect, NSMakePoint(candidate_left, baseline.y),
-        rendererCommand_.mutable_preedit_rectangle());
+- (void)delayedUpdateCandidates {
+  [rendererTimer_ invalidate];
+  rendererTimer_ = nil;
+  if (!rendererActive_ || !mozcRenderer_ || !rendererCommand_.has_output()) return;
 
-    rendererCommand_.clear_conversion_status_preedit_bounds();
-    // A character-specific line-height rectangle is NOT the entire preedit.
-    // Ask for line fragments of the marked range, keeping the established
-    // candidate anchor untouched. Some IMK hosts do not implement reliable
-    // full-range geometry, so failure is an optional-data path.
-    if (useConversionStatusIndicator_ && output.has_preedit() &&
-        [composedString_ length] > 0) {
-      @try {
-        const NSRange marked = [[self client] markedRange];
-        const NSUInteger length = [composedString_ length];
-        if (marked.location != NSNotFound && marked.length == length &&
-            marked.location <= NSUIntegerMax - marked.length &&
-            length <= 1024 && position >= 0 &&
-            static_cast<NSUInteger>(position) < length) {
-          const NSUInteger end = NSMaxRange(marked);
-          const NSRange anchor_range = NSMakeRange(
-              marked.location + static_cast<NSUInteger>(position), 1);
-          NSRect reference = [[self client]
-              firstRectForCharacterRange:anchor_range actualRange:nullptr];
-          reference = NSRectFromCGRect(
-              CGRectStandardize(NSRectToCGRect(reference)));
-          if (!NSIsEmptyRect(reference)) {
-            NSRect total = NSZeroRect;
-            NSUInteger cursor = marked.location;
-            bool complete = false;
-            // Bounded by line fragments, not characters, on ordinary hosts.
-            for (int fragment = 0; fragment < 64 && cursor < end;
-                 ++fragment) {
-              NSRange actual = NSMakeRange(NSNotFound, 0);
-              NSRect part = [[self client]
-                  firstRectForCharacterRange:NSMakeRange(cursor, end - cursor)
-                  actualRange:&actual];
-              part = NSRectFromCGRect(
-                  CGRectStandardize(NSRectToCGRect(part)));
-              if (NSIsEmptyRect(part) || actual.location == NSNotFound ||
-                  actual.length == 0 || actual.location > cursor ||
-                  NSMaxRange(actual) <= cursor || NSMaxRange(actual) > end) {
-                break;
-              }
-              total = cursor == marked.location ? part : NSUnionRect(total, part);
-              cursor = NSMaxRange(actual);
-              complete = cursor == end;
-            }
-            if (complete && std::isfinite(NSMinX(total)) &&
-                std::isfinite(NSMaxX(total)) &&
-                std::isfinite(NSMinY(total)) &&
-                std::isfinite(NSMaxY(total)) &&
-                std::isfinite(NSMinX(reference)) &&
-                std::isfinite(NSMaxY(reference))) {
-              // Use the anchor to translate and invert the Cocoa Y-axis into
-              // the same legacy host coordinates as preedit_rectangle.
-              const auto& anchor = rendererCommand_.preedit_rectangle();
-              const double x0 = baseline.x - NSMinX(reference);
-              const double y0 = anchor.top() + NSMaxY(reference);
-              const double left = x0 + NSMinX(total);
-              const double right = x0 + NSMaxX(total);
-              const double top = y0 - NSMaxY(total);
-              const double bottom = y0 - NSMinY(total);
-              if (left < right && top < bottom &&
-                  left >= std::numeric_limits<int32_t>::min() &&
-                  right <= std::numeric_limits<int32_t>::max() &&
-                  top >= std::numeric_limits<int32_t>::min() &&
-                  bottom <= std::numeric_limits<int32_t>::max()) {
-                auto* box = rendererCommand_
-                    .mutable_conversion_status_preedit_bounds();
-                box->set_left(static_cast<int32_t>(std::floor(left)));
-                box->set_top(static_cast<int32_t>(std::floor(top)));
-                box->set_right(static_cast<int32_t>(std::ceil(right)));
-                box->set_bottom(static_cast<int32_t>(std::ceil(bottom)));
-              }
-            }
+  const uint64_t generation = rendererGeneration_;
+  id<IMKTextInput> client = rendererClient_;
+  const auto current = [&] {
+    return rendererActive_ && generation == rendererGeneration_ &&
+           client && client == [self client] && ![self isSecureEventInputEnabledForContext];
+  };
+  const auto expired = [&] {
+    if (current()) return false;
+    if (generation == rendererGeneration_) [self clearCandidates];
+    return true;
+  };
+  if (expired()) return;
+
+  const NSTimeInterval start = NSProcessInfo.processInfo.systemUptime;
+  // Snapshot scalars before the first potentially reentrant client call.
+  const Output &output = rendererCommand_.output();
+  const uint32_t position = output.candidate_window().position();
+  const bool candidates = output.candidate_window().candidate_size() > 0;
+  const bool ruby = showRuby_ && HasLiveConversionReading(output);
+  const bool following_ruby = ruby && !fixedRuby_;
+  const bool status = useConversionStatusIndicator_ && output.has_preedit() &&
+      !mozc::renderer::ShouldHideConversionStatusForCandidate(output, candidates);
+  NSString *text = composedString_.string;
+  const NSUInteger length = text.length;
+  const NSUInteger offset = CodePointOffsetToUtf16Offset(text, position);
+  const NSUInteger units = offset + 1 < length && IsHighSurrogate([text characterAtIndex:offset])
+                               ? 2 : 1;
+
+  const NSUInteger start_units = length > 1 && IsHighSurrogate([text characterAtIndex:0])
+                                     ? 2 : 1;
+  NSArray<NSScreen *> *screens = imkClientForTest_ ? nil : [NSScreen screens];
+  const double primary_top = screens.firstObject ? NSMaxY([screens.firstObject frame]) : 0;
+  const auto on_screen = [&](const RendererAnchors &a) {
+    return imkClientForTest_ || (AnchorOnScreen(a.candidate, screens) &&
+                                 (!a.ruby || AnchorOnScreen(*a.ruby, screens)));
+  };
+
+  const auto locked = rendererLayout_.marked_start();
+  std::optional<bool> vertical;
+  if (hasWritingDirection_) vertical = verticalWriting_;
+  const auto previous = rendererLayout_.current();
+  const RangeEdge locked_edge = rendererLayout_.edge();
+  std::optional<LayoutRect> line_hint;
+  std::optional<LayoutRect> fallback;
+  // Attributes supply direction and compatibility geometry for clients without
+  // document access. Avoid this extra round trip in the steady range path.
+  if (!locked || forceLayout_) {
+    @try {
+      fallback = ReadAnchor(client, offset, &vertical, primary_top, &line_hint);
+    } @catch (NSException *exception) {
+      (void)exception;
+    }
+    if (expired()) return;
+  }
+  NSRange unresolved = NSMakeRange(NSNotFound, 0);
+  auto geometry = ReadMarkedGeometry(client, length, offset, units, start_units, ruby,
+                                      vertical, primary_top, locked, locked_edge, previous,
+                                      fallback, line_hint, &unresolved, current);
+  if (expired()) return;
+  if (geometry && !on_screen(geometry->anchors)) geometry.reset();
+  std::optional<RendererAnchors> sample;
+  if (geometry) {
+    sample = geometry->anchors;
+  } else if (!locked && fallback) {
+    @try {
+      std::optional<LayoutRect> first;
+      if (ruby) first = offset == 0 ? fallback : ReadAnchor(client, 0, &vertical, primary_top);
+      if (!ruby || first) sample = RendererAnchors{*fallback, first, vertical};
+    } @catch (NSException *exception) {
+      (void)exception;
+    }
+    if (expired()) return;
+    if (sample && !on_screen(*sample)) sample.reset();
+  }
+  // Only on a matching, nonempty marked range where the document query
+  // failed. Keep normal range, fixed-only and vertical paths unchanged.
+  // Verify a changed margin using the existing two-sample state machine.
+  if (sample && unresolved.location != NSNotFound && !locked && !offset &&
+      !sample->vertical.value_or(false) && (candidates || following_ruby || status) &&
+      length > 1 && length <= 1024) {
+    const LayoutRect head = sample->candidate;
+    const bool reuse = rendererLayout_.ReuseWrapCheck(head, unresolved.location);
+    if (reuse && !forceLayout_ && start - lastBoundsCheck_ < 1) {
+      sample->guard = previous->guard;
+    } else if (SimpleHorizontalRun(text)) {
+      // At most one additional IMK call. Do not amplify a slow client.
+      std::optional<LayoutRect> tail;
+      auto direction = sample->vertical;
+      if (imkClientForTest_ || NSProcessInfo.processInfo.systemUptime - start < 0.006) {
+        @try {
+          tail = ReadAnchor(client, length - 1, &direction, primary_top);
+        } @catch (NSException *exception) {
+          (void)exception;
+        }
+        if (expired()) return;
+      }
+      lastBoundsCheck_ = start;
+      if (tail && !direction.value_or(false)) {
+        const int margin = mozc::mac::WrapClearance(head, *tail);
+        const int descent = mozc::mac::InlineDescent(head, *tail, length);
+        if (margin || descent) {
+          const int room = imkClientForTest_ ? std::max(margin, descent)
+              : DownwardRoom(head, *tail, screens, primary_top);
+          if (descent && room >= descent) {
+            // Keep the head and extend only to the measured lower edge.
+            // Do not invent full bounds or acquire a document lock.
+            sample->guard = mozc::mac::WrapGuard{unresolved.location, 0, descent};
+          } else if (margin && room >= 0) {
+            sample->guard = mozc::mac::WrapGuard{
+                unresolved.location, margin, std::min(room, margin)};
           }
         }
-      } @catch (NSException *exception) {
-        // The main renderer command and its anchor remain usable.
-        DLOG(WARNING) << "Cannot obtain complete IMK preedit bounds: "
-                      << [[exception name] UTF8String];
+      } else if (reuse) {
+        // A missing tail is not evidence that a previous wrap disappeared.
+        sample->guard = previous->guard;
       }
     }
-
-    rendererCommand_.clear_ruby_preedit_rectangle();
-
-    if (HasLiveConversionReading(output)) {
-      if (position == 0) {
-        rendererCommand_.mutable_ruby_preedit_rectangle()->CopyFrom(
-            rendererCommand_.preedit_rectangle());
-      } else {
-        // A passive suggestion may be anchored partway through the
-        // composition. Ruby represents the reading of the entire preedit and
-        // therefore needs the geometry of character index zero.
-        NSRect rubyPreeditRect = NSZeroRect;
-        NSDictionary *rubyClientData =
-            [[self client] attributesForCharacterIndex:0
-                                  lineHeightRectangle:&rubyPreeditRect];
-        [self updateWritingDirectionFromAttributes:rubyClientData];
-        const NSPoint rubyBaseline =
-            [rubyClientData[@"IMKBaseline"] pointValue];
-
-        SetRendererRectangle(
-            rubyPreeditRect, rubyBaseline,
-            rendererCommand_.mutable_ruby_preedit_rectangle());
-      }
-    }
-
-  } @catch (NSException *exception) {
-    LOG(ERROR) << "Exception from [" << clientBundle_ << "] " << [[exception name] UTF8String]
-               << "," << [[exception reason] UTF8String];
+  }
+  auto next = rendererLayout_;
+  const auto action = next.Observe(sample);
+  const bool publish = action == RendererLayout::Action::kPublish ||
+                       (forceLayout_ && sample && sample == next.current());
+  // A wrap can change just the last line. Recheck complete bounds at a
+  // lower cadence when the anchor itself is stationary.
+  const bool needs_bounds =
+      status || ((candidates || following_ruby) && length > units);
+  const bool audit = needs_bounds && length > units && next.stationary() &&
+                     (next.checking_bounds() || start - lastBoundsCheck_ >= 1);
+  std::optional<LayoutRect> bounds;
+  if (needs_bounds && geometry && (publish || audit)) {
+    bounds = ReadMarkedBounds(client, *geometry, primary_top, current);
+    if (expired()) return;
+    lastBoundsCheck_ = start;
   }
 
-  mozcRenderer_->ExecCommand(rendererCommand_);
+  const auto &box = rendererCommand_.conversion_status_preedit_bounds();
+  const bool differs = bounds && (!rendererCommand_.has_conversion_status_preedit_bounds() ||
+      LayoutRect{box.left(), box.top(), box.right(), box.bottom()} != *bounds);
+  const bool republish = (publish || audit) &&
+      next.ConfirmBounds(!publish && differs ? bounds : std::nullopt);
+  rendererLayout_ = next;
+  if (action == RendererLayout::Action::kHide) {
+    // Keep the latest logical output for recovery, never expose invalid
+    // coordinates. A fresh observation must be confirmed before showing it.
+    rendererCommand_.set_visible(false);
+    rendererCommand_.clear_preedit_rectangle();
+    rendererCommand_.clear_ruby_preedit_rectangle();
+    rendererCommand_.clear_conversion_status_preedit_bounds();
+    RendererCommand hide;
+    hide.set_type(RendererCommand::UPDATE);
+    hide.set_visible(false);
+    mozcRenderer_->ExecCommand(hide);
+  } else {
+    if (publish || republish) {
+      forceLayout_ = false;
+      rendererCommand_.set_visible(true);
+      // Widen the vertical exclusion only at serialization. Do not feed a
+      // precautionary margin back into the IMK anchor, fixed reading window
+      // or the verified full-preedit field used for status side placement.
+      SetRectangle(sample->Placement(sample->candidate),
+                   rendererCommand_.mutable_preedit_rectangle());
+      rendererCommand_.clear_ruby_preedit_rectangle();
+      if (sample->ruby) {
+        SetRectangle(fixedRuby_ ? *sample->ruby : sample->Placement(*sample->ruby),
+                     rendererCommand_.mutable_ruby_preedit_rectangle());
+      }
+      rendererCommand_.clear_conversion_status_preedit_bounds();
+      if (bounds) {
+        SetRectangle(*bounds, rendererCommand_.mutable_conversion_status_preedit_bounds());
+      }
+      if (sample->vertical) {
+        hasWritingDirection_ = true;
+        verticalWriting_ = *sample->vertical;
+        rendererCommand_.mutable_application_info()->mutable_composition_target()
+            ->set_vertical_writing(verticalWriting_);
+      }
+      if (!mozcRenderer_->ExecCommand(rendererCommand_) &&
+          generation == rendererGeneration_) {
+        forceLayout_ = true;
+      }
+    }
+  }
+  if (generation != rendererGeneration_) return;
+  const NSTimeInterval elapsed = NSProcessInfo.processInfo.systemUptime - start;
+  [self scheduleRendererUpdate:rendererLayout_.NextDelay(elapsed)];
 }
 
 - (void)updateCandidates:(const Output *)output {
+  if (!rendererActive_) return;
   if (output == nullptr) {
     [self clearCandidates];
     return;
@@ -1377,6 +1793,13 @@ std::optional<std::string> ReadLeftOfUnmeasuredCaret(
     return;
   }
 
+  if (rendererClient_ && rendererClient_ != [self client]) [self clearCandidates];
+  const bool repeat_guard = rendererLayout_.current() &&
+      rendererLayout_.current()->guard && rendererCommand_.has_output() &&
+      !output->has_result() && !output->has_deletion_range() &&
+      output->has_preedit() && !output->candidate_window().position() &&
+      rendererCommand_.output().preedit().SerializePartialAsString() ==
+          output->preedit().SerializePartialAsString();
   rendererCommand_.set_type(RendererCommand::UPDATE);
   *rendererCommand_.mutable_output() = *output;
   if (suppress_candidate_window) {
@@ -1386,10 +1809,17 @@ std::optional<std::string> ReadLeftOfUnmeasuredCaret(
     rendererCommand_.mutable_output()->clear_candidate_window();
   }
 
-  // Runs delayedUpdateCandidates in the next event loop.
-  // This is because some applications like Google Docs with Chrome returns
-  // incorrect cursor position if we call attributesForCharacterIndex here.
-  [self performSelector:@selector(delayedUpdateCandidates) withObject:nil afterDelay:0];
+  if (!ShouldDisplayRendererForOutput(rendererCommand_.output(), showRuby_,
+                                      useConversionStatusIndicator_)) {
+    [self clearCandidates];
+    return;
+  }
+  [self cancelRendererUpdate];
+  rendererClient_ = [self client];
+  rendererLayout_.NewOutput(repeat_guard);
+  // Keep the upstream next-turn deferral for clients that have not finished
+  // laying out setMarkedText yet. Coalesce intermediate outputs.
+  [self scheduleRendererUpdate:0];
 }
 
 - (void)openLink:(NSURL *)url {
@@ -1589,9 +2019,7 @@ std::optional<std::string> ReadLeftOfUnmeasuredCaret(
     return NO;
   }
   if ([event type] == NSEventTypeCursorUpdate) {
-    [[self client] setMarkedText:composedString_
-                  selectionRange:[self selectionRange]
-                replacementRange:replacementRange_];
+    if (sender == rendererClient_) [self scheduleRendererUpdate:0];
     return NO;
   }
   if ([event type] != NSEventTypeKeyDown && [event type] != NSEventTypeFlagsChanged) {
@@ -1832,6 +2260,7 @@ std::optional<std::string> ReadLeftOfUnmeasuredCaret(
   if (!output.has_result()) {
     return;
   }
+  [self clearCandidates];
   [self commitText:output.result().value().c_str() client:[self client]];
 }
 

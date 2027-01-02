@@ -57,6 +57,8 @@
 #include "protocol/renderer_command.pb.h"
 
 #ifdef __APPLE__
+#include <TargetConditionals.h>
+
 #include "base/mac/mac_util.h"
 #endif  // __APPLE__
 
@@ -192,9 +194,16 @@ class RendererLauncher : public RendererLauncherInterface {
     // ignore NOOP|SHUTDOWN
     if (command.type() == commands::RendererCommand::UPDATE) {
       absl::MutexLock l(mu_);
+#if defined(__APPLE__) && TARGET_OS_OSX
+      // All IMK controllers address one renderer. An UPDATE (including
+      // hide) is a complete snapshot. Never resurrect the first client
+      // after focus has moved while the renderer was starting.
+      pending_command_ = command;
+#else
       if (!pending_command_.has_value()) {
         pending_command_ = command;
       }
+#endif
     }
   }
 

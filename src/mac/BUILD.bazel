@@ -203,6 +203,21 @@ mozc_objc_library(
     ],
 )
 
+mozc_cc_library(
+    name = "renderer_layout",
+    hdrs = ["renderer_layout.h"],
+)
+
+mozc_cc_test(
+    name = "renderer_layout_test",
+    size = "small",
+    srcs = ["renderer_layout_test.cc"],
+    deps = [
+        ":renderer_layout",
+        "//testing:gunit_main",
+    ],
+)
+
 mozc_objc_library(
     name = "mozc_imk_input_controller",
     srcs = ["mozc_imk_input_controller.mm"],
@@ -220,6 +235,7 @@ mozc_objc_library(
     deps = [
         ":common",
         ":keycode_map",
+        ":renderer_layout",
         ":renderer_receiver",
         ":typing_sound",
         ":zenz_context_acquisition",
@@ -236,6 +252,7 @@ mozc_objc_library(
         "//protocol:commands_cc_proto",
         "//protocol:config_cc_proto",
         "//protocol:renderer_cc_proto",
+        "//renderer:conversion_status_indicator",
         "//renderer:renderer_client",
         "//renderer:renderer_interface",
         "@com_google_absl//absl/log",
