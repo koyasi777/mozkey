@@ -58,6 +58,16 @@ namespace composer {
 
 std::shared_ptr<const commands::Request> GetSharedDefaultRequest();
 
+// Consecutive literals entered through the Shift input mode. start is a
+// Unicode character offset in GetQueryForConversion(), not a byte offset.
+struct ShiftAsciiSpan {
+  size_t start;
+  std::string key;    // Width-normalized conversion key.
+  std::string value;  // Exact display spelling, including character width.
+
+  bool operator==(const ShiftAsciiSpan&) const = default;
+};
+
 // ComposerData is a data structure that represents the current state of the
 // composer. It is used by Converter, Predictor and Rewriters as a const
 // object.
@@ -240,7 +250,8 @@ class Composer final {
   void SetConfigSnapshot(std::shared_ptr<const config::Config> config);
 
   void SetInputMode(transliteration::TransliterationType mode);
-  void SetTemporaryInputMode(transliteration::TransliterationType mode);
+  void SetTemporaryInputMode(transliteration::TransliterationType mode,
+                             bool shift_ascii = false);
   void SetInputFieldType(commands::Context::InputFieldType type);
   commands::Context::InputFieldType GetInputFieldType() const;
 
@@ -253,6 +264,12 @@ class Composer final {
   transliteration::TransliterationType GetInputMode() const;
   transliteration::TransliterationType GetComebackInputMode() const;
   void ToggleInputMode();
+
+  // The next key's input mode and the existing text's provenance are
+  // independent. Returning to Japanese preserves all existing literals.
+  bool IsShiftAsciiInput() const { return composition_.is_shift_ascii_input(); }
+  bool HasShiftAscii() const;
+  std::vector<ShiftAsciiSpan> GetShiftAsciiSpans() const;
 
   transliteration::TransliterationType GetOutputMode() const;
   void SetOutputMode(transliteration::TransliterationType mode);

@@ -611,6 +611,109 @@ class ConverterTest : public testing::TestWithTempUserProfile {
   const commands::Request default_request_;
 };
 
+TEST_F(ConverterTest, ShiftAsciiKeepsJapaneseFreeInOneLattice) {
+  auto converter = CreateStubbedConverter();
+  const ConversionRequest request =
+      ConversionRequestBuilder()
+          .SetKey("きょうGPTはなGPTです")
+          .Build()
+          .WithShiftAsciiSpans({{3, "GPT", "GPT"}, {8, "GPT", "GPT"}});
+  // A foreground dictionary retry keeps the same reading. Predictor
+  // subrequests may change it and must not inherit the old positions.
+  const auto retry = ConversionRequest(request).WithLocalScope(nullptr);
+  EXPECT_EQ(retry.shift_ascii_spans(), request.shift_ascii_spans());
+  const auto nested = ConversionRequestBuilder()
+                          .SetConversionRequestView(request)
+                          .SetKey("はな")
+                          .Build();
+  EXPECT_TRUE(nested.shift_ascii_spans().empty());
+  Segments segments;
+  ASSERT_TRUE(converter->StartConversion(retry, &segments));
+  std::string joined;
+  std::vector<size_t> positions;
+  for (const Segment& seg : segments.conversion_segments()) {
+    if (seg.key() == "GPT") {
+      EXPECT_EQ(seg.segment_type(), Segment::FIXED_BOUNDARY);
+      positions.push_back(Util::CharsLen(joined));
+    } else {
+      EXPECT_EQ(seg.segment_type(), Segment::FREE);
+    }
+    joined.append(seg.key());
+  }
+  EXPECT_EQ(joined, request.key());
+  EXPECT_THAT(positions, ::testing::ElementsAre(3, 8));
+  EXPECT_FALSE(segments.resized());
+  EXPECT_FALSE(converter->ResizeSegment(
+      &segments, request, /*segment_index=*/0, /*offset_length=*/3));
+}
+
+TEST_F(ConverterTest, ShiftAsciiRejectsStalePositions) {
+  auto converter = CreateStubbedConverter();
+  const ConversionRequest request =
+      ConversionRequestBuilder()
+          .SetKey("きょうGPT")
+          .Build()
+          .WithShiftAsciiSpans({{2, "GPT", "GPT"}});
+  Segments segments;
+  EXPECT_FALSE(converter->StartConversion(request, &segments));
+}
+
+// Exercise the real graph, rewriters and candidate selection with test data.
+// Do not prescribe any particular kanji for the Japanese portions.
+TEST_F(ConverterTest, ShiftAsciiRealEngineRepeatedEditsAndCommit) {
+  ASSERT_OK_AND_ASSIGN(std::unique_ptr<Engine> engine,
+                       MockDataEngineFactory::Create());
+  auto active = engine->CreateEngineConverter();
+  auto cfg = std::make_shared<config::Config>();
+  cfg->set_use_live_conversion(true);
+  cfg->set_shift_key_mode_switch(config::Config::ASCII_INPUT_MODE);
+  cfg->set_preedit_method(config::Config::ROMAN);
+  active->SetConfig(cfg);
+  auto table = std::make_shared<composer::Table>();
+  table->InitializeWithRequestAndConfig(default_request(), *cfg);
+  composer::Composer input(table, default_request(), *cfg);
+  auto live = active->conversion_preferences();
+  live.protect_shift_ascii = true;
+  std::string visible;
+  int expected_literals = 0;
+  for (const std::string keys : {"kyouGPT", "hana", "GPT", "desu"}) {
+    if (active->IsActive()) active->Cancel();
+    input.ResetInputMode();
+    for (char ch : keys) {
+      commands::KeyEvent event;
+      event.set_key_code(ch);
+      ASSERT_TRUE(input.InsertCharacterKeyEvent(event));
+    }
+    if (keys.ends_with("GPT")) ++expected_literals;
+    ASSERT_TRUE(active->Convert(input, commands::Context(), live));
+    commands::Output display;
+    active->PopOutput(input, &display);
+    ASSERT_TRUE(display.has_preedit());
+    EXPECT_FALSE(display.has_result());
+    visible.clear();
+    std::string reading;
+    int found = 0;
+    for (const auto& part : display.preedit().segment()) {
+      if (part.key() == "GPT") {
+        ++found;
+        EXPECT_EQ(part.value(), "GPT");
+      }
+      visible.append(part.value());
+      reading.append(part.key());
+    }
+    EXPECT_EQ(found, expected_literals);
+    EXPECT_EQ(reading, input.GetQueryForConversion());
+    EXPECT_EQ(display.preedit().cursor(), Util::CharsLen(visible));
+  }
+  ASSERT_EQ(input.GetQueryForConversion(), "きょうGPTはなGPTです");
+  active->Commit(input, commands::Context());
+  commands::Output submitted;
+  active->PopOutput(input, &submitted);
+  ASSERT_TRUE(submitted.has_result());
+  EXPECT_EQ(submitted.result().value(), visible);
+  EXPECT_EQ(submitted.result().key(), input.GetQueryForConversion());
+}
+
 TEST_F(ConverterTest, CandidateDeleteReproRepeatedExactWithInnerSegment) {
   auto converter = CreateConverter(std::make_unique<StubRewriter>(),
                                    DEFAULT_PREDICTOR);

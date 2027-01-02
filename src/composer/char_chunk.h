@@ -60,7 +60,7 @@ class CharChunk final {
  public:
   // LOCAL transliterator is not accepted.
   CharChunk(Transliterators::Transliterator transliterator,
-            std::shared_ptr<const Table> table);
+            std::shared_ptr<const Table> table, bool shift_ascii = false);
   // This constructor is for testing.
   ABSL_DEPRECATED("Use the constructor with Table")
   explicit CharChunk(Transliterators::Transliterator transliterator);
@@ -71,6 +71,10 @@ class CharChunk final {
   CharChunk(CharChunk&& x) = default;
   CharChunk& operator=(CharChunk&& x) = default;
   void Clear();
+
+  // Input origin is independent of the current mode and the spelling. An
+  // automatic English rule can also produce a HALF_ASCII transliterator.
+  bool is_shift_ascii() const { return shift_ascii_; }
 
   size_t GetLength(Transliterators::Transliterator t12r) const;
 
@@ -204,14 +208,14 @@ class CharChunk final {
                     lhs.display_ambiguous_result_conversion_,
                     lhs.display_ambiguous_result_ambiguous_,
                     lhs.display_ambiguous_result_attributes_,
-                    lhs.transliterator_, lhs.attributes_) ==
+                    lhs.transliterator_, lhs.attributes_, lhs.shift_ascii_) ==
            std::tie(rhs.table_, rhs.raw_, rhs.conversion_, rhs.pending_,
                     rhs.ambiguous_, rhs.display_ambiguous_as_result_,
                     rhs.display_ambiguous_result_raw_,
                     rhs.display_ambiguous_result_conversion_,
                     rhs.display_ambiguous_result_ambiguous_,
                     rhs.display_ambiguous_result_attributes_,
-                    rhs.transliterator_, rhs.attributes_);
+                    rhs.transliterator_, rhs.attributes_, rhs.shift_ascii_);
   }
 
   friend bool operator!=(const CharChunk& lhs, const CharChunk& rhs) {
@@ -278,6 +282,7 @@ class CharChunk final {
   // In this case, "ん" is stored to `ambiguous_` instead of `conversion_`.
   std::string ambiguous_;
   bool display_ambiguous_as_result_ = false;
+  bool shift_ascii_ = false;
 
   // Snapshot for DisplayAmbiguousResult fallback.
   //

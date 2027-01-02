@@ -827,6 +827,19 @@ TEST_F(MozcImkInputControllerTest, TransliterationScopePreservesNativeStyles) {
   recorder.recordedStyles = nil;
 }
 
+TEST_F(MozcImkInputControllerTest, ShiftAsciiPendingUsesDisplayedUtf16Caret) {
+  commands::Preedit preedit;
+  preedit.set_use_composition_caret(true);
+  preedit.set_cursor(5);
+  auto* segment = preedit.add_segment();
+  segment->set_annotation(commands::Preedit::Segment::UNDERLINE);
+  segment->set_value("😀京GPT");
+  segment->set_value_length(5);
+  [controller_ updateComposedString:&preedit liveConversion:true];
+  EXPECT_TRUE(NSEqualRanges(mock_client_.lastMarkedSelectionRange,
+                            NSMakeRange(6, 0)));
+}
+
 TEST_F(MozcImkInputControllerTest, WholeLivePreviewUsesCollapsedUtf16Selection) {
   commands::Preedit preedit;
   preedit.set_transliteration_scope(

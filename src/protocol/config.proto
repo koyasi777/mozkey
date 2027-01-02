@@ -454,6 +454,12 @@ message Config {
   // 「を」, and 「が」 from being converted too eagerly while typing.
   optional uint32 live_conversion_min_key_length = 71 [default = 2];
 
+  // Commit the preceding live conversion when Shift starts temporary
+  // alphanumeric input. A missing preference keeps the composition editable.
+  // Field 1044 from an early prototype now belongs to strict Zenz reading.
+  optional bool commit_live_conversion_on_shift_ascii_input = 1460
+      [default = false];
+
   // Hold the edited live clause as reading after Backspace. Independent
   // of the ordinary typing delay. Mozkey enables both in ConfigHandler.
   optional bool use_live_backspace_reading = 1450 [default = false];

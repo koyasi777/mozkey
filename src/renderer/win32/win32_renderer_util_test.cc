@@ -561,6 +561,14 @@ TEST(Win32RendererUtilTest, TSF_HighDPI) {
   EXPECT_EQ(ToCRect(indicator_layout.window_rect), CRect(172, 244, 174, 284));
   EXPECT_FALSE(indicator_layout.is_vertical);
 
+  // The independent insertion point uses the same DPI transform. Candidate
+  // geometry below must still use the original composition target.
+  auto* caret = app_info.mutable_indicator_info()->mutable_caret_origin();
+  caret->set_x(98);
+  caret->set_y(130);
+  EXPECT_TRUE(layout_mgr.LayoutIndicatorWindow(app_info, &indicator_layout));
+  EXPECT_EQ(ToCRect(indicator_layout.window_rect), CRect(196, 260, 198, 300));
+
   CandidateWindowLayout candidate_window_layout;
   EXPECT_TRUE(
       layout_mgr.LayoutCandidateWindow(app_info, &candidate_window_layout));

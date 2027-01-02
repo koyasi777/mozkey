@@ -114,8 +114,10 @@ bool GetFromPending(const Table* table, const absl::string_view key,
 }  // namespace
 
 CharChunk::CharChunk(Transliterators::Transliterator transliterator,
-                     std::shared_ptr<const Table> table)
-    : table_(std::move(table)), transliterator_(transliterator) {
+                     std::shared_ptr<const Table> table, bool shift_ascii)
+    : table_(std::move(table)),
+      shift_ascii_(shift_ascii),
+      transliterator_(transliterator) {
   DCHECK(table_);
   DCHECK_NE(transliterator, Transliterators::LOCAL);
 }
@@ -126,6 +128,7 @@ CharChunk::CharChunk(Transliterators::Transliterator transliterator)
 }
 
 void CharChunk::Clear() {
+  shift_ascii_ = false;
   raw_.clear();
   conversion_.clear();
   pending_.clear();
@@ -654,6 +657,12 @@ void CharChunk::SetTransliterator(
     return;
   }
   local_length_cache_ = std::string::npos;
+  // An explicit change to kana supersedes the literal presentation. An
+  // explicit width change within Latin input retains its origin.
+  if (transliterator != Transliterators::HALF_ASCII &&
+      transliterator != Transliterators::FULL_ASCII) {
+    shift_ascii_ = false;
+  }
   transliterator_ = transliterator;
 }
 
@@ -676,7 +685,7 @@ absl::StatusOr<CharChunk> CharChunk::SplitChunk(
               DeleteSpecialKeys(conversion_ + pending_), &raw_lhs, &raw_rhs,
               &converted_lhs, &converted_rhs);
 
-  CharChunk left_new_chunk(transliterator_, table_);
+  CharChunk left_new_chunk(transliterator_, table_, shift_ascii_);
   left_new_chunk.set_raw(raw_lhs);
   set_raw(std::move(raw_rhs));
 

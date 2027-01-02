@@ -1011,7 +1011,46 @@ void AddSelectedUserDictionaryProtectedSpans(
   }
 }
 
+// Require the same literal at the same reading boundary after all repairs.
+// A substring/count check alone would admit GPT -> GPT4, a moved occurrence,
+// or a changed clause containing two indistinguishable copies. A changed
+// Japanese clause can have any length. Reject ambiguous projections.
+bool PreservesShiftAscii(
+    const std::vector<composer::ShiftAsciiSpan>& literals,
+    const ZenzAdoptionInput& input, absl::string_view proposed) {
+  if (literals.empty()) return true;
+  const auto projection = ProjectZenzValueToMozcSegments(
+      input.baseline_segments, input.key, proposed);
+  if (!projection.success) return false;
+  auto next = literals.begin();
+  size_t offset = 0;
+  for (const auto& part : projection.segments) {
+    const size_t end = offset + Util::CharsLen(part.key);
+    if (next != literals.end() && next->start < end) {
+      if (!part.boundary_known || offset != next->start ||
+          part.key != next->key || part.mozc_value != next->value ||
+          part.zenz_value != next->value) return false;
+      ++next;
+    }
+    offset = end;
+  }
+  if (next != literals.end()) return false;
+  // A changed Japanese neighbor must not absorb an added Latin character,
+  // digit or symbol. Compare exact forms, without case or width folding.
+  const auto spelling = [](absl::string_view value) {
+    std::u32string result;
+    for (const char32_t c : Util::Utf8ToUtf32(value)) {
+      if ((c >= 0x20 && c <= 0x7e) || (c >= 0xff01 && c <= 0xff5e)) {
+        result.push_back(c);
+      }
+    }
+    return result;
+  };
+  return spelling(input.mozc_value) == spelling(proposed);
+}
+
 std::vector<ProtectedConversionSpan> BuildZenzProtectedConversionSpans(
+    const composer::Composer& composer,
     const engine::EngineConverterInterface& converter,
     const commands::Output& output, absl::string_view live_key,
     absl::string_view mozc_value) {
@@ -1144,6 +1183,16 @@ std::vector<ProtectedConversionSpan> BuildZenzProtectedConversionSpans(
     }
   }
 
+  // Keep dictionary protections, including user-provided Japanese surfaces.
+  // Explicit input also covers single characters and punctuation-bearing IDs.
+  if (composer.HasShiftAscii()) {
+    for (const auto& literal : composer.GetShiftAsciiSpans()) {
+      AddOrUpdateProtectedSpan(
+          literal.key, literal.value,
+          ProtectedConversionSpan::Tier::kIdentityCritical,
+          /*repairable=*/false, mozc_value, &protected_spans);
+    }
+  }
   return protected_spans;
 }
 
@@ -1208,6 +1257,20 @@ size_t GetLiveConversionMinKeyLength(const config::Config& config) {
                  kMaxLiveConversionMinKeyLength));
 }
 
+bool ContainsJapaneseScriptSignal(absl::string_view text);
+
+// The input mode describes the next keystroke. Only attributed Shift input
+// can keep a Japanese reading live across a switch to ASCII. In particular
+// an explicit ASCII session or a literal-only query does not start conversion.
+bool LiveReadingAllowed(const composer::Composer& composer,
+                        absl::string_view key) {
+  const auto mode = composer.GetInputMode();
+  const bool ascii = mode == transliteration::HALF_ASCII ||
+                     mode == transliteration::FULL_ASCII;
+  if (!composer.HasShiftAscii()) return !ascii;
+  return ContainsJapaneseScriptSignal(key);
+}
+
 bool ShouldExposePreLiveConversionReading(const ImeContext& context) {
   const config::Config& config = context.GetConfig();
   if (!config.use_live_conversion() ||
@@ -1219,19 +1282,13 @@ bool ShouldExposePreLiveConversionReading(const ImeContext& context) {
     return false;
   }
 
-  const transliteration::TransliterationType input_mode =
-      context.composer().GetInputMode();
-  if (input_mode == transliteration::HALF_ASCII ||
-      input_mode == transliteration::FULL_ASCII) {
-    return false;
-  }
-
   const size_t length = context.composer().GetLength();
   if (length != context.composer().GetCursor()) {
     return false;
   }
 
   const std::string key = context.composer().GetQueryForConversion();
+  if (!LiveReadingAllowed(context.composer(), key)) return false;
   const size_t configured_min_key_length =
       GetLiveConversionMinKeyLength(config);
 
@@ -1718,7 +1775,7 @@ bool IsPlainBackspaceKey(const commands::KeyEvent& key) {
          key.modifier_keys_size() == 0;
 }
 
-bool ShouldCommitLiveConversionBeforeShiftAsciiInput(
+bool StartsShiftAsciiInput(
     const config::Config& config,
     const composer::Composer& composer,
     const commands::KeyEvent& key_event) {
@@ -2080,8 +2137,14 @@ void Session::PushUndoSnapshot(std::unique_ptr<ImeContext> snapshot) {
        entry.context->state() == ImeContext::COMPOSITION) ||
       (IsLiveCompositionConversion() &&
        entry.context->state() == ImeContext::CONVERSION &&
-       !HasDeferredZenzLivePresentation() && !HasVisibleZenzLiveCorrection())) {
+       !HasDeferredZenzLivePresentation() &&
+       (!HasVisibleZenzLiveCorrection() || entry.context->composer().HasShiftAscii()))) {
     LiveConversionUndoState state;
+    if (HasVisibleZenzLiveCorrection()) {
+      state.corrected_value = zenz_live_value_;
+      state.corrected_context_class = zenz_live_context_class_;
+      state.corrected_left_context = zenz_live_left_context_;
+    }
     state.previous_prefix = previous_live_prefix_;
     state.pending_key = pending_live_conversion_key_;
     state.pending_input = pending_live_conversion_input_;
@@ -2179,6 +2242,16 @@ void Session::PopUndoContext() {
       std::move(state.live_preedit_output);
   pending_live_conversion_presentation_ =
       std::move(state.pending_presentation);
+  if (live_conversion_active_ && !state.corrected_value.empty()) {
+    zenz_live_visible_generation_ = ++zenz_live_generation_;
+    zenz_live_key_ = live_conversion_key_;
+    zenz_live_display_key_ = live_conversion_preedit_;
+    zenz_live_mozc_value_ = live_conversion_value_;
+    zenz_live_value_ = std::move(state.corrected_value);
+    zenz_live_context_class_ = std::move(state.corrected_context_class);
+    zenz_live_left_context_ = std::move(state.corrected_left_context);
+    zenz_live_stable_spans_ = BuildStablePresentationSpans(zenz_live_value_);
+  }
   if (state.suppress_suggestions) SuppressLiveSuggestions();
 }
 
@@ -2220,6 +2293,12 @@ void Session::SetTransliterationPresentationScope(
   // Snapshots can be reused by deferred presentation. Always recompute scope
   // from the final state, rather than trusting copied presentation metadata.
   preedit->clear_transliteration_scope();
+  preedit->clear_use_composition_caret();
+  if (output->live_conversion() && context_->composer().HasShiftAscii()) {
+    preedit->set_use_composition_caret(true);
+    // Synthetic Zenz output also needs the current mode on IME ON.
+    OutputMode(command);
+  }
   if (context_->state() != ImeContext::CONVERSION ||
       !context_->converter().CheckState(EngineConverterInterface::CONVERSION) ||
       output->live_conversion_pending() || HasDeferredZenzLivePresentation() ||
@@ -3895,6 +3974,17 @@ bool Session::SendKeyConversionState(commands::Command* command) {
   }
 
   if (live_conversion_active_) {
+    using State = keymap::ConversionState;
+    if (context_->composer().HasShiftAscii() &&
+        (key_command == State::NONE || key_command == State::IME_ON ||
+         key_command == State::COMPOSITION_MODE_HIRAGANA ||
+         key_command == State::COMPOSITION_MODE_FULL_ALPHANUMERIC ||
+         key_command == State::COMPOSITION_MODE_HALF_ALPHANUMERIC ||
+         key_command == State::COMPOSITION_MODE_FULL_KATAKANA ||
+         key_command == State::COMPOSITION_MODE_HALF_KATAKANA ||
+         key_command == State::TOGGLE_ALPHANUMERIC_MODE)) {
+      return ExecuteCommandSequence(command_sequence, command);
+    }
     // Backward compatibility with older CUSTOM tables lacking a specialized
     // Backspace row. Built-in maps now express this behavior explicitly in
     // LiveConversion, and custom explicit overrides always win. Manual Zenz
@@ -4161,11 +4251,20 @@ bool Session::MakeSureIMEOn(mozc::commands::Command* command) {
     ClearUndoContext();
     SetSessionState(ImeContext::PRECOMPOSITION, context_.get());
   }
+  const auto& requested = command->input().command();
+  if (context_->composer().HasShiftAscii() &&
+      ((!requested.has_composition_mode() &&
+        context_->composer().IsShiftAsciiInput()) ||
+       requested.composition_mode() == commands::HIRAGANA)) {
+    return CompositionModeHiragana(command);
+  }
   if (command->input().has_command() &&
       command->input().command().has_composition_mode()) {
     ApplyCompositionMode(command->input().command().composition_mode(),
                          context_->mutable_composer());
   }
+  if (context_->composer().HasShiftAscii() &&
+      RedisplayLiveConversion(command, /*rearm=*/false)) return true;
   OutputMode(command);
   return true;
 }
@@ -4233,7 +4332,8 @@ bool Session::EchoBackAndClearUndoContext(commands::Command* command) {
 bool Session::DoNothing(commands::Command* command) {
   command->mutable_output()->set_consumed(true);
   if (RedisplayLiveConversion(
-          command, command->input().type() == commands::Input::SEND_KEY)) {
+          command, command->input().type() == commands::Input::SEND_KEY &&
+                       !context_->composer().HasShiftAscii())) {
     return true;
   }
   // Quick hack for zero query suggestion.
@@ -4416,6 +4516,13 @@ void Session::SetConfigInternal(std::shared_ptr<const config::Config> config,
   }
   ClearUndoContext();
   CancelLiveBackspace();
+  if (context_->composer().HasShiftAscii() &&
+      (!config->use_live_conversion() ||
+       config->commit_live_conversion_on_shift_ascii_input() !=
+           previous.commit_live_conversion_on_shift_ascii_input())) {
+    CancelLiveConversionForEditing();
+    ClearLiveConversionState();
+  }
   if (config->use_auto_conversion() || suppress_live_conversion_) {
     // Keep the shared user config unchanged. Also protect callers that
     // supply a Config directly instead of using ConfigHandler's normalization.
@@ -5204,18 +5311,12 @@ bool Session::MaybeStartLiveConversionInternal(
     return false;
   }
 
-  const transliteration::TransliterationType input_mode =
-      context_->composer().GetInputMode();
-  if (input_mode == transliteration::HALF_ASCII ||
-      input_mode == transliteration::FULL_ASCII) {
-    return false;
-  }
-
   const size_t length = context_->composer().GetLength();
   const std::string live_conversion_key =
       context_->composer().GetQueryForConversion();
 
-  if (ShouldSkipLiveConversionForCompositionKey(
+  if (!LiveReadingAllowed(context_->composer(), live_conversion_key) ||
+      ShouldSkipLiveConversionForCompositionKey(
           live_conversion_key,
           GetLiveConversionMinKeyLength(context_->GetConfig())) ||
       length != context_->composer().GetCursor()) {
@@ -5320,6 +5421,7 @@ bool Session::MaybeStartLiveConversionInternal(
   ConversionPreferences live_preferences =
       context_->converter().conversion_preferences();
   live_preferences.prefer_zipcode_literal_top = true;
+  live_preferences.protect_shift_ascii = true;
   // Live presentation is not an explicit choice of a candidate-only spelling.
   // Keep Japanese conversion active and select a native Japanese result.
   live_preferences.prevent_candidate_only_english_auto_selection = true;
@@ -5426,8 +5528,8 @@ bool Session::MaybeStartLiveConversionInternal(
   live_conversion_protected_spans_.clear();
   if (context_->GetConfig().use_zenz_live_correction()) {
     live_conversion_protected_spans_ = BuildZenzProtectedConversionSpans(
-        context_->converter(), command->output(), live_conversion_key_,
-        live_conversion_value_);
+        context_->composer(), context_->converter(), command->output(),
+        live_conversion_key_, live_conversion_value_);
   }
 
   // Passive suggestion belongs to the current composer query and must be
@@ -5785,7 +5887,12 @@ bool Session::BuildPendingLivePreedit(
   // raw hiragana. The caller should immediately run live conversion instead.
   if (!StartsWithString(current_key, *stable_key) ||
       !StartsWithString(raw_preedit, *stable_raw_preedit)) {
-    return false;
+    if (!composer.HasShiftAscii()) return false;
+    // No proven alignment remains (e.g. the first clause was edited).
+    // Display only the current reading and keep the debounce contract.
+    context_->converter().FillPreedit(composer, preedit);
+    RestorePreeditSegmentKeysForSymbolStyle(raw_preedit, preedit);
+    return true;
   }
 
   const std::string suffix_key = current_key.substr(stable_key->size());
@@ -6043,6 +6150,17 @@ Session::CapturePendingLiveConversionPresentationForContinuedInput() const {
     return pending_live_conversion_presentation_;
   }
 
+  if (live_conversion_active_ && context_->composer().HasShiftAscii() &&
+      live_conversion_key_ == current_key &&
+      live_conversion_preedit_ == current_raw_preedit &&
+      !context_->converter().HasLocalLexiconView()) {
+    presentation.key = live_conversion_key_;
+    presentation.raw_preedit = live_conversion_preedit_;
+    presentation.value = live_conversion_value_;
+    presentation.preedit_output = live_conversion_preedit_output_;
+    presentation.stable_spans = BuildStablePresentationSpans(presentation.value);
+    return presentation;
+  }
   return std::nullopt;
 }
 
@@ -6103,6 +6221,7 @@ bool Session::CanUseMitsume(const commands::Input& input) const {
   const auto& now = input.context();
   const auto& composer = context_->composer();
   if (!mitsume_worker_ || !cfg.use_mitsume_unified_ranking() ||
+      composer.HasShiftAscii() ||
       cfg.use_auto_conversion() || cfg.presentation_mode() ||
       cfg.incognito_mode() ||
       cfg.history_learning_level() != config::Config::DEFAULT_HISTORY ||
@@ -6334,6 +6453,9 @@ bool Session::HasIncompleteMitsumeReading(const commands::Input& input,
 
 bool Session::ScheduleEditedReading(commands::Command* command) {
   PrepareMitsume(command->input());
+  if (context_->composer().HasShiftAscii()) {
+    return MaybeScheduleLiveConversion(command);
+  }
   if (pending_mitsume_) {
     pending_mitsume_->edited = true;
   } else if (!HasIncompleteMitsumeReading(
@@ -6359,17 +6481,11 @@ bool Session::MaybeScheduleLiveConversion(
     return false;
   }
 
-  const transliteration::TransliterationType input_mode =
-      context_->composer().GetInputMode();
-  if (input_mode == transliteration::HALF_ASCII ||
-      input_mode == transliteration::FULL_ASCII) {
-    return false;
-  }
-
   const size_t length = context_->composer().GetLength();
   const std::string key = context_->composer().GetQueryForConversion();
 
   const bool should_skip_live_conversion =
+      !LiveReadingAllowed(context_->composer(), key) ||
       ShouldSkipLiveConversionForCompositionKey(
           key,
           GetLiveConversionMinKeyLength(context_->GetConfig()));
@@ -6493,6 +6609,16 @@ bool Session::IgnoreStaleDelayedLiveConversion(commands::Command* command) {
   return true;
 }
 
+bool Session::StaleShiftAsciiCallback(const commands::Input& input) const {
+  if (!context_->composer().HasShiftAscii()) return false;
+  const auto& client = context_->client_context();
+  const auto& now = input.context();
+  return (client.has_revision() && now.has_revision() &&
+          client.revision() != now.revision()) ||
+         now.input_field_type() == commands::Context::PASSWORD ||
+         (now.is_private_input() && !client.is_private_input());
+}
+
 bool Session::ApplyDelayedLiveConversion(commands::Command* command) {
   command->mutable_output()->set_consumed(true);
 
@@ -6522,10 +6648,18 @@ bool Session::ApplyDelayedLiveConversion(commands::Command* command) {
   if (current_key != pending_live_conversion_key_) {
     return IgnoreStaleDelayedLiveConversion(command);
   }
+  if (StaleShiftAsciiCallback(command->input())) {
+    PrepareNagamochi(command->input());
+    DiscardMitsume();
+    CancelPendingLiveConversion();
+    OutputFromState(command);
+    return true;
+  }
   PrepareNagamochi(command->input());
 
   const size_t length = context_->composer().GetLength();
   const bool should_skip_live_conversion =
+      !LiveReadingAllowed(context_->composer(), current_key) ||
       ShouldSkipLiveConversionForCompositionKey(
           current_key,
           GetLiveConversionMinKeyLength(context_->GetConfig()));
@@ -6845,7 +6979,8 @@ void Session::ApplyPendingZenzAcceptedMozcHistoryLearning() {
 
   bool learned_to_mozc_history = false;
   int reverse_segment_learning_count = 0;
-  if (projected_segment_learning_count == 0) {
+  if (projected_segment_learning_count == 0 &&
+      !pending_zenz_feedback_.has_shift_literals) {
     learned_to_mozc_history =
         MaybeLearnZenzCandidateToMozcHistory(
             pending_zenz_feedback_.key,
@@ -6942,6 +7077,9 @@ void Session::SetPendingZenzFeedbackAccepted(
   pending_zenz_feedback_.final_committed_key.clear();
   pending_zenz_feedback_.feedback_acceptance_write_succeeded = false;
   pending_zenz_feedback_.mozc_history_learning_requested = learn_mozc_history;
+  // Native Japanese islands can be learned independently. Never teach
+  // the entire mixed phrase as a substitute for a failed projection.
+  pending_zenz_feedback_.has_shift_literals = context_->composer().HasShiftAscii();
   pending_zenz_feedback_.mozc_history_learning_applied = false;
   pending_zenz_feedback_.mozc_history_revert_ids.clear();
 
@@ -7319,7 +7457,8 @@ void Session::SetPendingZenzFeedbackAccepted(
   // A projection can still be unavailable when the live snapshot does not
   // describe the accepted full key at all. Preserve the conservative
   // whole-sequence native fallback for that case.
-  if (reverse_learning_projection.projected_segments.empty()) {
+  if (reverse_learning_projection.projected_segments.empty() &&
+      !pending_zenz_feedback_.has_shift_literals) {
     std::vector<ExternalConversionSegment> native_segments;
     if (context_->mutable_converter()->ResolveExternalConversionSegments(
             key, value, context_->client_context(), &native_segments)) {
@@ -7610,7 +7749,8 @@ void Session::ConfirmPendingZenzFeedback() {
 
       bool learned_to_mozc_history = false;
       int reverse_segment_learning_count = 0;
-      if (projected_segment_learning_count == 0) {
+      if (projected_segment_learning_count == 0 &&
+      !pending_zenz_feedback_.has_shift_literals) {
         learned_to_mozc_history =
             MaybeLearnZenzCandidateToMozcHistory(
                 pending_zenz_feedback_.key,
@@ -7957,8 +8097,11 @@ void Session::OverrideOutputWithDeferredZenzLivePresentation(
   *output->mutable_preedit() =
       deferred_zenz_live_presentation_->visible_preedit;
   output->set_live_conversion(true);
-  output->set_live_conversion_pending(false);
-  output->set_zenz_live_correction_pending(true);
+  // A scope change can cancel the request while retaining the visible
+  // preedit. Display it like a held reading (possibly with stable clauses).
+  // Neither flag schedules a timer.
+  output->set_live_conversion_pending(!pending_zenz_live_.pending);
+  output->set_zenz_live_correction_pending(pending_zenz_live_.pending);
   output->set_zenz_live_correction_applied(false);
 }
 
@@ -8341,6 +8484,11 @@ bool Session::MaybeApplyZenzFeedbackLiveCorrection(
     }
 
     const std::string adopted_feedback_value = adoption.value;
+    if (context_->composer().HasShiftAscii() &&
+        !PreservesShiftAscii(context_->composer().GetShiftAsciiSpans(),
+                             adoption_input, adopted_feedback_value)) {
+      continue;
+    }
     if (!MayUseLocalZenz(command->input()) ||
         context_->converter().IsSuppressedPair(live_conversion_key_,
                                                adopted_feedback_value)) continue;
@@ -8438,7 +8586,10 @@ bool Session::ForceZenzLiveCorrection(
   const bool previously_live = live_conversion_active_;
   const bool originally_live_composition =
       (live_conversion_active_ && live_conversion_from_composition_) ||
-      (live_conversion_pending_ && context_->GetConfig().use_live_conversion());
+      ((live_conversion_pending_ ||
+        (context_->state() == ImeContext::COMPOSITION &&
+         context_->composer().HasShiftAscii())) &&
+       context_->GetConfig().use_live_conversion());
   if (context_->state() == ImeContext::COMPOSITION ||
       ((bypass_automatic_feedback || (local && !granted)) &&
        context_->state() == ImeContext::CONVERSION)) {
@@ -8451,6 +8602,7 @@ bool Session::ForceZenzLiveCorrection(
         context_->converter().conversion_preferences();
     preferences.local_lexicon = false;
     preferences.ignore_zenz_feedback = bypass_automatic_feedback;
+    preferences.protect_shift_ascii = true;
     if (context_->state() == ImeContext::CONVERSION) {
       // Re-convert on a detached session context. StartConversion() resets
       // EngineConverter's state on failure, so touching the active converter
@@ -8483,7 +8635,11 @@ bool Session::ForceZenzLiveCorrection(
               context_->composer(), context_->client_context(), preferences)) {
         return DoNothing(command);
       }
-      SetSessionState(ImeContext::CONVERSION, context_.get());
+      if (context_->composer().HasShiftAscii()) {
+        context_->set_state(ImeContext::CONVERSION);
+      } else {
+        SetSessionState(ImeContext::CONVERSION, context_.get());
+      }
     }
   } else if (context_->state() != ImeContext::CONVERSION) {
     return DoNothing(command);
@@ -8534,7 +8690,11 @@ bool Session::ForceZenzLiveCorrection(
   previous_live_prefix_ = {};
   live_conversion_preedit_output_ = command->output().preedit();
   live_conversion_protected_spans_ = BuildZenzProtectedConversionSpans(
-      context_->converter(), command->output(), key, mozc_value);
+      context_->composer(), context_->converter(), command->output(), key,
+      mozc_value);
+  if (originally_live_composition && context_->composer().HasShiftAscii()) {
+    command->mutable_output()->set_live_conversion(true);
+  }
   const bool scheduled = MaybeScheduleZenzLiveCorrection(
       command, /*forced=*/true, bypass_automatic_feedback);
   if (original) {
@@ -8544,6 +8704,15 @@ bool Session::ForceZenzLiveCorrection(
     }
     ClearPendingRerankedPreeditCommitAfterConvertCancel();
   }
+  if (!scheduled && originally_live_composition &&
+      !context_->GetConfig().commit_live_conversion_on_shift_ascii_input() &&
+      context_->GetConfig().use_live_conversion()) {
+    // Even when the request is vetoed, keep the conversion editable on
+    // Shift. An ordinary next key retains the manual acceptance behavior.
+    manual_zenz_commit_on_next_input_ = !context_->composer().HasShiftAscii();
+    command->mutable_output()->set_live_conversion(true);
+    return true;
+  }
   if (!scheduled && !previously_live) {
     // Rejected by the regular privacy/eligibility gates. Preserve ordinary
     // conversion semantics rather than leaving a spurious live-conversion mode.
@@ -8551,7 +8720,8 @@ bool Session::ForceZenzLiveCorrection(
   } else {
     // Even when the asynchronous response fails, the user's explicit
     // conversion decision remains until text insertion or another command.
-    manual_zenz_commit_on_next_input_ = true;
+    manual_zenz_commit_on_next_input_ =
+        !originally_live_composition || !context_->composer().HasShiftAscii();
   }
   return true;
 }
@@ -8982,6 +9152,16 @@ bool Session::ApplyZenzLiveCorrection(commands::Command* command) {
     return IgnoreStaleDelayedLiveConversion(command);
   }
 
+  if (StaleShiftAsciiCallback(command->input())) {
+    PrepareNagamochi(command->input());
+    // The request belongs to the old field. Keep the visible commit payload
+    // but discard its candidate IDs. Never reveal the hidden Mozc result.
+    ClearLiveSuggestions();
+    if (pending_zenz_live_.pending) {
+      CancelPendingZenzLiveCorrection(/*preserve_presentation=*/true);
+    }
+    return IgnoreStaleDelayedLiveConversion(command);
+  }
   PrepareNagamochi(command->input());
   if (!pending_zenz_live_.pending) {
     return OutputCurrentLiveConversionAfterZenzStop(command, "input_scope_changed");
@@ -9362,6 +9542,12 @@ bool Session::ApplyZenzLiveCorrectionResult(
   }
 
   zenz_value = adoption.value;
+  if (context_->composer().HasShiftAscii() &&
+      !PreservesShiftAscii(context_->composer().GetShiftAsciiSpans(),
+                           adoption_input, zenz_value)) {
+    CancelPendingZenzLiveCorrection();
+    return OutputCurrentLiveConversionAfterZenzStop(command, "shift_ascii_changed");
+  }
 
   // Repairs and restored protected spans must not bypass the emoji policy.
   if (!config.allow_zenz_emoji_changes() &&
@@ -9713,6 +9899,9 @@ bool Session::CommitZenzLiveCorrectionResult(commands::Command* command) {
       " context_class=", context_class,
       " visible_generation=", zenz_live_visible_generation_));
 
+  const bool mixed = IsLiveCompositionConversion() &&
+                     context_->composer().HasShiftAscii();
+  if (mixed) PushDirectCommitUndoContext();
   SetPendingZenzFeedbackAccepted(key, context_class, value);
 
   ClearLiveConversionState();
@@ -9722,6 +9911,7 @@ bool Session::CommitZenzLiveCorrectionResult(commands::Command* command) {
       command->output().result().value() == value) {
     command->mutable_output()->mutable_result()->set_selected_alternative(false);
   }
+  if (mixed) *context_->mutable_output() = command->output();
   ApplyPendingZenzAcceptedMozcHistoryLearning();
   return true;
 }
@@ -10186,6 +10376,15 @@ bool Session::InsertCharacter(commands::Command* command) {
   // Keymap dispatch uses the original event. The effective insertion mode
   // chooses the mapping; the original character still drives mode transitions.
   const commands::KeyEvent& original_key = command->input().key();
+  if (context_->composer().IsShiftAsciiInput() &&
+      IsPureModifierKeyEvent(original_key) &&
+      original_key.modifier_keys_size() == 1 &&
+      original_key.modifier_keys(0) == commands::KeyEvent::SHIFT) {
+    command->mutable_output()->set_consumed(true);
+    context_->mutable_composer()->ResetInputMode();
+    OutputAfterModeChange(command);
+    return true;
+  }
   commands::KeyEvent mapped_key;
   const commands::KeyEvent* insertion_key = &original_key;
   char mode_switch_character = '\0';
@@ -10304,11 +10503,23 @@ bool Session::InsertCharacter(commands::Command* command) {
   // starts a fresh composition. Do this before live editing cancels the Zenz
   // layer and restores the underlying Mozc composition.
   // Keep the existing single-action punctuation/direct-commit path unchanged.
+  // Detect the transition independently of the policy. Otherwise disabling
+  // the legacy Shift commit makes the manual-correction path accept it.
+  const bool join_shift_ascii =
+      config.use_live_conversion() &&
+      !config.commit_live_conversion_on_shift_ascii_input();
+  const bool starts_shift_ascii =
+      (live_conversion_active_ || live_conversion_pending_) &&
+      StartsShiftAsciiInput(config, context_->composer(), original_key) &&
+      (!join_shift_ascii ||
+       (original_key.key_string().empty() && original_key.has_key_code() &&
+        original_key.key_code() < 128 &&
+        context_->composer().GetInputModeForAsciiKeyEvent(original_key) ==
+            transliteration::HALF_ASCII));
   if (manual_zenz_commit_on_next_input_ &&
       context_->state() == ImeContext::CONVERSION &&
-      !preview_direct_commit &&
-      !ShouldCommitLiveConversionBeforeShiftAsciiInput(
-          config, context_->composer(), original_key)) {
+      !preview_direct_commit && !starts_shift_ascii &&
+      !(join_shift_ascii && context_->composer().IsShiftAsciiInput())) {
     bool committed = false;
     if (HasVisibleZenzLiveCorrection()) {
       committed = CommitZenzLiveCorrectionResult(command);
@@ -10357,9 +10568,7 @@ bool Session::InsertCharacter(commands::Command* command) {
   const std::string zenz_context_class_before_edit =
       zenz_live_context_class_.empty() ? "empty" : zenz_live_context_class_;
 
-  if ((live_conversion_active_ || live_conversion_pending_) &&
-      ShouldCommitLiveConversionBeforeShiftAsciiInput(
-          context_->GetConfig(), context_->composer(), original_key)) {
+  if (starts_shift_ascii && !join_shift_ascii) {
     ClearPendingRerankedPreeditCommitAfterConvertCancel();
     if (had_visible_zenz_correction) {
       CommitZenzLiveCorrectionResult(command);
@@ -11856,8 +12065,16 @@ bool Session::TranslateHalfASCII(commands::Command* command) {
   }
 }
 
+void Session::OutputAfterModeChange(commands::Command* command) {
+  // TSF and IMK retain a posted timer until it fires or is superseded by an
+  // edit. Reposting the full delay here would move the original deadline.
+  if (context_->composer().HasShiftAscii() &&
+      RedisplayLiveConversion(command, /*rearm=*/false)) return;
+  OutputFromState(command);
+}
+
 bool Session::CompositionModeHiragana(commands::Command* command) {
-  CancelLiveBackspace();
+  if (!context_->composer().HasShiftAscii()) CancelLiveBackspace();
   command->mutable_output()->set_consumed(true);
   EnsureIMEIsOn();
 
@@ -11890,47 +12107,47 @@ bool Session::CompositionModeHiragana(commands::Command* command) {
     }
   }
 
-  OutputFromState(command);
+  OutputAfterModeChange(command);
   return true;
 }
 
 bool Session::CompositionModeFullKatakana(commands::Command* command) {
-  CancelLiveBackspace();
+  if (!context_->composer().HasShiftAscii()) CancelLiveBackspace();
   command->mutable_output()->set_consumed(true);
   EnsureIMEIsOn();
   // The temporary mode should not be overridden.
   SwitchInputMode(transliteration::FULL_KATAKANA, context_->mutable_composer());
-  OutputFromState(command);
+  OutputAfterModeChange(command);
   return true;
 }
 
 bool Session::CompositionModeHalfKatakana(commands::Command* command) {
-  CancelLiveBackspace();
+  if (!context_->composer().HasShiftAscii()) CancelLiveBackspace();
   command->mutable_output()->set_consumed(true);
   EnsureIMEIsOn();
   // The temporary mode should not be overridden.
   SwitchInputMode(transliteration::HALF_KATAKANA, context_->mutable_composer());
-  OutputFromState(command);
+  OutputAfterModeChange(command);
   return true;
 }
 
 bool Session::CompositionModeFullASCII(commands::Command* command) {
-  CancelLiveBackspace();
+  if (!context_->composer().HasShiftAscii()) CancelLiveBackspace();
   command->mutable_output()->set_consumed(true);
   EnsureIMEIsOn();
   // The temporary mode should not be overridden.
   SwitchInputMode(transliteration::FULL_ASCII, context_->mutable_composer());
-  OutputFromState(command);
+  OutputAfterModeChange(command);
   return true;
 }
 
 bool Session::CompositionModeHalfASCII(commands::Command* command) {
-  CancelLiveBackspace();
+  if (!context_->composer().HasShiftAscii()) CancelLiveBackspace();
   command->mutable_output()->set_consumed(true);
   EnsureIMEIsOn();
   // The temporary mode should not be overridden.
   SwitchInputMode(transliteration::HALF_ASCII, context_->mutable_composer());
-  OutputFromState(command);
+  OutputAfterModeChange(command);
   return true;
 }
 
@@ -12090,7 +12307,7 @@ bool Session::ToggleAlphanumericMode(commands::Command* command) {
   command->mutable_output()->set_consumed(true);
   context_->mutable_composer()->ToggleInputMode();
 
-  OutputFromState(command);
+  OutputAfterModeChange(command);
   return true;
 }
 
@@ -12341,14 +12558,58 @@ bool Session::MoveCursorToEndInternal(commands::Command* command,
   return true;
 }
 
+namespace {
+
+// MOVE_CURSOR addresses the displayed preedit in code points. Segments are
+// the only known alignment between the reading and a contracted surface.
+// Within a changed clause use the nearest proportional reading position.
+// A synthetic AI overlay may cover multiple clauses, including a literal.
+std::optional<size_t> LiveReadingCursor(
+    const commands::Preedit& shown, const commands::Preedit& baseline,
+    absl::string_view baseline_key, size_t length, size_t position) {
+  size_t reading = 0;
+  size_t visible = 0;
+  std::optional<size_t> mapped;
+  const auto visit = [&](absl::string_view key, absl::string_view value) {
+    const size_t k = Util::CharsLen(key);
+    const size_t v = Util::CharsLen(value);
+    if (!mapped && v && position >= visible && position <= visible + v) {
+      mapped = reading + ((position - visible) * k + v / 2) / v;
+    }
+    visible += v;
+    reading += k;
+  };
+  for (int i = 0; i < shown.segment_size(); ++i) {
+    const auto& part = shown.segment(i);
+    if (i == 0 && baseline.segment_size() > 1 &&
+        part.key() == baseline_key) {
+      const auto projection = ProjectZenzValueToMozcSegments(
+          BuildZenzBaselineSegmentsFromPreedit(baseline), baseline_key,
+          part.value());
+      if (projection.success) {
+        for (const auto& unit : projection.segments) {
+          visit(unit.key, unit.zenz_value);
+        }
+        continue;
+      }
+    }
+    visit(part.key().empty() ? part.value() : part.key(), part.value());
+  }
+  if (position >= visible) return length;
+  if (reading != length) return std::nullopt;
+  return mapped;
+}
+
+}  // namespace
+
 bool Session::MoveCursorTo(commands::Command* command) {
-  // This method moves the cursor *inside* the composition text.
-  // Therefore on PRECOMPOSITION state, where there is no composition text,
-  // this method shouldn't consume the event but send back it to the client.
   if (context_->state() == ImeContext::PRECOMPOSITION) {
     return EchoBack(command);
   }
-  if (context_->state() != ImeContext::COMPOSITION) {
+  const auto& composer = context_->composer();
+  const bool mixed_view = composer.HasShiftAscii() &&
+      (live_conversion_pending_ || IsLiveCompositionConversion());
+  if (!mixed_view && context_->state() != ImeContext::COMPOSITION) {
     return DoNothing(command);
   }
   command->mutable_output()->set_consumed(true);
@@ -12356,10 +12617,24 @@ bool Session::MoveCursorTo(commands::Command* command) {
     return true;
   }
   size_t position = command->input().command().cursor_position();
-  const auto& composer = context_->composer();
-  composer.PreferredEnglishSurface(composer.GetStringForPreedit(), &position,
-                                   /*inverse=*/true);
-  if (live_conversion_pending_) ClearLiveConversionState();
+  if (mixed_view) {
+    if (!RedisplayLiveConversion(command, /*rearm=*/false)) {
+      return DoNothing(command);
+    }
+    const auto mapped = LiveReadingCursor(
+        command->output().preedit(), live_conversion_preedit_output_,
+        live_conversion_key_, composer.GetLength(), position);
+    if (!mapped || *mapped == composer.GetCursor()) return true;
+    position = *mapped;
+    command->mutable_output()->Clear();
+    command->mutable_output()->set_consumed(true);
+    CancelLiveConversionForEditing();
+    ClearLiveConversionState();
+  } else {
+    composer.PreferredEnglishSurface(composer.GetStringForPreedit(), &position,
+                                     /*inverse=*/true);
+    if (live_conversion_pending_) ClearLiveConversionState();
+  }
   context_->mutable_composer()->MoveCursorTo(position);
   ClearUndoContext();
   if (Suggest(command->input())) {
@@ -12387,6 +12662,11 @@ bool Session::MoveCursorToBeginning(commands::Command* command) {
 }
 
 bool Session::Delete(commands::Command* command) {
+  if (context_->composer().HasShiftAscii() &&
+      context_->composer().GetCursor() == context_->composer().GetLength() &&
+      (live_conversion_pending_ || IsLiveCompositionConversion())) {
+    return DoNothing(command);
+  }
   DiscardPendingDirectCommitLearning(
       "delete_after_direct_commit_learning");
   DiscardPendingZenzFeedback("delete_after_pending_feedback");
@@ -12535,6 +12815,10 @@ bool Session::Backspace(commands::Command* command) {
       SuppressSuggestion(pending_live_conversion_input_);
   auto edit = PrepareLiveBackspace(command->input().context(), &expected_key,
                                    &expected_raw);
+  const bool mixed = context_->composer().HasShiftAscii();
+  auto visible = mixed && !edit
+                     ? CapturePendingLiveConversionPresentationForContinuedInput()
+                     : std::nullopt;
   CancelLiveConversionForEditing();
   context_->mutable_composer()->Backspace();
   ClearUndoContext();
@@ -12588,7 +12872,18 @@ bool Session::Backspace(commands::Command* command) {
     edit->backspace_delay_msec.reset();
     pending_live_conversion_presentation_ = std::move(edit);
   }
-  if (ScheduleEditedReading(command)) return true;
+  if (mixed) {
+    // The explicit Backspace reading hold above has priority. For ordinary
+    // deletions the delay belongs to this edit, including a literal deletion.
+    if (visible) {
+      visible->backspace_delay_msec.reset();
+      pending_live_conversion_presentation_ = std::move(visible);
+    }
+    PrepareMitsume(command->input());
+    if (MaybeScheduleLiveConversion(command)) return true;
+  } else if (ScheduleEditedReading(command)) {
+    return true;
+  }
   // Below the live minimum, use the ordinary suggestion path.
   pending_live_conversion_presentation_.reset();
   if (Suggest(command->input())) {
@@ -13056,7 +13351,8 @@ bool IsValidDirectCommitChar(const config::Config& config,
 bool ShouldDirectCommitPunctuation(const config::Config& config,
                                    const composer::Composer& composer,
                                    const commands::KeyEvent& key) {
-  if (!config.use_direct_commit() || config.use_auto_conversion() ||
+  if (composer.IsShiftAsciiInput() || !config.use_direct_commit() ||
+      config.use_auto_conversion() ||
       key.input_style() != commands::KeyEvent::FOLLOW_MODE ||
       key.mode() == commands::HALF_ASCII || key.mode() == commands::FULL_ASCII ||
       composer.GetCursor() != composer.GetLength()) {

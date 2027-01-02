@@ -4,6 +4,18 @@
 <context>
     <name>ConfigDialog</name>
     <message>
+        <source>Commit text when Shift starts alphanumeric input</source>
+        <translation>シフト英数字入力の開始時に未確定文字列を確定する</translation>
+    </message>
+    <message>
+        <source>Applies during live conversion when Shift key mode switch is set to Alphanumeric.
+By default, Japanese and alphanumeric text stay together so you can edit both.
+Turn this on to commit the preceding text before entering letters and numbers.</source>
+        <translation>「シフトキーでの入力切替」が「英数字」のとき、ライブ変換中に適用されます。
+オフ（初期値）では、日本語と英数字を続けて入力し、まとめて編集できます。
+オンにすると、英数字の入力を始める前に、手前の文字列を確定します。</translation>
+    </message>
+    <message>
         <source>Show the edited clause in hiragana after Backspace</source>
         <translation>Backspace で編集中の文節をひらがなに戻す</translation>
     </message>
