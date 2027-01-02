@@ -108,7 +108,7 @@ class ScopedUserProfileForZenzFeedbackStoreTest {
   std::wstring profile_dir_;
 };
 
-#elif defined(__APPLE__)
+#elif defined(__APPLE__) || defined(MOZKEY_LINUX_SESSION_FEEDBACK)
 
 class ScopedUserProfileForZenzFeedbackStoreTest {
  public:
@@ -1203,6 +1203,260 @@ TEST(ZenzFeedbackStoreTest, ThresholdCanBeDisabledOrChangedWithoutDataLoss) {
   policy.minimum_key_length = 7;
   policy.minimum_key_length_enabled = false;
   EXPECT_EQ(store.GetRankedCandidates("はし", "empty", policy).size(), 1);
+}
+
+#elif defined(MOZKEY_LINUX_SESSION_FEEDBACK)
+
+TEST(ZenzFeedbackStoreTest, ProfileRoundTripSharingWeightsRollbackAndErase) {
+  ScopedUserProfileForZenzFeedbackStoreTest root;
+  const auto path = root.temp_file_path("ai-feedback/aggregates.tsv");
+  ZenzFeedbackStore::Profile owner, competitor;
+  ASSERT_TRUE(owner.Clear(false));
+  ASSERT_TRUE(owner.Clear(true));
+  EXPECT_FALSE(std::filesystem::exists(root.temp_file_path("ai-feedback")));
+  {
+    ZenzFeedbackStore a, b, denied;
+    ASSERT_TRUE(a.AttachProfile(owner));
+    ASSERT_TRUE(b.AttachProfile(owner));
+    EXPECT_FALSE(denied.AttachProfile(competitor));
+    EXPECT_FALSE(competitor.Clear(false));
+    EXPECT_FALSE(a.RecordAccepted("秘密", "sensitive_like", "禁止"));
+    EXPECT_FALSE(std::filesystem::exists(path));
+    ASSERT_TRUE(a.RecordAccepted("はし", "", "橋"));
+    ASSERT_TRUE(b.RecordAccepted("はし", "", "橋"));
+    b.RecordAcceptedRollback("はし", "", "橋", "undo");
+    a.RecordRejected("はし", "", "橋", "predict_after_zenz");
+    a.RecordRejected("はし", "", "橋", "space_revert_zenz_to_mozc");
+    ASSERT_TRUE(a.RecordManualBlock("はし", "", "端"));
+    EXPECT_TRUE(b.IsManuallyBlocked("はし", "", "端"));
+    b.ClearSessionObservations();
+    EXPECT_EQ(b.Decide("はし", "", "橋").accepted_count, 1);
+    EXPECT_EQ(std::filesystem::status(path).permissions(),
+              std::filesystem::perms::owner_read | std::filesystem::perms::owner_write);
+    EXPECT_FALSE(std::filesystem::exists(root.feedback_path()));
+  }
+  {
+    ZenzFeedbackStore after;
+    ASSERT_TRUE(after.AttachProfile(competitor));
+    EXPECT_EQ(after.Decide("はし", "", "橋").accepted_count, 1);
+    EXPECT_EQ(after.Decide("はし", "", "橋").rejected_count, 2);
+    EXPECT_TRUE(after.IsManuallyBlocked("はし", "", "端"));
+    ASSERT_TRUE(competitor.Clear(true));
+    EXPECT_EQ(after.ListEntries().size(), 1u);
+  }
+  ZenzFeedbackStore restored;
+  ASSERT_TRUE(restored.AttachProfile(owner));
+  EXPECT_TRUE(restored.IsManuallyBlocked("はし", "", "端"));
+  ASSERT_TRUE(owner.Clear(false));
+  EXPECT_TRUE(restored.ListEntries().empty());
+  EXPECT_FALSE(std::filesystem::exists(path));
+}
+
+TEST(ZenzFeedbackStoreTest, ProfileRefusesUnsafeFilesAndKeepsPreviousState) {
+  ScopedUserProfileForZenzFeedbackStoreTest root;
+  const auto path = root.temp_file_path("ai-feedback/aggregates.tsv");
+  ZenzFeedbackStore::Profile owner;
+  ZenzFeedbackStore store;
+  ASSERT_TRUE(store.AttachProfile(owner));
+  ASSERT_TRUE(store.RecordAccepted("はし", "", "橋"));
+  const auto other = root.temp_file_path("not-feedback");
+  std::filesystem::rename(path, other);
+  std::filesystem::create_symlink(other, path);
+  EXPECT_FALSE(store.RecordAccepted("はし", "", "箸"));
+  EXPECT_EQ(store.ListEntries().size(), 1u);
+  EXPECT_FALSE(owner.Clear(false));
+  store.EnableSessionMemory(false);
+  EXPECT_FALSE(store.AttachProfile(owner));
+  std::filesystem::remove(path);
+  std::filesystem::create_hard_link(other, path);
+  EXPECT_FALSE(store.AttachProfile(owner));
+  std::filesystem::remove(path);
+  std::filesystem::copy_file(other, path);
+  std::filesystem::permissions(path, std::filesystem::perms::group_read,
+                               std::filesystem::perm_options::add);
+  EXPECT_FALSE(store.AttachProfile(owner));
+  std::filesystem::permissions(path, std::filesystem::perms::owner_read |
+                                     std::filesystem::perms::owner_write);
+  for (const auto& payload : {
+           "", "MKF1\t1\na\tempty\tb\t1\t0\t0\t0", "MKF1\t2\na\tempty\tb\t1\t0\t0\t0\n",
+           "MKF1\t1\na\tsensitive_like\tb\t1\t0\t0\t0\n",
+           "MKF1\t1\na\tempty\tb\t1\t1\t1\t350\n",
+           "MKF1\t1\na\tempty\tb\t999999999\t1\t1\t150\n"}) {
+    std::ofstream(path) << payload;
+    EXPECT_FALSE(store.AttachProfile(owner));
+    EXPECT_FALSE(store.CanUseSessionMemory());
+    EXPECT_FALSE(owner.Clear(true));
+    EXPECT_TRUE(std::filesystem::exists(path));
+  }
+  EXPECT_TRUE(owner.Clear(false));
+  EXPECT_TRUE(std::filesystem::exists(other));
+}
+
+TEST(ZenzFeedbackStoreTest, SessionMemoryRequiresConsentAndNeverTouchesFiles) {
+  ScopedUserProfileForZenzFeedbackStoreTest profile;
+  ASSERT_TRUE(profile.ok());
+  const std::string path = profile.feedback_path();
+  const std::string other = profile.temp_file_path("out.tsv");
+  {
+    std::ofstream existing(path);
+    existing << "v2\taccepted\tはし\tempty\t箸\t\n";
+    ASSERT_TRUE(existing);
+  }
+  ZenzFeedbackStore first;
+  EXPECT_FALSE(first.CanUseSessionMemory());
+  EXPECT_FALSE(first.RecordAccepted("はし", "empty", "橋"));
+  EXPECT_FALSE(first.RecordManualBlock("はし", "empty", "端"));
+  first.EnableSessionMemory(true);
+  EXPECT_TRUE(first.ListEntries().empty());
+  EXPECT_FALSE(first.HasSessionFeedbackForKey("はし"));
+  EXPECT_FALSE(first.ImportFromFile(path, ZenzFeedbackImportMode::kReplace));
+  ASSERT_TRUE(first.RecordAccepted("はし", "empty", "橋"));
+  EXPECT_TRUE(first.HasSessionFeedbackForKey("はし"));
+  EXPECT_FALSE(first.HasSessionFeedbackForKey("は"));
+  EXPECT_FALSE(first.HasSessionFeedbackForKey("はしを"));
+  ASSERT_TRUE(first.RecordManualBlock("はし", "empty", "端"));
+  EXPECT_FALSE(first.ExportToFile(other));
+  EXPECT_FALSE(std::filesystem::exists(other));
+  ZenzFeedbackStore second;
+  second.EnableSessionMemory(true);
+  EXPECT_TRUE(second.ListEntries().empty());
+  EXPECT_FALSE(second.IsManuallyBlocked("はし", "empty", "端"));
+  first.EnableSessionMemory(true);
+  EXPECT_EQ(first.ListEntries().size(), 2u);
+  first.EnableSessionMemory(false);
+  EXPECT_FALSE(first.HasSessionFeedbackForKey("はし"));
+  EXPECT_TRUE(first.ListEntries().empty());
+  first.EnableSessionMemory(true);
+  EXPECT_TRUE(first.ListEntries().empty());
+  EXPECT_TRUE(first.ClearAll());
+  std::ifstream existing(path);
+  std::string line;
+  ASSERT_TRUE(std::getline(existing, line));
+  EXPECT_EQ(line, "v2\taccepted\tはし\tempty\t箸\t");
+  EXPECT_FALSE(std::getline(existing, line));
+}
+
+TEST(ZenzFeedbackStoreTest, SessionMemoryRejectsSensitiveAndMalformedRecords) {
+  ZenzFeedbackStore store;
+  store.EnableSessionMemory(true);
+  EXPECT_FALSE(store.RecordAccepted("はし", "sensitive_like", "橋"));
+  EXPECT_FALSE(store.RecordManualBlock("はし", "sensitive_like", "橋"));
+  EXPECT_FALSE(store.RecordAccepted("はし", "raw context", "橋"));
+  EXPECT_FALSE(store.RecordAccepted("はし", "empty", std::string(513, 'a')));
+  EXPECT_FALSE(store.RecordAccepted(std::string("a\0b", 3), "empty", "橋"));
+  EXPECT_FALSE(store.RecordAccepted("はし", "empty", "\xff"));
+  EXPECT_FALSE(store.RecordAccepted("はし", "empty", "橋\n"));
+  EXPECT_TRUE(store.ListEntries().empty());
+}
+
+TEST(ZenzFeedbackStoreTest, SelectiveEraseOnlyKeepsExplicitVetoes) {
+  ZenzFeedbackStore store;
+  store.ClearSessionObservations();
+  EXPECT_FALSE(store.CanUseSessionMemory());
+  store.EnableSessionMemory(true);
+  ASSERT_TRUE(store.RecordAccepted("はし", "empty", "橋"));
+  ASSERT_TRUE(store.RecordAccepted("はし", "empty", "端"));
+  store.RecordRejected("はし", "empty", "端", "space_revert");
+  store.RecordRejected("はし", "empty", "箸", "space_revert");
+  ASSERT_TRUE(store.RecordManualBlock("はし", "empty", "端"));
+  for (int pass = 0; pass < 2; ++pass) {
+    store.ClearSessionObservations();
+    ASSERT_EQ(store.ListEntries().size(), 1);
+    const auto decision = store.Decide("はし", "empty", "端");
+    EXPECT_TRUE(decision.hard_rejected);
+    EXPECT_EQ(decision.accepted_count, 0);
+    EXPECT_EQ(decision.rejected_count, 1);
+  }
+  ASSERT_TRUE(store.RecordAccepted("はし", "empty", "橋"));
+  store.EnableSessionMemory(false);
+  store.EnableSessionMemory(true);
+  EXPECT_TRUE(store.ListEntries().empty());
+}
+
+TEST(ZenzFeedbackStoreTest, SessionMemoryRankingBlocksUndoAndExactDeletion) {
+  ZenzFeedbackStore store;
+  store.EnableSessionMemory(true);
+  ASSERT_TRUE(store.RecordAccepted("はし", "japanese_only", "橋"));
+  ASSERT_TRUE(store.RecordAccepted("はし", "empty", "箸"));
+  ASSERT_TRUE(store.RecordAccepted("はし", "empty", "箸"));
+  auto ranked = store.GetRankedCandidates("はし", "empty");
+  ASSERT_EQ(ranked.size(), 2u);
+  EXPECT_EQ(ranked.front().value, "箸");
+  EXPECT_TRUE(store.GetRankedCandidates("はし", "sensitive_like").empty());
+  store.RecordAcceptedRollback("はし", "empty", "箸", "undo");
+  EXPECT_EQ(store.Decide("はし", "empty", "箸").accepted_count, 1);
+  ZenzFeedbackReusePolicy policy;
+  policy.auto_block_policy = {true, 2, 66};
+  store.RecordRejected("はし", "empty", "箸", "space_revert_zenz_to_mozc");
+  EXPECT_FALSE(store.Decide("はし", "empty", "箸", policy).auto_blocked);
+  store.RecordRejected("はし", "empty", "箸", "space_revert_zenz_to_mozc");
+  EXPECT_TRUE(store.Decide("はし", "empty", "箸", policy).auto_blocked);
+  policy.minimum_key_length_enabled = true;
+  policy.minimum_key_length = 3;
+  EXPECT_FALSE(store.Decide("はし", "empty", "箸", policy).auto_blocked);
+  EXPECT_TRUE(store.GetRankedCandidates("はし", "empty", policy).empty());
+  ASSERT_TRUE(store.RecordManualBlock("はし", "empty", "箸"));
+  ASSERT_TRUE(store.RecordManualBlock("はし", "empty", "箸"));
+  EXPECT_TRUE(store.Decide("はし", "empty", "箸", policy).hard_rejected);
+  EXPECT_EQ(store.Decide("はし", "empty", "箸").rejected_count, 3);
+  ASSERT_TRUE(store.DeleteEntry("はし", "empty", "橋"));
+  EXPECT_EQ(store.ListEntries().size(), 2u);
+  ASSERT_TRUE(store.DeleteEntry("はし", "japanese_only", "橋"));
+  EXPECT_EQ(store.ListEntries().size(), 1u);
+  ASSERT_TRUE(store.ClearAll());
+  EXPECT_TRUE(store.ListEntries().empty());
+}
+
+TEST(ZenzFeedbackStoreTest, SessionAdmissionReservesAnExactManualBlock) {
+  ZenzFeedbackStore store;
+  const auto full = [&](absl::string_view context, absl::string_view value) {
+    return store.SessionBlockWouldOverflow("はし", context, value);
+  };
+  EXPECT_FALSE(full("empty", "橋"));
+  store.EnableSessionMemory(true);
+  ASSERT_TRUE(store.RecordAccepted("はし", "japanese_only", "橋"));
+  ASSERT_TRUE(store.RecordManualBlock("はし", "empty", "端"));
+  for (int i = 2; i < 127; ++i) {
+    ASSERT_TRUE(store.RecordAccepted("はし", "empty", std::to_string(i)));
+  }
+  EXPECT_FALSE(full("empty", "橋"));
+  ASSERT_TRUE(store.RecordAccepted("はし", "empty", "箸"));
+  EXPECT_TRUE(full("empty", "橋"));  // Only a compatible class exists.
+  EXPECT_TRUE(full("empty", "梯"));
+  EXPECT_TRUE(store.SessionBlockWouldOverflow("べつ", "empty", "箸"));
+  EXPECT_FALSE(full("japanese_only", "橋"));
+  EXPECT_FALSE(full("", "箸"));
+  EXPECT_TRUE(store.RecordManualBlock("はし", "empty", "箸"));
+  EXPECT_TRUE(store.IsManuallyBlocked("はし", "empty", "端"));
+  EXPECT_EQ(store.ListEntries().size(), 128);
+  store.RecordAcceptedRollback("はし", "empty", "2", "undo");
+  EXPECT_FALSE(full("empty", "橋"));
+  ASSERT_TRUE(store.RecordManualBlock("はし", "empty", "橋"));
+  EXPECT_TRUE(full("empty", "梯"));
+  ASSERT_TRUE(store.ClearAll());
+  EXPECT_FALSE(full("empty", "梯"));
+}
+
+TEST(ZenzFeedbackStoreTest, SessionMemoryCapsRemainReversible) {
+  ZenzFeedbackStore store;
+  store.EnableSessionMemory(true);
+  ASSERT_TRUE(store.RecordManualBlock("はし", "empty", "端"));
+  for (int i = 1; i < 128; ++i) {
+    ASSERT_TRUE(store.RecordAccepted("はし", "empty", std::to_string(i)));
+  }
+  EXPECT_FALSE(store.RecordAccepted("はし", "empty", "橋"));
+  EXPECT_TRUE(store.IsManuallyBlocked("はし", "empty", "端"));
+  store.RecordAcceptedRollback("はし", "empty", "1", "undo");
+  for (int i = 0; i < 4096; ++i) {
+    ASSERT_TRUE(store.RecordAccepted("はし", "empty", "橋"));
+  }
+  EXPECT_FALSE(store.RecordAccepted("はし", "empty", "橋"));
+  store.RecordAcceptedRollback("はし", "empty", "橋", "undo");
+  EXPECT_EQ(store.Decide("はし", "empty", "橋").accepted_count, 4095);
+  ASSERT_TRUE(store.RecordAccepted("はし", "empty", "橋"));
+  EXPECT_FALSE(store.SessionBlockWouldOverflow("はし", "empty", "橋"));
+  ASSERT_TRUE(store.RecordManualBlock("はし", "empty", "橋"));
+  EXPECT_TRUE(store.IsManuallyBlocked("はし", "empty", "橋"));
 }
 
 #else  // defined(_WIN32) || defined(__APPLE__)

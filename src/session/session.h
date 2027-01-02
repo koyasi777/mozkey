@@ -32,6 +32,7 @@
 #ifndef MOZC_SESSION_SESSION_H_
 #define MOZC_SESSION_SESSION_H_
 
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <deque>
@@ -50,6 +51,7 @@
 #include "mitsume/worker.h"
 #include "protocol/commands.pb.h"
 #include "protocol/config.pb.h"
+#include "request/options.h"
 #include "session/ime_context.h"
 #include "session/keymap.h"
 #include "session/nagamochi_history.h"
@@ -95,6 +97,14 @@ class Session {
 
   bool SendKey(mozc::commands::Command* command);
   void ClearNagamochiHistory();
+#ifdef MOZKEY_LINUX_SESSION_FEEDBACK
+  void SetFeedbackProfile(ZenzFeedbackStore::Profile* profile) {
+    feedback_profile_ = profile;
+  }
+  bool UsingProfileFeedback() const { return zenz_feedback_store_.UsingProfile(); }
+  void ClearSessionFeedback();
+  void ClearSessionObservations();
+#endif
 
   // Check if the input key event will be consumed by the session.
   bool TestSendKey(mozc::commands::Command* command);
@@ -181,7 +191,7 @@ class Session {
   bool InsertSpaceFullWidth(mozc::commands::Command* command);
   bool InsertCharacter(mozc::commands::Command* command);
   void RefreshClientContextAfterCommitForNextInput(
-      const mozc::commands::Command& command);
+      mozc::commands::Command& command);
   bool UpdateComposition(mozc::commands::Command* command);
   bool UpdateCompositionInternal(mozc::commands::Command* command);
   bool Delete(mozc::commands::Command* command);
@@ -286,7 +296,15 @@ class Session {
 
   void SetConfig(std::shared_ptr<const mozc::config::Config> config);
   // For published ConfigHandler snapshots (no mutable aliases).
-  void SetConfigSnapshot(std::shared_ptr<const mozc::config::Config> config);
+  void SetConfigSnapshot(std::shared_ptr<const mozc::config::Config> config,
+                         bool entering_incognito = false);
+
+  // Only for immutable file generations over unchanged settings. A real
+  // settings or privacy change must use SetConfigSnapshot immediately.
+  void StageEnglishDictionary(std::shared_ptr<const config::Config> snapshot);
+  // A private field vetoes externally published rules for the current
+  // reading, including any pending generation and Undo snapshots.
+  void WithholdEnglishDictionary(std::shared_ptr<const config::Config> saved);
 
   void SetKeyMapManager(
       std::shared_ptr<const mozc::keymap::KeyMapManager> key_map_manager);
@@ -327,25 +345,77 @@ class Session {
 
  private:
   friend class SessionTestPeer;
+
+  bool ConvertReverseUntil(commands::Command* command,
+                           ConversionDeadline deadline);
   friend class SessionHistoryTestPeer;
 
+  bool RestrictComposition(commands::Command* command);
+  bool ProtectReadingInput(commands::Input* input) const;
+  // A key may finish a restricted conversion and begin a public reading.
+  bool restore_public_key_ = false;
+
   void PrepareNagamochi(const commands::Input& input);
+  void UpdateNagamochiPermissions(const commands::Input& input);
+#ifdef MOZKEY_LINUX_SESSION_FEEDBACK
+  void PrepareSessionFeedback(const commands::Input& input);
+  bool MaybePromoteSessionFeedback(
+      const commands::Input& input,
+      const engine::ConversionPreferences& preferences,
+      const commands::Input* pending_key = nullptr);
+  void ForgetPendingFeedbackObservation();
+  ZenzFeedbackStore::Profile* feedback_profile_ = nullptr;  // SessionHandler
+  std::optional<int32_t> feedback_revision_;
+#endif
   void ObserveNagamochi(commands::Command* command);
   void RevertNagamochi(bool force = false);
   bool NagamochiContextAllowed(const commands::Input& input) const;
   bool MayUseNagamochi(const commands::Input& input) const;
   bool MayUseReferenceText(const commands::Input& input) const;
+  bool MayUseZenzSurroundings(const commands::Input& input) const;
   bool PendingPersonalizationAllowed(const commands::Input& input) const;
+#ifdef MOZKEY_LINUX_SESSION_FEEDBACK
+  void RevokeIncognitoContext();
+#endif
   bool CanPersistZenzLearningFromInput() const;
-  bool CanRecordZenzFeedback() const;
+  bool CanRecordZenzFeedback(absl::string_view context_class = {}) const;
   bool CanLearnZenzToMozcHistory() const;
   NagamochiHistory nagamochi_history_;
-  bool nagamochi_suppressed_ = false;
-  bool reference_text_suppressed_ = false;
-  bool nagamochi_password_ = false;
-  // A private event vetoes new AI learning for this composition, including
-  // later callbacks that do not repeat the input scope.
-  bool zenz_learning_suppressed_ = false;
+  // Negative permissions belong to the reading, including after Undo.
+  // Never put prompts, history or a worker ticket into this snapshot.
+  struct AiRestrictions {
+    bool history = false;
+    bool reference = false;
+    bool surroundings = false;
+    bool inference = false;  // Even a reading-only query is forbidden.
+    bool learning = false;
+    bool ranking = false;
+    // A commit can invalidate the converter's prefix and revision without
+    // ending the Linux input field. Keep its identity for revocation only.
+    std::optional<int32_t> detached_focus;
+    // Present only after an in-place privacy transition. The live hint
+    // may be public even though the frozen reading is still private.
+    std::optional<bool> field_private;
+
+    void SuppressPersonalization() {
+      history = true;
+      reference = true;
+      learning = true;
+      ranking = true;
+    }
+
+    void Restore(const AiRestrictions& saved) {
+      history |= saved.history;
+      reference |= saved.reference;
+      surroundings |= saved.surroundings;
+      inference |= saved.inference;
+      learning |= saved.learning;
+      ranking |= saved.ranking;
+      detached_focus = saved.detached_focus;
+      field_private = saved.field_private;
+    }
+  };
+  AiRestrictions ai_restrictions_;
   // Compare only an explicit rejection with a final, same-reading commit.
   std::string nagamochi_rejected_key_;
   std::string nagamochi_rejected_value_;
@@ -354,6 +424,12 @@ class Session {
 
   void SetConfigInternal(std::shared_ptr<const mozc::config::Config> config,
                          bool immutable_snapshot);
+
+  void AdoptEnglishDictionary(const commands::Command& command);
+  // Not part of ImeContext. Undo restores its original dictionary, while
+  // subsequent typing after commit/cancel uses the newest publication.
+  std::shared_ptr<const config::Config> staged_english_dictionary_;
+  std::shared_ptr<const config::Config> suppressed_english_dictionary_;
 
   struct PassiveSuggestionSnapshot {
     commands::CandidateWindow candidate_window;
@@ -378,6 +454,8 @@ class Session {
     bool edited = false;
   };
   std::shared_ptr<mitsume::Worker> mitsume_worker_;
+  // Snapshot on configuration changes, never probe the filesystem per key.
+  bool mitsume_model_available_ = false;
   std::optional<PendingMitsume> pending_mitsume_;
   bool preceding_includes_preedit_ = false;
   // Edits away from the end and explicit reading holds may only prepare
@@ -386,7 +464,8 @@ class Session {
   bool CanUseMitsume(const commands::Input& input) const;
   std::optional<mitsume::Query> MitsumeQuery(
       const commands::Input& input) const;
-  bool MayUseLocalZenz(const commands::Input& input) const;
+  bool MayUseZenzForConversion(const commands::Input& input,
+                               bool forced = false) const;
   void InvalidateLocalWork();
   bool CurrentSuggestion(const ImeContext& source,
                          const commands::Input* event = nullptr) const;
@@ -401,6 +480,7 @@ class Session {
   bool DeferMitsumePreview(commands::Command* command);
   void ScheduleMitsumePreview(uint32_t delay_ms);
   uint32_t NextLiveDelay(uint32_t delay_ms) const;
+  void UpdateMitsumePermissions(const commands::Input& input);
   void DiscardMitsume();
   void UpdateCompositionDirection(const commands::Context& context);
   void TakeMitsume(const commands::Input& input,
@@ -600,11 +680,18 @@ class Session {
     bool proper_name_proxy_active = false;
     std::vector<ProtectedConversionSpan> protected_spans;
     std::vector<ZenzBaselineSegment> baseline_segments;
-    absl::Time issued_at;
+    // Queueing a delayed start does not spend any inference/polling budget.
+    std::chrono::steady_clock::time_point submitted_at{};
+    // Set before even an immediate submission, while the visible preedit
+    // snapshot is still being built. Zero means no hidden result.
+    uint32_t presentation_timeout_msec = 0;
     bool pending = false;
     bool submitted = false;
     // Snapshot manual invocation policy for asynchronous responses.
     bool forced = false;
+    bool allow_manual_alternatives = false;
+    // A pending response cannot retroactively opt out of strict validation.
+    bool require_strict_reading = false;
     bool uses_nagamochi_history = false;
     bool uses_reference_text = false;
     bool used_history_proxy = false;
@@ -616,6 +703,8 @@ class Session {
   uint32_t zenz_live_generation_ = 0;
   PendingZenzLiveCorrection pending_zenz_live_;
 
+  enum class ZenzOverride { kConversion, kPrediction };
+
   struct PendingZenzFeedback {
     enum class Action {
       kNone,
@@ -625,6 +714,7 @@ class Session {
 
     bool pending = false;
     Action action = Action::kNone;
+    ZenzOverride origin = ZenzOverride::kConversion;
     std::string key;
     std::string context_class;
     std::string value;
@@ -728,9 +818,11 @@ class Session {
 
   struct UndoEntry {
     uint64_t nagamochi_commit = 0;
+    AiRestrictions ai_restrictions;
     std::unique_ptr<ImeContext> context;
     std::optional<LiveConversionUndoState> live_conversion;
     bool revert_converter_on_undo = true;
+    bool candidate_writes_blocked = false;
   };
 
   // Undo stack. *begin is the oldest, and *back is the newest.
@@ -795,7 +887,24 @@ class Session {
   // it requires the argument id.
   bool SelectCandidate(mozc::commands::Command* command);
 
-  // Validate a visible conversion candidate before persisting a user pin.
+  // Manual candidate changes outlive this composition. A restricted
+  // event revokes write access until a fresh composition starts.
+  void ObserveCandidatePrivacy(const commands::Input& input);
+  bool CanEditCandidateData() const;
+  bool candidate_writes_blocked_ = false;
+
+  // IDs can be reused, including when returning to the same conversion.
+  // This generation is session-local and never restored by undo.
+  uint64_t candidate_page_generation_ = 0;
+#if defined(__linux__) && !defined(__ANDROID__) && !defined(OS_CHROMEOS)
+  // Row IDs are converter-local. Keep only the IDs in the last published
+  // suggestion, never the strings, a context clone or an Undo snapshot.
+  std::vector<int32_t> displayed_suggestion_ids_;
+  uint64_t NextCandidatePage();
+  void PublishSuggestionPage(commands::Command* command);
+  bool AcceptSuggestionClick(const commands::Input& input) const;
+#endif
+  bool MatchesCandidateAction(const mozc::commands::SessionCommand& action) const;
   bool UpdatePinnedCandidate(mozc::commands::Command* command, bool pin);
 
   // Calls EngineConverter::ConmmitHeadToFocusedSegments()
@@ -944,7 +1053,8 @@ class Session {
       mozc::commands::Command* command);
   bool MaybeScheduleZenzLiveCorrection(
       mozc::commands::Command* command, bool forced = false,
-      bool bypass_automatic_feedback = false);
+      bool bypass_automatic_feedback = false,
+      uint32_t presentation_timeout_msec = 0);
   bool ForceZenzLiveCorrection(
       mozc::commands::Command* command,
       bool bypass_automatic_feedback = false);
@@ -971,10 +1081,13 @@ class Session {
   bool OutputZenzLiveCorrection(
       absl::string_view value,
       mozc::commands::Command* command);
+  bool AllowManualConversionAlternatives(const commands::Input& input) const;
   bool RevertZenzLiveCorrectionToNormalConversion(
       mozc::commands::Command* command, bool record_rejection = true);
   bool BlockVisibleZenzCorrection(mozc::commands::Command* command);
-  bool CommitZenzLiveCorrectionResult(mozc::commands::Command* command);
+  enum class ZenzCommitOrigin { kSubmit, kBeforeInput };
+  bool CommitZenzLiveCorrectionResult(mozc::commands::Command* command,
+                                      ZenzCommitOrigin origin);
 
   std::string BuildZenzFeedbackContextClass(
       absl::string_view left_context) const;
@@ -1002,8 +1115,10 @@ class Session {
       const mozc::commands::Command& command,
       absl::string_view reason);
   void ConfirmPendingDirectCommitLearning(absl::string_view reason);
+  enum class DirectRollback { kApplicationEdit, kUndo, kCancelLearning };
   void DiscardPendingDirectCommitLearning(
-      absl::string_view reason, bool force_rollback = false);
+      absl::string_view reason,
+      DirectRollback mode = DirectRollback::kApplicationEdit);
   void HandlePendingDirectCommitLearningForKeyEvent(
       const mozc::commands::KeyEvent& key);
   void HandlePendingDirectCommitLearningForSessionCommand(
@@ -1020,8 +1135,11 @@ class Session {
       absl::string_view context_class,
       absl::string_view value,
       absl::string_view reason,
-      bool require_final_committed_key_match);
-  void SetPendingZenzFeedbackRejected(absl::string_view reason);
+      bool require_final_committed_key_match,
+      ZenzOverride origin = ZenzOverride::kConversion);
+  void SetPendingZenzFeedbackRejected(
+      absl::string_view reason,
+      ZenzOverride origin = ZenzOverride::kConversion);
   void ObservePendingZenzFeedbackCommittedResult(
       const mozc::commands::Command& command,
       absl::string_view reason);
@@ -1096,7 +1214,7 @@ class Session {
   void UpdateTime();
 
   // update preferences only affecting this session.
-  void UpdatePreferences(mozc::commands::Command* command);
+  void UpdatePreferences(const mozc::commands::Command* command);
 
   // Modify input of SendKey, TestSendKey, and SendCommand.
   void TransformInput(mozc::commands::Input* input);

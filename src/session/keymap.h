@@ -236,7 +236,8 @@ class KeyMap {
                CommandSequence command_sequence, std::string key_name);
 
   void AppendNamedBindings(CommandsType command,
-                           std::vector<NamedBinding>* bindings) const;
+                           std::vector<NamedBinding>* bindings,
+                           bool single_command_only = false) const;
 
   bool HasBinding(KeyInformation key) const;
 
@@ -290,6 +291,11 @@ class KeyMapManager {
 
   bool GetCommandPrediction(const commands::KeyEvent& key_event,
                             ConversionState::Commands* command) const;
+
+  // Only single actions are suitable for guidance about separate, explicit
+  // space and reconversion bindings. A macro can also edit the document.
+  std::vector<std::string> GetSinglePrecompositionBindings(
+      PrecompositionState::Commands command) const;
 
   // Returns the effective user-visible key names bound to |command|.
   // Prediction bindings include Conversion fallback rules that are not
@@ -582,10 +588,17 @@ bool KeyMap<T>::AddRule(const commands::KeyEvent& key_event,
 
 template <typename T>
 void KeyMap<T>::AppendNamedBindings(
-    CommandsType command, std::vector<NamedBinding>* bindings) const {
+    CommandsType command, std::vector<NamedBinding>* bindings,
+    bool single_command_only) const {
   for (const auto& [key, bound_command] : keymap_) {
     if (bound_command != command) {
       continue;
+    }
+    if (single_command_only) {
+      const auto sequence = sequence_keymap_.find(key);
+      if (sequence == sequence_keymap_.end() || sequence->second.size() != 1) {
+        continue;
+      }
     }
     const auto name_it = key_name_map_.find(key);
     if (name_it != key_name_map_.end() && !name_it->second.empty()) {

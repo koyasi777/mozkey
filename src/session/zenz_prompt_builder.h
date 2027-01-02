@@ -22,6 +22,9 @@ class ZenzPromptBuilder {
  public:
   ZenzPromptBuilder() = default;
 
+  // Reading conversion and both Build overloads return empty on an empty
+  // reading, invalid UTF-8, an ASCII control or a Zenz protocol marker.
+  // Callers must skip model submission on an empty result.
   std::string HiraganaToKatakana(absl::string_view input) const;
 
   std::string Build(absl::string_view left_context,
@@ -33,7 +36,6 @@ class ZenzPromptBuilder {
   static bool DecodeOneUtf8(absl::string_view input, size_t* index,
                             char32_t* codepoint);
   static void AppendUtf8(char32_t codepoint, std::string* output);
-  static bool IsZenzControlCodepoint(char32_t codepoint);
   static bool IsUnsafeControlCodepoint(char32_t codepoint);
   static std::string SanitizeConditionText(absl::string_view input,
                                            size_t max_chars);

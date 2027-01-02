@@ -43,6 +43,7 @@
 #include "absl/time/time.h"
 #include "absl/types/span.h"
 #include "composer/table.h"
+#include "dictionary/english_dictionary_manager.h"
 #include "engine/engine_interface.h"
 #include "mitsume/worker.h"
 #include "protocol/commands.pb.h"
@@ -94,6 +95,7 @@ class SessionHandler {
   void SetAllowedEngineReloadPaths(absl::Span<const absl::string_view> paths);
 
  private:
+  friend class EnglishDictionarySessionTestPeer;
   friend class EngineReloadAccessorTestPeer;
   friend class KeyMapManagerAccessorTestPeer;
 
@@ -112,6 +114,7 @@ class SessionHandler {
   // Syncs internal data to local file system and wait for finish.
   bool SyncData(commands::Command* command);
   void ClearNagamochiHistory();
+  void ClearZenzSessionFeedback();
   bool ClearUserHistory(commands::Command* command);
   bool ClearUserPrediction(commands::Command* command);
   bool ClearUnusedUserPrediction(commands::Command* command);
@@ -126,12 +129,20 @@ class SessionHandler {
   bool CompareAndSetConfig(commands::Command* command);
   // Updates all the sessions by UpdateSessions() with given |request|.
   bool SetRequest(commands::Command* command);
+  enum class SessionUpdate { kIfChanged, kInitialize, kReload };
+  // Request privacy applies at the point of use, without changing the
+  // shared settings or the dictionary manager's published snapshot.
+  std::shared_ptr<const config::Config> EnglishDictionarySnapshot() const;
+  void PrepareEnglishDictionary(session::Session& session,
+                                const commands::Input& input) const;
   // Update sessions when config or request changes. Force initialization for
   // new sessions and preserve the explicit reload path's refresh semantics.
   // Does not reload dictionary/history data.
   void UpdateSessions(
       std::unique_ptr<const commands::Request> request = nullptr,
-      bool force = false);
+      SessionUpdate update = SessionUpdate::kIfChanged,
+      session::Session* created = nullptr,
+      bool private_request = false);
 
   bool Cleanup(commands::Command* command);
   bool ImportUserDictionary(commands::Command* command);
@@ -149,7 +160,16 @@ class SessionHandler {
   SessionID CreateNewSessionID();
   bool DeleteSessionID(SessionID id);
 
+  // The manager only publishes a runtime view. config_ always refers to
+  // ConfigHandler's persistent settings for UI, CAS, and policy decisions.
+  dictionary::EnglishDictionaryManager english_dictionary_manager_;
   std::shared_ptr<mitsume::Worker> mitsume_worker_;
+  // A model-only reset may leave the serialized Request unchanged. A new
+  // public SET_REQUEST can prepare again without changing session policy.
+  bool mitsume_setup_revoked_ = false;
+#ifdef MOZKEY_LINUX_SESSION_FEEDBACK
+  session::ZenzFeedbackStore::Profile feedback_profile_;
+#endif
   std::unique_ptr<SessionMap> session_map_;
 #ifndef MOZC_DISABLE_SESSION_WATCHDOG
   std::optional<SessionWatchDog> session_watch_dog_;

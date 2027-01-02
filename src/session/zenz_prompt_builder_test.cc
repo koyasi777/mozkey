@@ -20,6 +20,33 @@ constexpr char kZenzStyleBegin[] = "\xEE\xB8\x85";         // U+EE05
 constexpr char kZenzSettingsBegin[] = "\xEE\xB8\x86";      // U+EE06
 constexpr char kZenzRightContextBegin[] = "\xEE\xB8\x87";  // U+EE07
 
+TEST(ZenzPromptBuilderTest, RejectsReservedReadingWithoutChangingItsMeaning) {
+  const ZenzPromptBuilder builder;
+  ZenzPromptOptions options;
+  options.left_context = "前";
+  options.right_context = "後";
+  for (const char* marker : {"\uEE00", "\uEE01", "\uEE02", "\uEE03",
+                             "\uEE04", "\uEE05", "\uEE06", "\uEE07",
+                             "\uEE08", "\uEE09", "\uEE0A", "\uEE0B",
+                             "\uEE0C", "\uEE0D", "\uEE0E", "\uEE0F"}) {
+    const std::string reading = std::string("か") + marker + "な";
+    EXPECT_TRUE(builder.Build(reading, options).empty());
+    EXPECT_TRUE(builder.Build("前", reading).empty());
+  }
+  EXPECT_EQ(builder.Build("か\uEDFFな\uEE10", options),
+            std::string(kZenzContextBegin) + "前" + kZenzRightContextBegin +
+                "後" + kZenzReadingBegin + "カ\uEDFFナ\uEE10" + kZenzOutputBegin);
+}
+
+TEST(ZenzPromptBuilderTest, RejectsEmptyOrInvalidReading) {
+  const ZenzPromptBuilder builder;
+  for (const std::string& reading :
+       {std::string(), std::string("か\0な", 7), std::string("か\xff"),
+        std::string("\xc0\xaf"), std::string("か\nな")}) {
+    EXPECT_TRUE(builder.Build("前", reading).empty());
+  }
+}
+
 TEST(ZenzPromptBuilderCharacterizationTest,
      PreservesCurrentConditionFieldOrdering) {
   ZenzPromptOptions options;
@@ -77,6 +104,16 @@ TEST(ZenzPromptBuilderCharacterizationTest,
           kZenzReadingBegin + "reading" +
           kZenzOutputBegin,
       builder.Build("reading", options));
+}
+
+TEST(ZenzPromptBuilderCharacterizationTest, ReservesOnlyZenzProtocolRange) {
+  ZenzPromptOptions options;
+  options.left_context =
+      "\uEDFF\uEE00\uEE01\uEE02\uEE03\uEE04\uEE05\uEE06\uEE07"
+      "\uEE08\uEE09\uEE0A\uEE0B\uEE0C\uEE0D\uEE0E\uEE0F\uEE10";
+  EXPECT_EQ(ZenzPromptBuilder().Build("reading", options),
+            std::string(kZenzContextBegin) + "\uEDFF\uEE10" +
+                kZenzReadingBegin + "reading" + kZenzOutputBegin);
 }
 
 TEST(ZenzPromptBuilderCharacterizationTest,

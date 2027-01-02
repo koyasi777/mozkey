@@ -36,6 +36,47 @@
 namespace mozc::session {
 namespace {
 
+TEST(ZenzOutputValidatorTest, RejectsEntireZenzProtocolRange) {
+  const ZenzOutputValidator validator;
+  ZenzValidationInput input;
+  input.key = "そうぞうりょく";
+  input.mozc_value = "想像力";
+  // Check each marker in isolation. A second, known marker in the same
+  // model response would mask missing coverage of the first one.
+  for (const char* marker : {"\uEE00", "\uEE01", "\uEE02", "\uEE03",
+                             "\uEE04", "\uEE05", "\uEE06", "\uEE07",
+                             "\uEE08", "\uEE09", "\uEE0A", "\uEE0B",
+                             "\uEE0C", "\uEE0D", "\uEE0E", "\uEE0F"}) {
+    input.zenz_value = std::string("創造") + marker + "力";
+    const auto candidate = validator.ValidateCandidateText(input);
+    EXPECT_FALSE(candidate.accept);
+    EXPECT_EQ(candidate.reason, "special_token");
+    EXPECT_FALSE(validator.Validate(input).accept);
+  }
+  for (const char* neighbor : {"\uEDFF", "\uEE10"}) {
+    input.zenz_value = std::string("創造") + neighbor + "力";
+    EXPECT_NE(validator.ValidateCandidateText(input).reason, "special_token");
+  }
+}
+
+TEST(ZenzOutputValidatorTest, CandidateTextDoesNotAuthorizeSyntheticInsertion) {
+  ZenzOutputValidator validator;
+  ZenzValidationInput input;
+  input.key = "そうぞうりょく";
+  input.mozc_value = "想像力";
+  input.zenz_value = "創造力";
+  input.allow_synthetic_candidate = false;
+  const auto existing = validator.ValidateCandidateText(input);
+  EXPECT_TRUE(existing.accept);
+  EXPECT_FALSE(existing.synthetic);
+  const auto synthetic = validator.Validate(input);
+  EXPECT_FALSE(synthetic.accept);
+  EXPECT_EQ(synthetic.reason, "synthetic_disabled");
+  input.zenz_value = "創造力🙂";
+  EXPECT_FALSE(validator.ValidateCandidateText(input).accept);
+  EXPECT_FALSE(validator.Validate(input).accept);
+}
+
 TEST(ZenzOutputValidatorTest, StrictReadingRejectsPartialSuffix) {
   const auto result = ZenzOutputValidator::ValidateReadingPreservation(
       "いっしょにいって", "いっしょにいって", "いって");

@@ -22,6 +22,9 @@
 #include "zenz/zenz_unix_socket_path.h"
 #include "zenz/zenz_wire_protocol.h"
 #include "zenz_scorer/posix_server.h"
+#if defined(__linux__) && !defined(__ANDROID__)
+#include "session/zenz_connected_socket_test_peer.h"
+#endif
 
 namespace mozc {
 namespace session {
@@ -61,6 +64,12 @@ class ScopedTestEndpoint final {
 // login session or installed IME is modified.  Tests using this fixture run
 // serially, as regular GoogleTest cases do by default.
 #if defined(__linux__)
+#if defined(MOZKEY_LINUX_NAGAMOCHI)
+constexpr char kExpectedEndpoint[] = "/scorer-v2.sock";
+#else
+constexpr char kExpectedEndpoint[] = "/scorer.sock";
+#endif
+
 class ScopedXdgRuntimeDir final {
  public:
   explicit ScopedXdgRuntimeDir(const char* value) {
@@ -106,7 +115,7 @@ class ScopedSyntheticRuntimeRoot final {
       return;
     }
     const std::string child = path_ + "/mozkey-zenz";
-    ::unlink((child + "/scorer.sock").c_str());
+    ::unlink((child + kExpectedEndpoint).c_str());
     ::unlink((child + "/scorer.lock").c_str());
     ::rmdir(child.c_str());
     ::rmdir(path_.c_str());
@@ -133,6 +142,93 @@ ZenzLiveRequest SyntheticRequest(uint32_t generation,
   request.issued_at = absl::Now();
   return request;
 }
+
+#if defined(__linux__) && !defined(__ANDROID__)
+TEST(ZenzPosixServerClientIntegrationTest, RejectsUnsendableFrameBeforeLaunch) {
+  ScopedTestEndpoint endpoint;
+  int launches = 0;
+  ZenzUnixSocketClient client(endpoint.socket_path(), [&] {
+    ++launches;
+    return false;
+  });
+  auto request = SyntheticRequest(7, "");
+  EXPECT_EQ(client.Convert(request).debug, "empty_prompt");
+  request.prompt.assign(zenz::kPosixMaxPromptBytes + 1, 'a');
+  EXPECT_EQ(client.Convert(request).debug, "prompt_too_large");
+  request.prompt = "prefix";
+  request.prepare_history = true;
+  EXPECT_EQ(client.Convert(request).debug, "invalid_prepare_scope");
+  EXPECT_EQ(launches, 0);
+}
+
+TEST(ZenzPosixServerClientIntegrationTest, ConnectedFramesPreserveScopeAndBudget) {
+  ScopedTestEndpoint endpoint;
+  ZenzUnixSocketClient client(endpoint.socket_path());
+  int calls = 0;
+  zenz_scorer::PosixZenzScorerServer server(
+      endpoint.socket_path(), [&](const zenz_scorer::PosixZenzRequest& req) {
+        ++calls;
+        EXPECT_EQ(req.prompt.size(), zenz::kPosixMaxPromptBytes);
+        EXPECT_EQ(req.generation, 9);
+        EXPECT_GT(req.timeout_msec, 0);
+        EXPECT_LE(req.timeout_msec, 180);
+        EXPECT_EQ(req.history_scope, nagamochi::kDesktop ? 42 : 0);
+        EXPECT_EQ(req.prepare_history, nagamochi::kDesktop);
+        return zenz_scorer::PosixZenzResponse{zenz::kZenzWireStatusOk, 0,
+                                              "完了", ""};
+      });
+  auto request = SyntheticRequest(9, std::string(zenz::kPosixMaxPromptBytes, 'x'));
+  request.timeout_msec = 180;
+  request.history_scope = 42;
+  request.prepare_history = nagamochi::kDesktop;
+  auto result = ConnectedSocketTestPeer::Run(client, server, request);
+  EXPECT_TRUE(result.ok) << result.debug;
+  EXPECT_EQ(result.value, "完了");
+  EXPECT_EQ(result.generation, 9);
+  request.adoption_deadline = std::chrono::steady_clock::now();
+  result = ConnectedSocketTestPeer::Run(client, server, request);
+  EXPECT_TRUE(result.timeout);
+  EXPECT_EQ(calls, 1);
+}
+
+TEST(ZenzPosixServerClientIntegrationTest, TimedOutQueueEntrySkipsInference) {
+  ScopedTestEndpoint endpoint;
+  ASSERT_FALSE(endpoint.directory().empty());
+  int calls = 0;
+  zenz_scorer::PosixZenzScorerServer server(
+      endpoint.socket_path(),
+      [&](const zenz_scorer::PosixZenzRequest& request) {
+        ++calls;
+        zenz_scorer::PosixZenzResponse response;
+        response.status = zenz::kZenzWireStatusOk;
+        response.value = "mock:" + request.prompt;
+        return response;
+      });
+  std::string error;
+  ASSERT_TRUE(server.Start(&error)) << error;
+  ZenzUnixSocketClient client(endpoint.socket_path());
+  // Do not accept until the real client has timed out and closed its fd.
+  // No sleep or synchronization with a mock backend is needed.
+  auto stale = SyntheticRequest(51, "expired");
+  stale.timeout_msec = 180;
+  const auto expired = client.Convert(stale);
+  EXPECT_FALSE(expired.ok);
+  ASSERT_TRUE(expired.timeout) << expired.debug;
+  ASSERT_TRUE(server.ServeOne(2000, &error)) << error;
+  EXPECT_EQ(calls, 0);
+  bool served = false;
+  std::thread worker([&] { served = server.ServeOne(2000, &error); });
+  auto fresh = SyntheticRequest(52, "current");
+  fresh.timeout_msec = 180;
+  const auto next = client.Convert(fresh);
+  worker.join();
+  EXPECT_TRUE(served) << error;
+  EXPECT_TRUE(next.ok) << next.debug;
+  EXPECT_EQ(next.generation, 52);
+  EXPECT_EQ(next.value, "mock:current");
+  EXPECT_EQ(calls, 1);
+}
+#endif
 
 TEST(ZenzPosixServerClientIntegrationTest, ExchangesTwoIndependentRequests) {
   ScopedTestEndpoint endpoint;
@@ -315,9 +411,14 @@ TEST(ZenzPosixServerClientIntegrationTest, NoBackendReturnsProtocolError) {
 }
 
 #if defined(__linux__) && !defined(__ANDROID__)
-// The production factory must reach the same endpoint as the scorer, rather
-// than returning the Windows named-pipe fallback on desktop Linux.
-TEST(ZenzPosixServerClientIntegrationTest, LinuxFactoryConnectsToRunningScorer) {
+// Only v1 includes an empty left-context marker in a stand-alone query.
+constexpr const char* kRealModelPrompt =
+    zenz::kZenzWireVersion == 1 ? "\uEE02\uEE00キョウハイイテンキデス\uEE01"
+                                : "\uEE00キョウハイイテンキデス\uEE01";
+
+// Even a legitimate protocol implementation in this process is not the
+// installed scorer. No user prompt may be transmitted to the wrong image.
+TEST(ZenzPosixServerClientIntegrationTest, LinuxFactoryRequiresInstalledScorer) {
   ScopedSyntheticRuntimeRoot root;
   ASSERT_FALSE(root.path().empty());
   ScopedXdgRuntimeDir environment(root.path().c_str());
@@ -325,8 +426,10 @@ TEST(ZenzPosixServerClientIntegrationTest, LinuxFactoryConnectsToRunningScorer) 
   const std::string socket_path = zenz::GetZenzUnixSocketPath();
   ASSERT_FALSE(socket_path.empty());
 
+  bool handler_called = false;
   zenz_scorer::PosixZenzScorerServer server(
       socket_path, [&](const zenz_scorer::PosixZenzRequest& request) {
+        handler_called = true;
         zenz_scorer::PosixZenzResponse response;
         response.status = zenz::kZenzWireStatusOk;
         response.value = "factory:" + request.prompt;
@@ -345,10 +448,14 @@ TEST(ZenzPosixServerClientIntegrationTest, LinuxFactoryConnectsToRunningScorer) 
       client->Convert(SyntheticRequest(131, "production factory test"));
   worker.join();
 
-  EXPECT_TRUE(served) << serve_error;
-  EXPECT_TRUE(response.ok) << response.debug;
+  // A rejected connection is recoverable. ServeOne keeps the server alive.
+  EXPECT_TRUE(served);
+  EXPECT_FALSE(handler_called);
+  EXPECT_EQ(serve_error, "request_header_read_failed");
+  EXPECT_FALSE(response.ok);
+  EXPECT_EQ(response.debug, "socket_peer_untrusted");
   EXPECT_EQ(response.generation, 131);
-  EXPECT_EQ(response.value, "factory:production factory test");
+  EXPECT_TRUE(response.value.empty());
 }
 
 TEST(ZenzPosixServerClientIntegrationTest, LinuxFactoryMissingXdgFailsClosed) {
@@ -404,8 +511,7 @@ TEST(ZenzPosixServerClientIntegrationTest, LinuxFactoryRealGgufOptIn) {
   ASSERT_NE(client, nullptr);
   ASSERT_TRUE(client->IsAvailable());
 
-  ZenzLiveRequest request =
-      SyntheticRequest(151, "\uEE02\uEE00キョウハイイテンキデス\uEE01");
+  ZenzLiveRequest request = SyntheticRequest(151, kRealModelPrompt);
   request.key = "きょうはいいてんきです";
   request.timeout_msec = 30000;
   request.max_output_chars = 96;
@@ -416,6 +522,55 @@ TEST(ZenzPosixServerClientIntegrationTest, LinuxFactoryRealGgufOptIn) {
   EXPECT_EQ(response.key, request.key);
   EXPECT_EQ(response.value, "今日はいい天気です");
   std::cout << "FACTORY_REAL_MODEL_OUTPUT=" << response.value << '\n';
+}
+
+// Exercise two independent generations in one private test profile. A
+// timed-out request must not be retried or credited to later input. The
+// observation between generations is outside both conversion deadlines.
+TEST(ZenzPosixServerClientIntegrationTest, LinuxFactoryNextInputOptIn) {
+  const char* enabled = ::getenv("MOZKEY_NEXT_INPUT_REAL_TEST");
+  if (enabled == nullptr || std::string(enabled) != "1") {
+    GTEST_SKIP() << "Requires an isolated packaged runtime";
+  }
+  const auto socket_path = zenz::GetZenzUnixSocketPath();
+  ASSERT_FALSE(socket_path.empty());
+  ASSERT_NE(::access(socket_path.c_str(), F_OK), 0);
+  auto client = CreateZenzClient();
+  ASSERT_NE(client, nullptr);
+  using Clock = std::chrono::steady_clock;
+  auto first = SyntheticRequest(301, "\uEE00アメ\uEE01");
+  first.key = "あめ";
+  first.timeout_msec = 180;
+  const auto start = Clock::now();
+  first.adoption_deadline = start + std::chrono::seconds(3);
+  const auto cold = client->Convert(first);
+  ASSERT_EQ(cold.generation, 301);
+  EXPECT_EQ(cold.key, first.key);
+  if (!cold.ok) {
+    EXPECT_TRUE(cold.timeout) << cold.debug;
+    EXPECT_TRUE(cold.value.empty());
+  }
+  std::cout << "COLD_OK=" << cold.ok << " TIMEOUT=" << cold.timeout
+            << " ELAPSED_MS=" << std::chrono::duration_cast<std::chrono::milliseconds>(
+                   Clock::now() - start).count() << std::endl;
+  while (::access(socket_path.c_str(), F_OK) != 0 &&
+         Clock::now() - start < std::chrono::seconds(90)) {
+    std::this_thread::sleep_for(std::chrono::milliseconds(100));
+  }
+  ASSERT_EQ(::access(socket_path.c_str(), F_OK), 0);
+  std::cout << "SOCKET_READY_MS="
+            << std::chrono::duration_cast<std::chrono::milliseconds>(
+                   Clock::now() - start).count() << std::endl;
+  auto next = SyntheticRequest(302, "\uEE00エキ\uEE01");
+  next.key = "えき";
+  next.timeout_msec = 30000;  // Diagnostics only, like LinuxFactoryRealGgufOptIn.
+  const auto result = client->Convert(next);
+  ASSERT_TRUE(result.ok) << result.debug;
+  EXPECT_FALSE(result.timeout);
+  EXPECT_EQ(result.generation, 302);
+  EXPECT_EQ(result.key, next.key);
+  EXPECT_EQ(result.value, "駅");
+  std::cout << "NEXT_INPUT=" << result.value << std::endl;
 }
 
 // Opt-in-only Stage4f proof: the client is constructed with the same Linux
@@ -440,8 +595,7 @@ TEST(ZenzPosixServerClientIntegrationTest,
   ASSERT_NE(client, nullptr);
   ASSERT_TRUE(client->IsAvailable());
 
-  ZenzLiveRequest request =
-      SyntheticRequest(201, "\uEE02\uEE00キョウハイイテンキデス\uEE01");
+  ZenzLiveRequest request = SyntheticRequest(201, kRealModelPrompt);
   request.key = "きょうはいいてんきです";
   request.timeout_msec = 30000;
   request.max_output_chars = 96;
@@ -478,7 +632,7 @@ TEST(ZenzPosixServerClientIntegrationTest, LinuxXdgEndpointRoundTrip) {
   ASSERT_TRUE(environment.ok());
 
   const std::string socket_path = zenz::GetZenzUnixSocketPath();
-  ASSERT_EQ(socket_path, root.path() + "/mozkey-zenz/scorer.sock");
+  ASSERT_EQ(socket_path, root.path() + "/mozkey-zenz" + kExpectedEndpoint);
   ASSERT_EQ(zenz::GetZenzUnixSocketDirectory(), root.path() + "/mozkey-zenz");
 
   std::atomic<int> backend_calls{0};

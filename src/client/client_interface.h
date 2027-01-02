@@ -105,6 +105,10 @@ class ClientInterface {
   // if session id is invalid, re-issue a valid sssion id.
   virtual bool EnsureSession() = 0;
 
+  // A selection edit timed out. The client owns retirement of the old
+  // session. Keep the transport until the next independent input.
+  virtual bool IsRetiringSession() const { return false; }
+
   // Checks protocol/product version.
   // If a  new version is available, restart the server.
   // return true the server is available.
@@ -167,6 +171,9 @@ class ClientInterface {
 
   // Clear history data
   virtual bool ClearNagamochiHistory() = 0;
+  virtual bool ClearZenzSessionFeedback() = 0;
+  virtual bool ClearZenzSessionObservations() = 0;
+  virtual bool ClearLinuxProfileFeedback() { return false; }
   virtual bool ClearUserHistory() = 0;
   virtual bool ClearUserPrediction() = 0;
   virtual bool ClearUnusedUserPrediction() = 0;

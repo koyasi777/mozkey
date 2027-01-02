@@ -72,6 +72,8 @@
 #include "mitsume/nano_win.h"
 #elif defined(__APPLE__) && TARGET_OS_OSX
 #include "mitsume/nano_mac.h"
+#elif defined(__linux__) && !defined(__ANDROID__) && !defined(OS_CHROMEOS)
+#include "mitsume/nano_linux.h"
 #endif
 
 #ifndef MOZC_DISABLE_SESSION_WATCHDOG
@@ -137,6 +139,22 @@ bool IsApplicationAlive(const session::Session* session) {
   return true;
 }
 
+// EngineConverter::MaybeFillConfig starts with the session snapshot for
+// command candidates (e.g. incognito). Its rows can be merged and its links
+// can predate a removal. Keep the command change without exporting either.
+void RestoreEnglishSettings(const config::Config& saved, commands::Output* out) {
+  if (!out->has_config() ||
+      (saved.english_dictionary_sources().empty() &&
+       out->config().english_dictionary_sources().empty())) {
+    return;
+  }
+  auto* pending = out->mutable_config();
+  pending->mutable_english_input_exceptions()->CopyFrom(
+      saved.english_input_exceptions());
+  pending->mutable_english_dictionary_sources()->CopyFrom(
+      saved.english_dictionary_sources());
+}
+
 // The dedicated socket accepts only the two explicitly populated fields in
 // DictionaryCostLookupRequest, enclosed in a dictionary-cost Input. Rebuild
 // the allowlisted message rather than forwarding any client-supplied fields.
@@ -174,6 +192,25 @@ bool ParseDictionaryCostRequest(absl::string_view serialized,
   // fields and all other populated fields must not cross this boundary.
   return input.SerializeAsString() == allowed->SerializeAsString();
 }
+bool AllowsModelStartup(const commands::Input& input) {
+  return !input.request().is_incognito_mode() &&
+         !input.context().is_private_input() &&
+         input.context().input_field_type() == commands::Context::NORMAL;
+}
+
+mitsume::Model ConfiguredModel(const config::Config& cfg) {
+  return cfg.mitsume_model() == config::Config::MITSUME_MEDIUM
+             ? mitsume::Model::kMedium
+             : mitsume::Model::kNano;
+}
+
+bool AllowMitsumePreparation(const config::Config& cfg,
+                              const commands::Request& request) {
+  return !request.is_incognito_mode() && cfg.use_mitsume_unified_ranking() &&
+         !cfg.use_auto_conversion() && !cfg.incognito_mode() &&
+         !cfg.presentation_mode() &&
+         cfg.history_learning_level() == config::Config::DEFAULT_HISTORY;
+}
 }  // namespace
 
 SessionHandler::SessionHandler(std::unique_ptr<EngineInterface> engine)
@@ -186,6 +223,7 @@ SessionHandler::SessionHandler(std::unique_ptr<EngineInterface> engine)
   table_manager_ = std::make_unique<composer::TableManager>();
   request_ = std::make_shared<commands::Request>();
   config_ = config::ConfigHandler::GetSharedConfig();
+  english_dictionary_manager_.SetConfig(config_);
   key_map_manager_ = std::make_shared<keymap::KeyMapManager>(*config_);
   // Match upstream policy: desktop reload paths are denied by default.
   if constexpr (port::IsAndroid() || port::IsIos()) {
@@ -209,7 +247,8 @@ SessionHandler::SessionHandler(std::unique_ptr<EngineInterface> engine)
   // Allow [2..128] sessions.
   max_session_size_ = std::clamp(absl::GetFlag(FLAGS_max_session_size), 2, 128);
   session_map_ = std::make_unique<SessionMap>(max_session_size_);
-#if defined(_WIN32) || (defined(__APPLE__) && TARGET_OS_OSX)
+#if defined(_WIN32) || (defined(__APPLE__) && TARGET_OS_OSX) || \
+    (defined(__linux__) && !defined(__ANDROID__) && !defined(OS_CHROMEOS))
   mitsume_worker_ = mitsume::MakeMitsumeWorker();
 #endif
 
@@ -240,17 +279,102 @@ void SessionHandler::SetAllowedEngineReloadPaths(
   }
 }
 
+std::shared_ptr<const config::Config>
+SessionHandler::EnglishDictionarySnapshot() const {
+  if (request_->is_incognito_mode()) return config_;
+  return english_dictionary_manager_.GetSnapshot();
+}
+
+void SessionHandler::PrepareEnglishDictionary(
+    session::Session& session, const commands::Input& input) const {
+  // On Linux field hints are delivered per event, independently of the
+  // shared Request. Never publish a private client's rules to other clients.
+  const auto& field = input.context();
+  if (port::IsLinux() &&
+      (field.is_private_input() ||
+       (input.type() == commands::Input::SEND_COMMAND &&
+        input.command().type() == commands::SessionCommand::RESTRICT_COMPOSITION) ||
+       field.input_field_type() != commands::Context::NORMAL ||
+       input.config().incognito_mode() || input.config().presentation_mode())) {
+    session.WithholdEnglishDictionary(config_);
+    return;
+  }
+  if (!config_->english_dictionary_sources().empty()) {
+    session.StageEnglishDictionary(EnglishDictionarySnapshot());
+  }
+}
+
 void SessionHandler::UpdateSessions(
-    std::unique_ptr<const commands::Request> request, bool force) {
+    std::unique_ptr<const commands::Request> request, SessionUpdate update,
+    session::Session* created, bool private_request) {
   std::shared_ptr<const config::Config> current_config =
       config::ConfigHandler::GetSharedConfig();
 
   const bool is_config_updated = current_config != config_;
-  if (!is_config_updated && !request && !force) {
+  if (!is_config_updated && !request && update == SessionUpdate::kIfChanged) {
     return;
   }
-  if (mitsume_worker_) {
-    mitsume_worker_->Reset();
+  // Link edits (including removing the final file) use the same composition
+  // boundary as a file notification. Never defer a concurrent policy change.
+  bool links_only = false;
+  const bool linked = !config_->english_dictionary_sources().empty() ||
+                      !current_config->english_dictionary_sources().empty();
+  if (is_config_updated && linked) {
+    config::Config projected = *config_;
+    projected.mutable_english_dictionary_sources()->CopyFrom(
+        current_config->english_dictionary_sources());
+    links_only = !config::ConfigHandler::RequiresDisplayRefresh(
+        projected, *current_config);
+  }
+  // Preserve the original creation path for profiles without links. A
+  // composition may still be using a file removed since its first key.
+  bool pinned = linked;
+  if (created && !pinned) {
+    for (const auto& element : *session_map_) {
+      if (element.value &&
+          element.value->context().GetConfig().english_dictionary_sources_size() > 0) {
+        pinned = true;
+        break;
+      }
+    }
+  }
+  const bool refresh_all = (is_config_updated && !links_only) || request ||
+                           update == SessionUpdate::kReload ||
+                           (created && !pinned);
+  // A Linux client reconnects on field resets, then resends its Request.
+  // Invalidate outstanding tickets through the session setters below, but
+  // keep the model process warm across an unchanged client initialization.
+  // A private setup veto can be carried solely by Context, outside the
+  // serialized Request. Always revoke the previous preparation in that case.
+  // A normal setup after a Context-only veto is not a warm reconnect.
+  // Remember just that preparation was revoked, never the field attributes.
+  // Consume the transition once, even when the new config forbids startup.
+  bool resume_preparation = false;
+  if (port::IsLinux() && request && mitsume_worker_) {
+    resume_preparation = mitsume_setup_revoked_ && !private_request;
+    mitsume_setup_revoked_ = private_request;
+  }
+  if (mitsume_worker_ && refresh_all &&
+      (!port::IsLinux() || private_request || resume_preparation ||
+       is_config_updated ||
+       update == SessionUpdate::kReload ||
+       (request && request->SerializeAsString() != request_->SerializeAsString()))) {
+    // Linux clients send their rendering capabilities before composing.
+    // On that reset or an explicit model change, overlap model startup with
+    // the time before the first keystroke. Never infer or inspect input here.
+    // An unchanged reconnect must not keep the process alive indefinitely.
+    const auto& cfg = *current_config;
+    const bool selected = !config_->use_mitsume_unified_ranking() ||
+                          cfg.mitsume_model() != config_->mitsume_model();
+    const auto model = ConfiguredModel(cfg);
+    if (port::IsLinux() && !private_request && session_map_->Size() > 0 &&
+        (request || (is_config_updated && selected)) &&
+        AllowMitsumePreparation(cfg, request ? *request : *request_) &&
+        mitsume_worker_->IsModelAvailable(model)) {
+      mitsume_worker_->ResetAndPrepare(model);
+    } else {
+      mitsume_worker_->Reset();
+    }
   }
   const bool is_key_manager_updated =
       is_config_updated &&
@@ -260,8 +384,11 @@ void SessionHandler::UpdateSessions(
   if (is_config_updated) {
     engine_->ApplyConfig(*config_, *current_config);
     config_ = current_config;
+    english_dictionary_manager_.SetConfig(config_);
   }
 
+  const bool entering_incognito = request && request->is_incognito_mode() &&
+                                  !request_->is_incognito_mode();
   if (request) {
     request_ = std::move(request);
   }
@@ -273,13 +400,38 @@ void SessionHandler::UpdateSessions(
   std::shared_ptr<const composer::Table> table =
       table_manager_->GetTable(*request_, *config_);
 
+  const auto snapshot = EnglishDictionarySnapshot();
   for (SessionElement& element : *session_map_) {
     std::unique_ptr<session::Session>& session = element.value;
     if (!session) {
       continue;
     }
-    // ConfigHandler publishes a new Config rather than mutating an existing one.
-    session->SetConfigSnapshot(config_);
+    // A newly created client must not repin another client's preedit or
+    // destroy its undo stack. Requests/reloads still refresh key bindings.
+    if (!refresh_all && session.get() != created) {
+      if (links_only) session->StageEnglishDictionary(snapshot);
+      continue;
+    }
+    const auto& context = session->context();
+    // A policy reload can replace the config in the middle of a private
+    // reading, even after the live field became public again. Apply saved
+    // preferences immediately but publish merged rows only at the next
+    // composition boundary. The frozen context also covers Undo.
+    if (port::IsLinux() && context.client_context().is_private_input() &&
+        (context.state() == session::ImeContext::COMPOSITION ||
+         context.state() == session::ImeContext::CONVERSION) &&
+        (!context.GetConfig().english_dictionary_sources().empty() ||
+         !config_->english_dictionary_sources().empty())) {
+      session->SetConfigSnapshot(config_, /*entering_incognito=*/true);
+      session->StageEnglishDictionary(snapshot);
+    } else if (!entering_incognito && session.get() != created &&
+        (links_only || !is_config_updated) &&
+        (!session->context().GetConfig().english_dictionary_sources().empty() ||
+         !config_->english_dictionary_sources().empty())) {
+      session->StageEnglishDictionary(snapshot);
+    } else {
+      session->SetConfigSnapshot(snapshot, entering_incognito);
+    }
     session->SetKeyMapManager(key_map_manager_);
     session->SetRequest(request_);
     session->SetTable(table);
@@ -307,14 +459,14 @@ bool SessionHandler::Shutdown(commands::Command* command) {
 
 bool SessionHandler::Reload(commands::Command* command) {
   MOZC_VLOG(1) << "Reloading server";
-  UpdateSessions(nullptr, /*force=*/true);
+  UpdateSessions(nullptr, SessionUpdate::kReload);
   engine_->Reload();
   return true;
 }
 
 bool SessionHandler::ReloadAndWait(commands::Command* command) {
   MOZC_VLOG(1) << "Reloading server and wait for reloader";
-  UpdateSessions(nullptr, /*force=*/true);
+  UpdateSessions(nullptr, SessionUpdate::kReload);
   engine_->ReloadAndWait();
   return true;
 }
@@ -325,20 +477,38 @@ void SessionHandler::ClearNagamochiHistory() {
   }
 }
 
+void SessionHandler::ClearZenzSessionFeedback() {
+#ifdef MOZKEY_LINUX_SESSION_FEEDBACK
+  for (SessionElement& element : *session_map_) {
+    if (element.value) element.value->ClearSessionFeedback();
+  }
+#endif
+}
+
 bool SessionHandler::ClearUserHistory(commands::Command* command) {
   ClearNagamochiHistory();
+  ClearZenzSessionFeedback();
   if (mitsume_worker_) mitsume_worker_->Reset();
   MOZC_VLOG(1) << "Clearing user history";
   engine_->ClearUserHistory();
+#ifdef MOZKEY_LINUX_SESSION_FEEDBACK
+  return feedback_profile_.Clear(/*keep_manual_blocks=*/true);
+#else
   return true;
+#endif
 }
 
 bool SessionHandler::ClearUserPrediction(commands::Command* command) {
   ClearNagamochiHistory();
+  ClearZenzSessionFeedback();
   if (mitsume_worker_) mitsume_worker_->Reset();
   MOZC_VLOG(1) << "Clearing user prediction";
   engine_->ClearUserPrediction();
+#ifdef MOZKEY_LINUX_SESSION_FEEDBACK
+  return feedback_profile_.Clear(/*keep_manual_blocks=*/true);
+#else
   return true;
+#endif
 }
 
 bool SessionHandler::ClearUnusedUserPrediction(commands::Command* command) {
@@ -409,7 +579,7 @@ bool SessionHandler::ProcessDictionaryCostRequest(
 bool SessionHandler::GetConfig(commands::Command* command) {
   MOZC_VLOG(1) << "Getting config";
   // The config may have changed through another local path. Synchronize only
-  // when necessary and return the same snapshot that sessions observe.
+  // when necessary. Always return the persisted rows, never the overlay.
   UpdateSessions();
   auto* output = command->mutable_output();
   *output->mutable_config() = *config_;
@@ -417,6 +587,7 @@ bool SessionHandler::GetConfig(commands::Command* command) {
   if (command->input().request_local_lexicon_report() && engine_) {
     *output->mutable_local_lexicon_report() =
         engine_->GetLocalLexiconReport(*config_);
+    english_dictionary_manager_.GetStatus(output);
   }
   return true;
 }
@@ -469,7 +640,10 @@ bool SessionHandler::SetRequest(commands::Command* command) {
   }
   auto request =
       std::make_unique<const commands::Request>(command->input().request());
-  UpdateSessions(std::move(request));
+  // The setup veto belongs only to this connection. Do not copy it into
+  // the shared Request or change other sessions' privacy settings.
+  UpdateSessions(std::move(request), SessionUpdate::kIfChanged, nullptr,
+                 !AllowsModelStartup(command->input()));
   return true;
 }
 
@@ -511,6 +685,42 @@ bool SessionHandler::EvalCommand(commands::Command* command) {
           commands::Output::SESSION_SUCCESS);
       eval_succeeded = true;
       break;
+#ifdef MOZKEY_LINUX_SESSION_FEEDBACK
+    case commands::Input::CLEAR_ZENZ_SESSION_OBSERVATIONS:
+      for (SessionElement& element : *session_map_) {
+        if (element.value) element.value->ClearSessionObservations();
+      }
+      command->mutable_output()->set_zenz_session_observations_cleared(true);
+      command->mutable_output()->set_error_code(
+          commands::Output::SESSION_SUCCESS);
+      eval_succeeded = true;
+      break;
+    case commands::Input::CLEAR_LINUX_PROFILE_FEEDBACK:
+      eval_succeeded = feedback_profile_.Clear(/*keep_manual_blocks=*/false);
+      command->mutable_output()->set_linux_profile_feedback_cleared(eval_succeeded);
+      if (eval_succeeded) {
+        // Revoke pending comparisons and rollback handles before another
+        // session can record a new observation for the same pair.
+        for (SessionElement& element : *session_map_) {
+          if (element.value && element.value->UsingProfileFeedback()) {
+            element.value->ClearSessionFeedback();
+          }
+        }
+        command->mutable_output()->set_error_code(commands::Output::SESSION_SUCCESS);
+      }
+      break;
+    case commands::Input::CLEAR_ZENZ_SESSION_FEEDBACK:
+      for (SessionElement& element : *session_map_) {
+        if (element.value && !element.value->UsingProfileFeedback()) {
+          element.value->ClearSessionFeedback();
+        }
+      }
+      command->mutable_output()->set_zenz_session_feedback_cleared(true);
+      command->mutable_output()->set_error_code(
+          commands::Output::SESSION_SUCCESS);
+      eval_succeeded = true;
+      break;
+#endif
     case commands::Input::CLEAR_USER_HISTORY:
       eval_succeeded = ClearUserHistory(command);
       break;
@@ -596,6 +806,9 @@ void SessionHandler::MaybeUpdateConfig(commands::Command* command) {
     return;
   }
 
+  if (command->input().type() != commands::Input::SET_CONFIG) {
+    RestoreEnglishSettings(*config_, command->mutable_output());
+  }
   const bool persisted =
       config::ConfigHandler::SetConfig(command->output().config());
   // Setting config is not a request to reload mutable dictionary/history data.
@@ -615,6 +828,7 @@ bool SessionHandler::SendKey(commands::Command* command) {
     LOG(WARNING) << "SessionID " << id << " is not available";
     return false;
   }
+  PrepareEnglishDictionary(**session, command->input());
   (*session)->SendKey(command);
   MaybeUpdateConfig(command);
   return true;
@@ -628,6 +842,9 @@ bool SessionHandler::TestSendKey(commands::Command* command) {
     return false;
   }
   (*session)->TestSendKey(command);
+  // TEST_SEND_KEY is a probe. Do not adopt a new dictionary or expose
+  // transient merged rules through FillOutput's command-candidate path.
+  RestoreEnglishSettings(*config_, command->mutable_output());
 
   // Windows TSF calls TEST_SEND_KEY before the matching SEND_KEY.  Expose the
   // bounded acquisition budget in this response so the platform can acquire
@@ -659,6 +876,7 @@ bool SessionHandler::SendCommand(commands::Command* command) {
     LOG(WARNING) << "SessionID " << id << " is not available";
     return false;
   }
+  PrepareEnglishDictionary(**session, command->input());
   (*session)->SendCommand(command);
   MaybeUpdateConfig(command);
   return true;
@@ -724,6 +942,21 @@ bool SessionHandler::CreateSession(commands::Command* command) {
                  << " is removed";
   }
 
+  // Overlap integrity checks and loading of the selected model with the
+  // first client's tables and keymaps. No key, text or inference permission
+  // is passed. Explicit restrictions still tear down this untouched load.
+  const auto& input = command->input();
+  if (port::IsLinux() && mitsume_worker_ && session_map_->Size() == 0 &&
+      input.has_capability() && !input.has_config() &&
+      AllowsModelStartup(input) &&
+      config_ == config::ConfigHandler::GetSharedConfig() &&
+      AllowMitsumePreparation(*config_, *request_)) {
+    const auto model = ConfiguredModel(*config_);
+    if (mitsume_worker_->IsModelAvailable(model)) {
+      mitsume_worker_->PrepareFirstClient(model);
+    }
+  }
+
   // CreateSession is called on a relatively safer timing to reload engine_.
   MaybeReloadEngine(command);
 
@@ -741,6 +974,9 @@ bool SessionHandler::CreateSession(commands::Command* command) {
     session->set_application_info(command->input().application_info());
   }
 
+#ifdef MOZKEY_LINUX_SESSION_FEEDBACK
+  session->SetFeedbackProfile(&feedback_profile_);
+#endif
   const SessionID new_id = CreateNewSessionID();
   SessionElement* element = session_map_->Insert(new_id);
   element->value = std::move(session);
@@ -749,7 +985,7 @@ bool SessionHandler::CreateSession(commands::Command* command) {
   // The created session has not been fully initialized yet.
   // Even with unchanged config and request, the new session needs all of its
   // settings, keymap and table to be initialized.
-  UpdateSessions(nullptr, /*force=*/true);
+  UpdateSessions(nullptr, SessionUpdate::kInitialize, element->value.get());
 
   // session is not empty.
   last_session_empty_time_ = absl::InfinitePast();

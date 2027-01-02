@@ -216,6 +216,25 @@ TEST_F(KeyMapTest, GetCommandSequence) {
   EXPECT_EQ(sequence[1], "IMEOff");
 }
 
+#if defined(__linux__) && !defined(__ANDROID__)
+TEST_F(KeyMapTest, LinuxShiftShortcutFallbackRespectsExplicitUpperCase) {
+  KeyMapManager manager;
+  KeyMapManagerTestPeer peer(manager);
+  ASSERT_TRUE(peer.AddCommand("Precomposition", "Ctrl Shift r", "Reconvert"));
+  commands::KeyEvent key;
+  ASSERT_TRUE(KeyParser::ParseKey("Ctrl Shift R", &key));
+  PrecompositionState::Commands action;
+  ASSERT_TRUE(manager.GetCommandPrecomposition(key, &action));
+  EXPECT_EQ(action, PrecompositionState::RECONVERT);
+  ASSERT_TRUE(peer.AddCommand("Precomposition", "Ctrl Shift R", "IMEOff"));
+  ASSERT_TRUE(manager.GetCommandPrecomposition(key, &action));
+  EXPECT_EQ(action, PrecompositionState::IME_OFF);
+  ASSERT_TRUE(KeyParser::ParseKey("Ctrl Shift r", &key));
+  ASSERT_TRUE(manager.GetCommandPrecomposition(key, &action));
+  EXPECT_EQ(action, PrecompositionState::RECONVERT);
+}
+#endif
+
 TEST_F(KeyMapTest, AddCommandSequence) {
   KeyMapManager manager;
   KeyMapManagerTestPeer manager_peer(manager);
@@ -1501,6 +1520,45 @@ TEST_F(KeyMapTest, CustomKeymapDoesNotSynthesizeMissingConversionBinding) {
   EXPECT_FALSE(manager.GetCommandConversion(key_event, &command));
 }
 
+#if defined(__linux__) && !defined(__ANDROID__) && !defined(GOOGLE_JAPANESE_INPUT_BUILD)
+TEST_F(KeyMapTest, InspectingCustomKeymapLeavesNoDiskCopy) {
+  ASSERT_EQ(ConfigFileStream::OpenReadText("user://keymap.tsv"), nullptr);
+  config::Config config;
+  config.set_session_keymap(config::Config::CUSTOM);
+  config.set_custom_keymap_table(
+      "status\tkey\tcommand\nPrecomposition\tF5\tReconvert\n");
+  KeyMapManager manager(config);
+  EXPECT_EQ(manager.GetSinglePrecompositionBindings(
+                PrecompositionState::RECONVERT),
+            std::vector<std::string>{"F5"});
+  EXPECT_EQ(ConfigFileStream::OpenReadText("user://keymap.tsv"), nullptr);
+}
+#endif
+
+TEST_F(KeyMapTest, SeparateSpacesExcludeMacrosOtherStatesAndReplacedRules) {
+  config::Config config;
+  config.set_session_keymap(config::Config::CUSTOM);
+  config.set_custom_keymap_table(
+      "status\tkey\tcommand\n"
+      "Precomposition\tSpace\tInsertSpace\n"
+      "Precomposition\tSpace\tReconvertSelectionOrInsertSpace\n"
+      "Precomposition\tCtrl Space\tInsertSpace|Delay(700)|IMEOn\n"
+      "Precomposition\tShift Space\tInsertAlternateSpace\n"
+      "Precomposition\tCtrl Shift r\tReconvert\n"
+      "Precomposition\tF5\tReconvert\n"
+      "DirectInput\tF6\tReconvert\n");
+  KeyMapManager manager(config);
+  using P = PrecompositionState;
+  EXPECT_TRUE(manager.GetSinglePrecompositionBindings(P::INSERT_SPACE).empty());
+  EXPECT_EQ(manager.GetSinglePrecompositionBindings(P::INSERT_ALTERNATE_SPACE),
+            std::vector<std::string>{"Shift Space"});
+  EXPECT_EQ(manager.GetSinglePrecompositionBindings(P::RECONVERT),
+            (std::vector<std::string>{"F5", "Ctrl Shift r"}));
+  EXPECT_EQ(manager.GetSinglePrecompositionBindings(
+                P::RECONVERT_SELECTION_OR_INSERT_SPACE),
+            std::vector<std::string>{"Space"});
+}
+
 TEST_F(KeyMapTest,
        CustomKeymapPreservesStoredAlternateBinding) {
   config::Config config;
@@ -1618,6 +1676,23 @@ TEST_F(KeyMapTest, AddCommand) {
     EXPECT_FALSE(manager_peer.AddCommand("Composition", kKeyEvent, "Unknown"));
     EXPECT_FALSE(manager_peer.AddCommand("Composition", "INVALID", "Cancel"));
   }
+}
+
+TEST_F(KeyMapTest, ExplicitAltSideOverridesGenericWithoutReplacingIt) {
+  KeyMap<PrecompositionState> keymap;
+  commands::KeyEvent key;
+  ASSERT_TRUE(KeyParser::ParseKey("Alt F6", &key));
+  ASSERT_TRUE(keymap.AddRule(key, PrecompositionState::IME_ON));
+  ASSERT_TRUE(KeyParser::ParseKey("RightAlt F6", &key));
+  ASSERT_TRUE(keymap.AddRule(key, PrecompositionState::IME_OFF));
+  PrecompositionState::Commands command;
+  ASSERT_TRUE(keymap.GetCommand(key, &command));
+  EXPECT_EQ(command, PrecompositionState::IME_OFF);
+  ASSERT_TRUE(KeyParser::ParseKey("LeftAlt F6", &key));
+  ASSERT_TRUE(keymap.GetCommand(key, &command));
+  EXPECT_EQ(command, PrecompositionState::IME_ON);
+  ASSERT_TRUE(KeyParser::ParseKey("F6", &key));
+  EXPECT_FALSE(keymap.GetCommand(key, &command));
 }
 
 TEST_F(KeyMapTest, ModifierSidesCanBeGenericizedIndependently) {

@@ -31,6 +31,7 @@
 
 #include "client/client.h"
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <ios>
@@ -97,6 +98,68 @@ constexpr absl::Duration kDefaultTimeout = absl::Seconds(30);  // 30 sec for opt
 // called from Destructor. When an application calls DeleteSession
 // explicitly, the default timeout is used.
 constexpr absl::Duration kDeleteSessionOnDestructorTimeout = absl::Seconds(1);
+
+#if defined(__linux__) && !defined(__ANDROID__) && !defined(GOOGLE_JAPANESE_INPUT_BUILD)
+// Bound synchronous one-shot operations well inside the IBus key timeout.
+// Keep shorter caller limits, including a zero-duration poll.
+constexpr auto kOriginalSessionTimeout = absl::Seconds(3);
+
+bool IsSelectionEdit(const commands::Input& input) {
+  return input.type() == commands::Input::SEND_COMMAND &&
+         input.command().type() == commands::SessionCommand::CONVERT_REVERSE;
+}
+
+bool IsSequenceResume(const commands::Input& input) {
+  return input.type() == commands::Input::SEND_COMMAND &&
+         input.command().type() ==
+             commands::SessionCommand::RESUME_COMMAND_SEQUENCE;
+}
+
+bool IsPrivacyTransition(const commands::Input& input) {
+  return input.type() == commands::Input::SEND_COMMAND &&
+         input.command().type() ==
+             commands::SessionCommand::RESTRICT_COMPOSITION;
+}
+
+// A selected range, a private composition and a delayed command generation
+// belong to exactly one session. Another session can reuse the same numbers.
+bool RequiresOriginalSession(const commands::Input& input) {
+  return IsSelectionEdit(input) || IsPrivacyTransition(input) ||
+         IsSequenceResume(input);
+}
+
+// A framework can turn an engine on, turn it off, or reset it before
+// providing the first field's content hints. Such control traffic grants
+// no permission to prepare a model. This policy affects only the setup
+// messages, never the command, its replay rules or subsequent public keys.
+bool IsFieldControl(const commands::Input& input) {
+  if (input.type() != commands::Input::SEND_COMMAND) return false;
+  switch (input.command().type()) {
+    case commands::SessionCommand::TURN_ON_IME:
+    case commands::SessionCommand::TURN_OFF_IME:
+    case commands::SessionCommand::RESET_CONTEXT:
+      return true;
+    default:
+      return false;
+  }
+}
+
+bool EndsPlayback(const commands::Input& input) {
+  return IsPrivacyTransition(input) ||
+         (input.type() == commands::Input::SEND_COMMAND &&
+          (input.command().type() == commands::SessionCommand::RESET_CONTEXT ||
+           input.command().type() == commands::SessionCommand::REVERT));
+}
+#endif
+
+void ClearSingleUseKeyContext(commands::Input& input) {
+  typing_sound::ClearRequest(input);
+  // Recovery replays text, but cannot grant a new focus scope or reconstruct
+  // feedback that another client has erased.
+  if (input.context().has_linux_session_feedback_eligible()) {
+    input.mutable_context()->clear_linux_session_feedback_eligible();
+  }
+}
 }  // namespace
 
 Client::Client()
@@ -154,6 +217,15 @@ void Client::InitRequestForSvsJapanese(bool use_svs) {
 }
 
 bool Client::EnsureConnection() {
+  if (abandoned_call_) {
+    // The server processes one command at a time. Opening a new socket per
+    // key while it is busy can fill the listen queue and block connect().
+    if (abandoned_call_->WaitingForReply()) return false;
+    abandoned_call_.reset();
+    // Discard the late response, even if the text and focus look identical.
+    // Delete the old session before creating one with fresh request settings.
+    if (!DeleteSession()) return false;
+  }
   switch (server_status_) {
     case SERVER_OK:
     case SERVER_INVALID_SESSION:
@@ -205,6 +277,10 @@ bool Client::EnsureConnection() {
 }
 
 bool Client::EnsureSession() {
+  return EnsureSessionForInput(/*private_input=*/false);
+}
+
+bool Client::EnsureSessionForInput(bool private_input) {
   if (!EnsureConnection()) {
     return false;
   }
@@ -214,7 +290,7 @@ bool Client::EnsureSession() {
   }
   DCHECK_EQ(server_status_, SERVER_INVALID_SESSION);
 
-  if (!CreateSession()) {
+  if (!CreateSession(private_input)) {
     LOG(ERROR) << "CreateSession failed";
     // call EnsureConnection to display error message
     EnsureConnection();
@@ -226,9 +302,18 @@ bool Client::EnsureSession() {
     commands::Input input;
     input.set_id(id_);
     input.set_type(commands::Input::SET_REQUEST);
+    if (private_input) input.mutable_context()->set_is_private_input(true);
     *input.mutable_request() = *request_;
     commands::Output output;
+#if defined(__linux__) && !defined(__ANDROID__) && !defined(GOOGLE_JAPANESE_INPUT_BUILD)
+    // A failed request must not overwrite an IPC failure with SERVER_OK.
+    if (!CallAndCheckVersion(input, &output) ||
+        output.error_code() != commands::Output::SESSION_SUCCESS) {
+      return false;
+    }
+#else
     Call(input, &output);
+#endif
   }
 
   server_status_ = SERVER_OK;
@@ -245,9 +330,10 @@ void Client::DumpQueryOfDeath() {
 
 void Client::DumpHistorySnapshot(const absl::string_view filename,
                                  const absl::string_view label) const {
-#if defined(_WIN32) && !defined(GOOGLE_JAPANESE_INPUT_BUILD)
-  // Replay data is for recovery only. Keep it out of diagnostics in both
-  // Windows layouts, including debug builds. DumpQueryOfDeath still resets it.
+#if defined(_WIN32) && !defined(GOOGLE_JAPANESE_INPUT_BUILD) || \
+    defined(__linux__) && !defined(__ANDROID__) && !defined(GOOGLE_JAPANESE_INPUT_BUILD)
+  // Replay data is for recovery only. Keep it out of diagnostics on Windows
+  // and desktop Linux, including debug builds. DumpQueryOfDeath still resets it.
   (void)filename;
   (void)label;
   return;
@@ -276,9 +362,10 @@ void Client::PlaybackHistory() {
   MOZC_VLOG(1) << "Playback history: size=" << history_inputs_.size();
   for (size_t i = 0; i < history_inputs_.size(); ++i) {
     history_inputs_[i].set_id(id_);
-    typing_sound::ClearRequest(history_inputs_[i]);
+    ClearSingleUseKeyContext(history_inputs_[i]);
     if (!Call(history_inputs_[i], &output)) {
-#if defined(_WIN32) && !defined(GOOGLE_JAPANESE_INPUT_BUILD)
+#if defined(_WIN32) && !defined(GOOGLE_JAPANESE_INPUT_BUILD) || \
+    defined(__linux__) && !defined(__ANDROID__) && !defined(GOOGLE_JAPANESE_INPUT_BUILD)
       LOG(ERROR) << "Playback failed.";
 #else
       LOG(ERROR) << "playback history failed: " << history_inputs_[i];
@@ -300,10 +387,46 @@ void Client::PushHistory(const commands::Input &input,
     last_mode_ = output.mode();
   }
 
-  // don't insert a new input when history_inputs_.size()
-  // reaches to the maximum size. This prevents DOS attack.
+  if (input.type() == commands::Input::SEND_COMMAND &&
+      input.command().type() == commands::SessionCommand::SUPPRESS_CANDIDATE) {
+    // Replay the transition to composition only. Never retain the surface,
+    // row ID, page generation or surrounding text for a dictionary write.
+    if (output.candidate_suppressed() && output.has_preedit() &&
+        !output.has_result() && !input.command().pin_reading().empty() &&
+        history_inputs_.size() < kMaxPlayBackSize) {
+      auto& restore = history_inputs_.emplace_back();
+      restore.set_type(commands::Input::SEND_COMMAND);
+      restore.mutable_command()->set_type(
+          commands::SessionCommand::RESTORE_SUPPRESSED_READING);
+      restore.mutable_command()->set_pin_reading(input.command().pin_reading());
+    }
+    return;
+  }
+
+#if defined(__linux__) && !defined(__ANDROID__) && !defined(GOOGLE_JAPANESE_INPUT_BUILD)
+  // Neither an unanswered selection request nor a refused selection is
+  // part of the active composition. Replaying the request without its
+  // per-key veto would turn it back into an InsertSpace. Do not keep
+  // the text of a refused selection for future playback, either.
+  // A resume token must never be played into a different session, even
+  // when the original request had no veto or produced a preedit.
+  if (IsSequenceResume(input) ||
+      (input.type() == commands::Input::SEND_KEY &&
+       input.context().suppress_selection_space_fallback() &&
+       output.callback().session_command().type() ==
+           commands::SessionCommand::RECONVERT_SELECTION_OR_INSERT_SPACE &&
+       !output.has_preedit() && !output.has_result()) ||
+      (IsSelectionEdit(input) && !output.has_preedit())) {
+    return;
+  }
+#endif
+  // Don't store per-key selection metadata. A transport retry of the
+  // original key retains the veto, which cannot grant access to the field.
   if (history_inputs_.size() < kMaxPlayBackSize) {
     history_inputs_.push_back(input);
+    if (input.context().has_suppress_selection_space_fallback()) {
+      history_inputs_.back().mutable_context()->clear_suppress_selection_space_fallback();
+    }
   }
 
   // found context boundary.
@@ -400,7 +523,33 @@ bool Client::CheckVersionOrRestartServer() {
 
 bool Client::EnsureCallCommand(commands::Input *input,
                                commands::Output *output) {
-  if (!EnsureSession()) {
+#if defined(__linux__) && !defined(__ANDROID__) && !defined(GOOGLE_JAPANESE_INPUT_BUILD)
+  // Never play text from the previous field into a reset or replacement
+  // session, including when this very reset loses the connection.
+  // A field can already be private on the first key. Such a key may
+  // establish its own session, but must never be replayed on a new one.
+  // Keep this separate from an explicit transition of a running composition.
+  const bool private_input = input->context().is_private_input() ||
+      input->context().input_field_type() == commands::Context::PASSWORD ||
+      input->config().incognito_mode() ||
+      (preferences_ && preferences_->incognito_mode());
+  const bool suppress_preparation = private_input || IsFieldControl(*input);
+  const bool transition = IsPrivacyTransition(*input);
+  if (private_input || EndsPlayback(*input)) {
+    ResetHistory();
+    if (!transition && EndsPlayback(*input)) restricted_session_ = 0;
+  }
+  const bool restricted = transition || restricted_session_ != 0;
+  if ((restricted || IsSequenceResume(*input)) &&
+      (id_ == 0 || server_status_ != SERVER_OK ||
+       (restricted_session_ != 0 && restricted_session_ != id_))) {
+    output->Clear();
+    return false;
+  }
+#else
+  constexpr bool suppress_preparation = false;
+#endif
+  if (!EnsureSessionForInput(suppress_preparation)) {
     LOG(ERROR) << "EnsureSession failed";
     return false;
   }
@@ -408,19 +557,41 @@ bool Client::EnsureCallCommand(commands::Input *input,
   InitInput(input);
   output->set_id(0);
 
-  // An audio request belongs only to the first real SEND_KEY attempt. Clear
+  // Only the first real SEND_KEY attempt owns one-shot permissions. Clear
   // before retries, history playback, history storage, or query-of-death dumps.
   if (input->type() != commands::Input::SEND_KEY) {
-    typing_sound::ClearRequest(*input);
+    ClearSingleUseKeyContext(*input);
+    // A veto can only prohibit an insertion. Keep a freshly evaluated
+    // veto on a sequence continuation without renewing any key grants.
+#if defined(__linux__) && !defined(__ANDROID__) && !defined(GOOGLE_JAPANESE_INPUT_BUILD)
+    const bool preserve_veto = IsSequenceResume(*input);
+#else
+    constexpr bool preserve_veto = false;
+#endif
+    if (!preserve_veto &&
+        input->context().has_suppress_selection_space_fallback()) {
+      input->mutable_context()->clear_suppress_selection_space_fallback();
+    }
   }
   const bool call_succeeded = CallAndCheckVersion(*input, output);
-  typing_sound::ClearRequest(*input);
+  ClearSingleUseKeyContext(*input);
   if (!call_succeeded) {  // server is not running
     LOG(ERROR) << "Call command failed";
   } else if (output->id() != input->id()) {  // invalid ID
     LOG(ERROR) << "Session id is void. re-issue session id";
     server_status_ = SERVER_INVALID_SESSION;
   }
+
+#if defined(__linux__) && !defined(__ANDROID__) && !defined(GOOGLE_JAPANESE_INPUT_BUILD)
+  // A stale reply cannot authorize an operation on a replacement session.
+  if ((private_input || restricted || RequiresOriginalSession(*input)) &&
+      (!call_succeeded || server_status_ != SERVER_OK ||
+       output->error_code() != commands::Output::SESSION_SUCCESS)) {
+    ResetHistory();
+    output->Clear();
+    return false;
+  }
+#endif
 
   // see the result of Call
   if (server_status_ >= SERVER_TIMEOUT) {
@@ -429,7 +600,14 @@ bool Client::EnsureCallCommand(commands::Input *input,
 
   if (server_status_ == SERVER_SHUTDOWN ||
       server_status_ == SERVER_INVALID_SESSION) {
-    if (EnsureSession()) {
+    if (input->type() == commands::Input::SEND_COMMAND &&
+        input->command().type() == commands::SessionCommand::SUPPRESS_CANDIDATE) {
+      // The write might already have reached the old server. Only redisplay
+      // the recovered composition on retry. Do not submit the action again.
+      input->clear_command();
+      input->mutable_command()->set_type(commands::SessionCommand::NONE);
+    }
+    if (EnsureSessionForInput(suppress_preparation)) {
       // playback the history to restore the previous state.
       PlaybackHistory();
       InitInput(input);
@@ -457,6 +635,29 @@ bool Client::EnsureCallCommand(commands::Input *input,
     }
   }
 
+#if defined(__linux__) && !defined(__ANDROID__) && !defined(GOOGLE_JAPANESE_INPUT_BUILD)
+  if (private_input || restricted) {
+    // Keep the entire suffix private even when a later key has the public
+    // input hint. A query or an unconsumed key cannot end composition.
+    if ((transition || private_input) && output->consumed() &&
+        input->type() != commands::Input::TEST_SEND_KEY &&
+        (output->has_preedit() || output->has_callback())) {
+      restricted_session_ = id_;
+    } else if (!transition && input->type() != commands::Input::TEST_SEND_KEY &&
+               output->consumed() && !output->has_preedit() && !output->has_callback() &&
+               (input->type() == commands::Input::SEND_KEY ||
+                output->has_result())) {
+      restricted_session_ = 0;
+    }
+    return true;
+  }
+  if (EndsPlayback(*input) ||
+      (input->type() == commands::Input::SEND_COMMAND && output->has_result() &&
+       !output->has_preedit())) {
+    ResetHistory();
+    return true;
+  }
+#endif
   PushHistory(*input, *output);
   return true;
 }
@@ -478,10 +679,11 @@ void Client::set_client_capability(const commands::Capability &capability) {
   client_capability_ = capability;
 }
 
-bool Client::CreateSession() {
+bool Client::CreateSession(bool private_input) {
   id_ = 0;
   commands::Input input;
   input.set_type(commands::Input::CREATE_SESSION);
+  if (private_input) input.mutable_context()->set_is_private_input(true);
 
   *input.mutable_capability() = client_capability_;
 #ifdef _WIN32
@@ -561,6 +763,7 @@ bool Client::GetLocalLexiconReport(config::Config* config,
       !output.has_config() || !output.has_local_lexicon_report() ||
       output.local_lexicon_report().entries_size() > 16 ||
       output.local_lexicon_report().candidate_sources_size() > 32 ||
+      output.local_lexicon_report().english_sources_size() > 8 ||
       output.local_lexicon_report().entries_size() !=
           output.config().local_lexicon_ids_size()) return false;
   *config = output.config();
@@ -682,6 +885,36 @@ bool Client::ClearNagamochiHistory() {
          output.error_code() == commands::Output::SESSION_SUCCESS;
 }
 
+bool Client::ClearZenzSessionFeedback() {
+  commands::Input input;
+  input.set_id(id_);
+  input.set_type(commands::Input::CLEAR_ZENZ_SESSION_FEEDBACK);
+  commands::Output output;
+  return Call(input, &output) && output.has_error_code() &&
+         output.error_code() == commands::Output::SESSION_SUCCESS &&
+         output.zenz_session_feedback_cleared();
+}
+
+bool Client::ClearZenzSessionObservations() {
+  commands::Input input;
+  input.set_id(id_);
+  input.set_type(commands::Input::CLEAR_ZENZ_SESSION_OBSERVATIONS);
+  commands::Output output;
+  return Call(input, &output) && output.has_error_code() &&
+         output.error_code() == commands::Output::SESSION_SUCCESS &&
+         output.zenz_session_observations_cleared();
+}
+
+bool Client::ClearLinuxProfileFeedback() {
+  commands::Input input;
+  input.set_id(id_);
+  input.set_type(commands::Input::CLEAR_LINUX_PROFILE_FEEDBACK);
+  commands::Output output;
+  return Call(input, &output) && output.has_error_code() &&
+         output.error_code() == commands::Output::SESSION_SUCCESS &&
+         output.linux_profile_feedback_cleared();
+}
+
 bool Client::ClearUserHistory() {
   return CallCommand(commands::Input::CLEAR_USER_HISTORY);
 }
@@ -715,6 +948,7 @@ bool Client::NoOperation() {
 
 // PingServer ignores all server status
 bool Client::PingServer() const {
+  if (abandoned_call_) return false;
   if (client_factory_ == nullptr) {
     return false;
   }
@@ -777,7 +1011,9 @@ bool Client::CallAndCheckVersion(const commands::Input &input,
 }
 
 bool Client::Call(const commands::Input &input, commands::Output *output) {
-#if defined(_WIN32) && !defined(GOOGLE_JAPANESE_INPUT_BUILD)
+  if (abandoned_call_) return false;
+#if defined(_WIN32) && !defined(GOOGLE_JAPANESE_INPUT_BUILD) || \
+    defined(__linux__) && !defined(__ANDROID__) && !defined(GOOGLE_JAPANESE_INPUT_BUILD)
   MOZC_VLOG(2) << "Command type: " << input.type();
 #else
   const bool has_config = input.has_config() || input.has_expected_config();
@@ -846,9 +1082,25 @@ bool Client::Call(const commands::Input &input, commands::Output *output) {
     return false;
   }
 
-  if (!client->Call(request, &response_, timeout_)) {
+  auto limit = timeout_;
+#if defined(__linux__) && !defined(__ANDROID__) && !defined(GOOGLE_JAPANESE_INPUT_BUILD)
+  if (RequiresOriginalSession(input)) {
+    limit = limit < absl::ZeroDuration() ? kOriginalSessionTimeout
+                                         : std::min(limit, kOriginalSessionTimeout);
+  }
+#endif
+  if (!client->Call(request, &response_, limit)) {
     LOG(ERROR) << "Call failure, command type: " << input.type();
     if (client->GetLastIPCError() == IPC_TIMEOUT_ERROR) {
+#if defined(__linux__) && !defined(__ANDROID__) && !defined(GOOGLE_JAPANESE_INPUT_BUILD)
+      if (RequiresOriginalSession(input)) {
+        // No replay, no new RPC while busy, no terminal timeout for a
+        // deliberately bounded one-shot operation.
+        abandoned_call_ = std::move(client);
+        server_status_ = SERVER_INVALID_SESSION;
+        return false;
+      }
+#endif
       server_status_ = SERVER_TIMEOUT;
     } else {
       // server crash
@@ -869,7 +1121,8 @@ bool Client::Call(const commands::Input &input, commands::Output *output) {
          server_status_ == SERVER_UNKNOWN /* during StartServer() */)
       << " " << server_status_;
 
-#if defined(_WIN32) && !defined(GOOGLE_JAPANESE_INPUT_BUILD)
+#if defined(_WIN32) && !defined(GOOGLE_JAPANESE_INPUT_BUILD) || \
+    defined(__linux__) && !defined(__ANDROID__) && !defined(GOOGLE_JAPANESE_INPUT_BUILD)
   MOZC_VLOG(2) << "Response type: " << input.type()
                << ", error: " << output->error_code();
 #else
@@ -980,6 +1233,10 @@ bool Client::CheckVersionOrRestartServerInternal(const commands::Input &input,
 }
 
 void Client::Reset() {
+  if (abandoned_call_) {
+    abandoned_call_.reset();
+    id_ = 0;
+  }
   server_status_ = SERVER_UNKNOWN;
   server_protocol_version_ = 0;
   server_process_id_ = 0;
@@ -1033,7 +1290,8 @@ bool Client::LaunchTool(absl::string_view mode,
   // TODO(taku): better to validate the parameter more carefully.
   constexpr size_t kModeMaxSize = 32;
   if (mode.empty() || mode.size() >= kModeMaxSize) {
-#if defined(_WIN32) && !defined(GOOGLE_JAPANESE_INPUT_BUILD)
+#if defined(_WIN32) && !defined(GOOGLE_JAPANESE_INPUT_BUILD) || \
+    defined(__linux__) && !defined(__ANDROID__) && !defined(GOOGLE_JAPANESE_INPUT_BUILD)
     LOG(ERROR) << "Invalid tool mode";
 #else
     LOG(ERROR) << "Invalid mode: " << mode;
@@ -1068,7 +1326,8 @@ bool Client::LaunchTool(absl::string_view mode,
     absl::StrAppend(&arg, " ", extra_arg);
   }
   if (!mozc::Process::SpawnMozcProcess(kMozcTool, arg)) {
-#if defined(_WIN32) && !defined(GOOGLE_JAPANESE_INPUT_BUILD)
+#if defined(_WIN32) && !defined(GOOGLE_JAPANESE_INPUT_BUILD) || \
+    defined(__linux__) && !defined(__ANDROID__) && !defined(GOOGLE_JAPANESE_INPUT_BUILD)
     LOG(ERROR) << "Cannot execute: " << kMozcTool;
 #else
     LOG(ERROR) << "Cannot execute: " << kMozcTool << " " << arg;

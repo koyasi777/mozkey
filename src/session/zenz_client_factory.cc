@@ -120,12 +120,13 @@ bool LaunchMacZenzScorer() {
 
 constexpr char kLinuxZenzRuntimeDirectory[] = "ZenzRuntime";
 constexpr char kLinuxScorerLauncher[] = "mozc_zenz_launcher";
+constexpr char kLinuxScorer[] = "mozc_zenz_scorer";
 
 // Both the product factory and the isolated test seam use the identical
 // transport/launcher callback. The sole production difference is that its
 // manager is process-shared, rather than scoped to an isolated test client.
 std::unique_ptr<ZenzClient> MakeLinuxZenzClient(
-    std::string socket_path,
+    std::string socket_path, std::string scorer_path,
     std::shared_ptr<ZenzLinuxScorerLaunchManager> manager) {
   return std::make_unique<ZenzUnixSocketClient>(
       std::move(socket_path),
@@ -133,7 +134,7 @@ std::unique_ptr<ZenzClient> MakeLinuxZenzClient(
           const ZenzUnixSocketClient::CancelCheck& is_cancelled) {
         return manager->RequestLaunch(is_cancelled);
       },
-      absl::Seconds(15));
+      absl::Seconds(15), std::move(scorer_path));
 }
 
 #endif  // __linux__ && !__ANDROID__
@@ -147,8 +148,9 @@ std::unique_ptr<ZenzClient> CreateLinuxZenzClientForTest(
     std::string socket_path, std::string launcher_path) {
   // This seam is used only by explicit, private-runtime tests. Production
   // CreateZenzClient never reads a user-supplied executable override.
+  const auto directory = launcher_path.substr(0, launcher_path.rfind('/'));
   return MakeLinuxZenzClient(
-      std::move(socket_path),
+      std::move(socket_path), FileUtil::JoinPath({directory, kLinuxScorer}),
       std::make_shared<ZenzLinuxScorerLaunchManager>(
           std::move(launcher_path)));
 }
@@ -170,12 +172,12 @@ std::unique_ptr<ZenzClient> CreateZenzClient() {
   // This fixed product path comes from config.bzl (currently /usr/lib/mozkey).
   // It cannot be overridden by XDG_RUNTIME_DIR or arbitrary environment vars.
   // An absent ZenzRuntime fails closed inside the manager, without spawning.
-  static const std::shared_ptr<ZenzLinuxScorerLaunchManager> manager =
-      std::make_shared<ZenzLinuxScorerLaunchManager>(FileUtil::JoinPath({
-          SystemUtil::GetServerDirectory(), kLinuxZenzRuntimeDirectory,
-          kLinuxScorerLauncher,
-      }));
-  return MakeLinuxZenzClient(socket_path, manager);
+  static const auto directory = FileUtil::JoinPath(
+      {SystemUtil::GetServerDirectory(), kLinuxZenzRuntimeDirectory});
+  static const auto manager = std::make_shared<ZenzLinuxScorerLaunchManager>(
+      FileUtil::JoinPath({directory, kLinuxScorerLauncher}));
+  return MakeLinuxZenzClient(
+      socket_path, FileUtil::JoinPath({directory, kLinuxScorer}), manager);
 #else
   return std::make_unique<ZenzNamedPipeClient>();
 #endif  // __APPLE__ && TARGET_OS_OSX

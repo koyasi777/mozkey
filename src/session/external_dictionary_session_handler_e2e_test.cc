@@ -200,7 +200,8 @@ class ExternalDictionarySessionHandlerE2ETest
     return false;
   }
 
-#if defined(_WIN32) || defined(__APPLE__)
+#if defined(_WIN32) || defined(__APPLE__) || \
+    (defined(__linux__) && !defined(__ANDROID__) && !defined(OS_CHROMEOS))
   // Obtain a real displayed ID on synthetic input. A missing positive
   // control or an unavailable dictionary must fail the test.
   void CheckPassiveSubmit(bool revoke_suggestion, bool incognito, bool refocus) {
@@ -512,7 +513,8 @@ TEST_F(ExternalDictionarySessionHandlerE2ETest,
   EXPECT_FALSE(ContainsSurface(out, prefix)) << out.ShortDebugString();
 }
 
-#if defined(_WIN32) || defined(__APPLE__)
+#if defined(_WIN32) || defined(__APPLE__) || \
+    (defined(__linux__) && !defined(__ANDROID__) && !defined(OS_CHROMEOS))
 TEST_F(ExternalDictionarySessionHandlerE2ETest, LexiconPassiveDisplayedIdCommits) {
   CheckPassiveSubmit(false, false, false);
 }

@@ -4,6 +4,9 @@
 #include <cstdint>
 #include <string>
 
+#include "base/util.h"
+#include "session/zenz_control_codepoint.h"
+
 namespace mozc {
 namespace session {
 namespace {
@@ -105,10 +108,6 @@ void ZenzPromptBuilder::AppendUtf8(char32_t codepoint, std::string* output) {
   }
 }
 
-bool ZenzPromptBuilder::IsZenzControlCodepoint(char32_t codepoint) {
-  return 0xEE00 <= codepoint && codepoint <= 0xEE0F;
-}
-
 bool ZenzPromptBuilder::IsUnsafeControlCodepoint(char32_t codepoint) {
   return codepoint < 0x20 || codepoint == 0x7F;
 }
@@ -159,13 +158,13 @@ std::string ZenzPromptBuilder::HiraganaToKatakana(
   std::string output;
   output.reserve(input.size());
 
-  size_t index = 0;
-  while (index < input.size()) {
-    const size_t old_index = index;
-    char32_t cp = 0;
-    if (!DecodeOneUtf8(input, &index, &cp)) {
-      output.append(input.substr(old_index));
-      break;
+  while (!input.empty()) {
+    char32_t cp;
+    // A reading is the text to convert. Dropping individual markers would
+    // silently ask the model to convert a different input.
+    if (!Util::SplitFirstChar32(input, &cp, &input) ||
+        IsZenzControlCodepoint(cp) || IsUnsafeControlCodepoint(cp)) {
+      return {};
     }
 
     // Hiragana U+3041..U+3096 -> Katakana U+30A1..U+30F6
@@ -190,6 +189,9 @@ std::string ZenzPromptBuilder::Build(
 std::string ZenzPromptBuilder::Build(
     absl::string_view reading_hiragana,
     const ZenzPromptOptions& options) const {
+  const std::string reading_katakana = HiraganaToKatakana(reading_hiragana);
+  if (reading_katakana.empty()) return {};
+
   const std::string left_context =
       SanitizeConditionText(options.left_context, 0);
   const std::string right_context =
@@ -202,7 +204,6 @@ std::string ZenzPromptBuilder::Build(
       SanitizeConditionText(options.style, kMaxZenzConditionChars);
   const std::string settings =
       SanitizeConditionText(options.settings, kMaxZenzConditionChars);
-  const std::string reading_katakana = HiraganaToKatakana(reading_hiragana);
 
   std::string prompt;
   prompt.reserve(sizeof(kZenzContextBegin) - 1 +

@@ -31,6 +31,7 @@
 #if defined(__linux__)
 
 #include <fcntl.h>
+#include <poll.h>
 #include <sys/select.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
@@ -39,10 +40,12 @@
 #include <unistd.h>
 
 #include <cerrno>
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
 #include <string>
+#include <utility>
 
 #include "absl/log/check.h"
 #include "absl/log/log.h"
@@ -54,6 +57,7 @@
 #include "base/vlog.h"
 #include "ipc/ipc.h"
 #include "ipc/ipc_path_manager.h"
+#include "ipc/linux_session_query.h"
 
 namespace mozc {
 namespace {
@@ -155,9 +159,10 @@ IPCErrorType SendMessage(int socket, absl::string_view msg,
     const ssize_t l =
         ::send(socket, msg.data() + offset, msg.size() - offset, MSG_NOSIGNAL);
     if (l < 0) {
-      // An error occurs.
-      LOG(ERROR) << "an error occurred during sending \"" << msg.substr(offset)
-                 << "\": " << strerror(errno);
+      // Requests and replies may contain input, candidates and personal
+      // context. A failed transfer must never dump the untransmitted bytes.
+      const int error = errno;
+      LOG(ERROR) << "send() failed: " << strerror(error);
       return IPC_WRITE_ERROR;
     }
     offset += l;
@@ -218,6 +223,87 @@ bool IsAbstractSocket(absl::string_view address) {
 }
 }  // namespace
 
+// The inspector must not activate or repair a missing server. Share the
+// production address and credential checks, but use nonblocking I/O with a
+// single deadline and bound the reply *before* protobuf parsing.
+LinuxSessionReply QueryRunningLinuxServer(
+    absl::string_view channel, absl::string_view image, uint32_t expected_pid,
+    absl::string_view request, size_t reply_limit, absl::Duration timeout) {
+  if (channel.empty() || image.empty() || image.front() != '/' ||
+      image.find('\0') != image.npos || request.empty() || reply_limit == 0 ||
+      timeout <= absl::ZeroDuration() || timeout > absl::Seconds(10)) {
+    return {};
+  }
+  auto* manager = IPCPathManager::GetIPCPathManager(channel);
+  std::string path;
+  sockaddr_un address = {};
+  if (!manager || !manager->LoadPathName() || !manager->GetPathName(&path) ||
+      !IsAbstractSocket(path) || path.size() > kMaxSunPathLength) {
+    return {};
+  }
+  address.sun_family = AF_UNIX;
+  std::memcpy(address.sun_path, path.data(), path.size());
+  const int fd = ::socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC | SOCK_NONBLOCK, 0);
+  if (fd < 0) return {};
+  struct CloseOnExit {
+    int fd;
+    ~CloseOnExit() { ::close(fd); }
+  } closer{fd};
+
+  using Clock = std::chrono::steady_clock;
+  const auto deadline = Clock::now() + absl::ToChronoNanoseconds(timeout);
+  if (::connect(fd, reinterpret_cast<const sockaddr*>(&address),
+                offsetof(sockaddr_un, sun_path) + path.size()) != 0) {
+    // An unavailable or saturated local listener is an ordinary failure.
+    return {};
+  }
+  pid_t peer = 0;
+  if (!IsPeerValid(fd, &peer) || peer <= 0 ||
+      (expected_pid && static_cast<uint32_t>(peer) != expected_pid) ||
+      !manager->IsValidServer(peer, image)) {
+    return {IPC_INVALID_SERVER, 0, {}};
+  }
+  // A read-only query also requires the *current* image, even when the
+  // normal client would accept a cached PID or an image being upgraded.
+  const auto actual = FileUtil::ReadSymlink(absl::StrFormat("/proc/%d/exe", peer));
+  if (!actual.ok() || *actual != image) return {IPC_INVALID_SERVER, 0, {}};
+
+  auto ready = [&](short events) {
+    pollfd pfd{fd, events, 0};
+    while (true) {
+      const auto left = deadline - Clock::now();
+      if (left <= Clock::duration::zero()) return false;
+      const int wait = std::chrono::ceil<std::chrono::milliseconds>(left).count();
+      const int rc = ::poll(&pfd, 1, wait);
+      if (rc < 0 && errno == EINTR) continue;
+      return rc > 0 && !(pfd.revents & (POLLERR | POLLNVAL)) &&
+             (pfd.revents & (events | POLLHUP)) && Clock::now() < deadline;
+    }
+  };
+  while (!request.empty()) {
+    if (!ready(POLLOUT)) return {IPC_TIMEOUT_ERROR, 0, {}};
+    const ssize_t n = ::send(fd, request.data(), request.size(), MSG_NOSIGNAL);
+    if (n < 0 && (errno == EINTR || errno == EAGAIN)) continue;
+    if (n <= 0) return {IPC_WRITE_ERROR, 0, {}};
+    request.remove_prefix(n);
+  }
+  if (::shutdown(fd, SHUT_WR) != 0) return {IPC_WRITE_ERROR, 0, {}};
+  std::string bytes;
+  char buf[4096];
+  while (true) {
+    if (!ready(POLLIN)) return {IPC_TIMEOUT_ERROR, 0, {}};
+    const ssize_t n = ::recv(fd, buf, sizeof(buf), 0);
+    if (n < 0 && (errno == EINTR || errno == EAGAIN)) continue;
+    if (n < 0) return {IPC_READ_ERROR, 0, {}};
+    if (n == 0) break;
+    if (static_cast<size_t>(n) > reply_limit - bytes.size()) {
+      return {IPC_MORE_DATA, 0, {}};
+    }
+    bytes.append(buf, n);
+  }
+  return {IPC_NO_ERROR, static_cast<uint32_t>(peer), std::move(bytes)};
+}
+
 // Client
 IPCClient::IPCClient(absl::string_view name)
     : socket_(kInvalidSocket),
@@ -259,7 +345,7 @@ void IPCClient::Init(absl::string_view name,
         (server_address.size() > kMaxSunPathLength) ? kMaxSunPathLength
                                                     : server_address.size();
     if (server_address.size() > kMaxSunPathLength) {
-      LOG(WARNING) << "too long path: " << server_address;
+      LOG(WARNING) << "IPC server address is too long";
     }
     socket_ = socket(PF_UNIX, SOCK_STREAM, 0);
     if (socket_ < 0) {
@@ -331,12 +417,20 @@ bool IPCClient::Call(absl::string_view request, std::string *response,
   ::shutdown(socket_, SHUT_WR);
 
   last_ipc_error_ = RecvMessage(socket_, response, timeout);
+  read_timed_out_ = last_ipc_error_ == IPC_TIMEOUT_ERROR;
   if (last_ipc_error_ != IPC_NO_ERROR) {
     LOG(ERROR) << "RecvMessage failed";
     return false;
   }
   MOZC_VLOG(1) << "Call succeeded";
   return true;
+}
+
+bool IPCClient::WaitingForReply() const {
+  if (!read_timed_out_) return false;
+  pollfd fd{socket_, POLLIN, 0};
+  const int ready = ::poll(&fd, 1, 0);
+  return ready == 0 || (ready < 0 && errno == EINTR);
 }
 
 bool IPCClient::Connected() const { return connected_; }

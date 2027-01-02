@@ -44,6 +44,8 @@ struct ZenzContextAssemblyResult {
 //   * right context prioritizes the immediate syntactic continuation and ends
 //     at a strong paragraph boundary or the first sentence boundary;
 //   * both directions preserve Unicode character budgets;
+//   * a cut through a supported multi-codepoint unit can only shorten the
+//     selected text. Both the original and shorter text must be permitted;
 //   * only the selected text is passed to ZenzContextSanitizer.
 //
 // This keeps structural selection separate from privacy and script policy.
@@ -53,6 +55,9 @@ class ZenzContextAssembler {
       const ZenzContextAssemblyInput& input) const;
 
  private:
+  enum class Side { kLeft, kRight };
+  ZenzContextAssemblySide AssembleSide(absl::string_view text, size_t max_chars,
+                                       Side side) const;
   static ZenzContextAssemblySide ToAssemblySide(
       const ZenzContextSanitizationResult& result);
 

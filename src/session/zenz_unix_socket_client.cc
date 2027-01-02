@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cerrno>
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
@@ -10,7 +11,6 @@
 #include <string>
 #include <utility>
 
-#include "absl/time/clock.h"
 #include "absl/time/time.h"
 #include "zenz/zenz_unix_socket_path.h"
 #include "zenz/zenz_wire_protocol.h"
@@ -19,6 +19,7 @@
 #include <fcntl.h>
 #include <poll.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
 #include <sys/un.h>
 #include <unistd.h>
 #endif  // !_WIN32
@@ -26,7 +27,6 @@
 #if defined(__APPLE__)
 #include <bsm/libbsm.h>
 #include <libproc.h>
-#include <sys/stat.h>
 
 #include <climits>
 #endif  // __APPLE__
@@ -73,8 +73,23 @@ bool IsCancelled(int fd) {
   return ::poll(&descriptor, 1, 0) > 0;
 }
 
-int RemainingTimeoutMsec(absl::Time deadline) {
-  const absl::Duration remaining = deadline - absl::Now();
+// One monotonic clock for startup, transmission and reception. A wall-clock
+// adjustment must not extend a pending correction or end it prematurely.
+absl::Duration MonotonicNow() {
+  return absl::FromChrono(std::chrono::steady_clock::now().time_since_epoch());
+}
+
+// Poll readiness is not proof of timeliness. A descheduled worker can resume
+// with a complete, readable reply after the deadline, without blocking again.
+bool MayTransfer(int cancellation_fd, absl::Duration deadline, bool* timed_out) {
+  if (IsCancelled(cancellation_fd)) return false;
+  if (MonotonicNow() < deadline) return true;
+  *timed_out = true;
+  return false;
+}
+
+int RemainingTimeoutMsec(absl::Duration deadline) {
+  const absl::Duration remaining = deadline - MonotonicNow();
   if (remaining <= absl::ZeroDuration()) {
     return 0;
   }
@@ -84,7 +99,7 @@ int RemainingTimeoutMsec(absl::Time deadline) {
       remaining_msec, std::numeric_limits<int>::max()));
 }
 
-bool WaitForFd(int fd, short events, absl::Time deadline, bool* timed_out,
+bool WaitForFd(int fd, short events, absl::Duration deadline, bool* timed_out,
                int cancellation_fd) {
   while (!IsCancelled(cancellation_fd)) {
     const int timeout_msec = RemainingTimeoutMsec(deadline);
@@ -140,7 +155,7 @@ bool DisableSigPipe(int fd) {
 }
 
 bool ConnectWithDeadline(int fd, const std::string& socket_path,
-                         absl::Time deadline, bool* timed_out,
+                         absl::Duration deadline, bool* timed_out,
                          int* connect_error, int cancellation_fd) {
   *connect_error = 0;
 
@@ -159,6 +174,14 @@ bool ConnectWithDeadline(int fd, const std::string& socket_path,
   }
 
   const int initial_error = errno;
+#if defined(__linux__) && !defined(__ANDROID__)
+  // AF_UNIX returns EAGAIN before queuing a connection on a full
+  // listener. POLLOUT and SO_ERROR do not establish that we have a peer.
+  if (initial_error == EAGAIN) {
+    *connect_error = initial_error;
+    return false;
+  }
+#endif
   if (initial_error != EINPROGRESS && initial_error != EAGAIN &&
       initial_error != EWOULDBLOCK) {
     *connect_error = initial_error;
@@ -190,11 +213,11 @@ struct SocketConnectResult {
   int error = 0;
   bool timed_out = false;
   const char* debug = nullptr;
+  bool queue_full = false;
 };
 
-SocketConnectResult OpenConnectedSocket(const std::string& socket_path,
-                                        absl::Time deadline,
-                                        int cancellation_fd) {
+SocketConnectResult ConnectOnce(const std::string& socket_path,
+                                absl::Duration deadline, int cancellation_fd) {
   SocketConnectResult result;
   if (IsCancelled(cancellation_fd)) {
     result.error = ECANCELED;
@@ -218,6 +241,7 @@ SocketConnectResult OpenConnectedSocket(const std::string& socket_path,
 
   if (!ConnectWithDeadline(fd, socket_path, deadline, &result.timed_out,
                            &result.error, cancellation_fd)) {
+    result.queue_full = result.error == EAGAIN && !result.timed_out;
     result.debug = result.timed_out ? "socket_connect_timeout"
                                     : "socket_connect_failed";
     ::close(fd);
@@ -225,6 +249,32 @@ SocketConnectResult OpenConnectedSocket(const std::string& socket_path,
   }
 
   result.fd = fd;
+  return result;
+}
+
+SocketConnectResult OpenConnectedSocket(const std::string& socket_path,
+                                        absl::Duration deadline,
+                                        int cancellation_fd) {
+  auto result = ConnectOnce(socket_path, deadline, cancellation_fd);
+#if defined(__linux__) && !defined(__ANDROID__)
+  // Retry only admission, never a write. Each attempt uses a fresh socket.
+  // The caller still performs peer checks before sending even the header.
+  int pause_ms = 2;
+  while (result.queue_full) {
+    const int remaining = RemainingTimeoutMsec(deadline);
+    if (!remaining) return {-1, ETIMEDOUT, true, "socket_connect_timeout"};
+    pollfd cancel{cancellation_fd, POLLIN, 0};
+    const int rc = ::poll(&cancel, 1, std::min(pause_ms, remaining));
+    if (rc < 0 && errno == EINTR) continue;
+    if (rc < 0) return {-1, errno, false, "socket_connect_failed"};
+    if (rc > 0) return {-1, ECANCELED, false, "socket_cancelled"};
+    if (MonotonicNow() >= deadline) {
+      return {-1, ETIMEDOUT, true, "socket_connect_timeout"};
+    }
+    result = ConnectOnce(socket_path, deadline, cancellation_fd);
+    pause_ms = std::min(16, pause_ms * 2);
+  }
+#endif
   return result;
 }
 
@@ -236,12 +286,12 @@ int SendFlags() {
 #endif
 }
 
-bool WriteAll(int fd, const void* data, uint32_t size, absl::Time deadline,
+bool WriteAll(int fd, const void* data, uint32_t size, absl::Duration deadline,
               bool* timed_out, int cancellation_fd) {
   const uint8_t* current = static_cast<const uint8_t*>(data);
   uint32_t remaining = size;
   while (remaining > 0) {
-    if (IsCancelled(cancellation_fd)) {
+    if (!MayTransfer(cancellation_fd, deadline, timed_out)) {
       return false;
     }
     const ssize_t written =
@@ -265,15 +315,15 @@ bool WriteAll(int fd, const void* data, uint32_t size, absl::Time deadline,
     }
     return false;
   }
-  return true;
+  return MayTransfer(cancellation_fd, deadline, timed_out);
 }
 
-bool ReadAll(int fd, void* data, uint32_t size, absl::Time deadline,
+bool ReadAll(int fd, void* data, uint32_t size, absl::Duration deadline,
              bool* timed_out, int cancellation_fd) {
   uint8_t* current = static_cast<uint8_t*>(data);
   uint32_t remaining = size;
   while (remaining > 0) {
-    if (IsCancelled(cancellation_fd)) {
+    if (!MayTransfer(cancellation_fd, deadline, timed_out)) {
       return false;
     }
     const ssize_t read_size = ::recv(fd, current, remaining, 0);
@@ -296,10 +346,10 @@ bool ReadAll(int fd, void* data, uint32_t size, absl::Time deadline,
     }
     return false;
   }
-  return true;
+  return MayTransfer(cancellation_fd, deadline, timed_out);
 }
 
-#if defined(__APPLE__)
+#if defined(__APPLE__) || (defined(__linux__) && !defined(__ANDROID__))
 bool IsPrivateSocketDirectory(const std::string& socket_path) {
   const size_t slash = socket_path.rfind('/');
   if (slash == std::string::npos || slash == 0) {
@@ -313,6 +363,27 @@ bool IsPrivateSocketDirectory(const std::string& socket_path) {
 }
 
 bool IsTrustedScorerPeer(int fd, const std::string& expected_executable) {
+#if defined(__linux__)
+  // Inspect the connected socket before writing any part of a frame. A
+  // second server can use the same installed scorer, so do not assume the
+  // peer is our own child. A package replacement must not silently authorize
+  // an old process just because its executable used to have the same name.
+  struct ucred peer = {};
+  socklen_t size = sizeof(peer);
+  if (::getsockopt(fd, SOL_SOCKET, SO_PEERCRED, &peer, &size) != 0 ||
+      size != sizeof(peer) || peer.pid <= 0 || peer.uid != ::geteuid()) {
+    return false;
+  }
+  if (expected_executable.empty()) return true;
+  const std::string image = "/proc/" + std::to_string(peer.pid) + "/exe";
+  struct stat expected = {}, actual = {};
+  return ::lstat(expected_executable.c_str(), &expected) == 0 &&
+         S_ISREG(expected.st_mode) && (expected.st_mode & S_IXUSR) != 0 &&
+         !(expected.st_mode & (S_IWGRP | S_IWOTH | S_ISUID | S_ISGID)) &&
+         (expected.st_uid == 0 || expected.st_uid == ::geteuid()) &&
+         ::stat(image.c_str(), &actual) == 0 &&
+         actual.st_dev == expected.st_dev && actual.st_ino == expected.st_ino;
+#else
   uid_t uid = 0;
   gid_t gid = 0;
   if (::getpeereid(fd, &uid, &gid) != 0 || uid != ::geteuid()) {
@@ -340,8 +411,9 @@ bool IsTrustedScorerPeer(int fd, const std::string& expected_executable) {
     return false;
   }
   return std::strcmp(image, expected) == 0;
+#endif
 }
-#endif  // __APPLE__
+#endif  // macOS or desktop Linux
 
 #endif  // !_WIN32
 
@@ -374,18 +446,39 @@ ZenzUnixSocketClient::ZenzUnixSocketClient(
 
 ZenzUnixSocketClient::ZenzUnixSocketClient(
     std::string socket_path, CancellableScorerLauncher scorer_launcher,
-    absl::Duration startup_timeout)
+    absl::Duration startup_timeout, std::string expected_peer_executable)
     : socket_path_(std::move(socket_path)),
       cancellable_scorer_launcher_(std::move(scorer_launcher)),
       startup_timeout_(startup_timeout > absl::ZeroDuration()
                            ? startup_timeout
-                           : absl::Milliseconds(1)) {}
+                           : absl::Milliseconds(1)),
+      expected_peer_executable_(std::move(expected_peer_executable)) {}
 
 bool ZenzUnixSocketClient::IsAvailable() const {
 #if defined(_WIN32)
   return false;
 #else
   return ::mozc::zenz::IsValidZenzUnixSocketPath(socket_path_);
+#endif
+}
+
+void ZenzUnixSocketClient::PrepareRuntime() {
+#if defined(__linux__) && !defined(__ANDROID__)
+  // Only a definitely absent endpoint warrants speculative work. A stale
+  // socket, an inaccessible path or any running peer is left to Convert().
+  // Do not connect, write bytes or infer anything about peer identity here.
+  if (!cancellable_scorer_launcher_ || expected_peer_executable_.empty() ||
+      !IsAvailable()) {
+    return;
+  }
+  struct stat info;
+  if (::lstat(socket_path_.c_str(), &info) != 0 && errno == ENOENT) {
+    const auto limit = MonotonicNow() + startup_timeout_;
+    const CancelCheck cancelled = [this, limit] {
+      return IsStopRequested() || IsCancelRequested() || MonotonicNow() >= limit;
+    };
+    if (!cancelled()) cancellable_scorer_launcher_(cancelled);
+  }
 #endif
 }
 
@@ -403,7 +496,18 @@ ZenzLiveResponse ZenzUnixSocketClient::Convert(
     response.debug = "invalid_socket_path";
     return response;
   }
-  if (request.prompt.size() > std::numeric_limits<uint32_t>::max()) {
+  if (request.prompt.empty()) {
+    response.debug = "empty_prompt";
+    return response;
+  }
+  // A prepare that cannot carry its scope would otherwise be encoded as
+  // an ordinary conversion. Such a request must never reach the backend.
+  if (request.prepare_history &&
+      zenz::RequestKind(request.history_scope, true) != zenz::kZenzWireKindPrepare) {
+    response.debug = "invalid_prepare_scope";
+    return response;
+  }
+  if (request.prompt.size() > zenz::kPosixMaxPromptBytes) {
     response.debug = "prompt_too_large";
     return response;
   }
@@ -427,10 +531,22 @@ ZenzLiveResponse ZenzUnixSocketClient::Convert(
     }
   });
 
-  const absl::Time start = absl::Now();
-  const absl::Duration request_timeout =
-      absl::Milliseconds(std::max<uint32_t>(1, request.timeout_msec));
-  absl::Time request_deadline = start + request_timeout;
+  const absl::Duration start = MonotonicNow();
+  // Zero means "use the maximum" on the wire. Send the same positive
+  // timeout the client uses, including for a zero-valued configuration.
+  const uint32_t timeout_msec = std::max<uint32_t>(1, request.timeout_msec);
+  const absl::Duration request_timeout = absl::Milliseconds(timeout_msec);
+  // The session budget also includes queueing and launch. It is an outer
+  // bound, independent of the per-inference timeout on a ready connection.
+  const auto adoption_deadline =
+      absl::FromChrono(request.adoption_deadline.time_since_epoch());
+  if (start >= adoption_deadline) {
+    response.timeout = true;
+    response.debug = "socket_request_expired";
+    return response;
+  }
+  absl::Duration request_deadline =
+      std::min(start + request_timeout, adoption_deadline);
 
   SocketConnectResult connection = OpenConnectedSocket(
       socket_path_, request_deadline, cancellation_read.get());
@@ -446,17 +562,34 @@ ZenzLiveResponse ZenzUnixSocketClient::Convert(
       return IsStopRequested() || IsCancelRequested() ||
              IsCancelled(cancellation_read.get());
     };
-    const bool launched = cancellable_scorer_launcher_
-                              ? cancellable_scorer_launcher_(is_cancelled)
-                              : scorer_launcher_();
-    if (!launched || is_cancelled()) {
-      response.debug = is_cancelled() ? "socket_cancelled"
-                                      : "scorer_launch_failed";
+    // A cooperative launcher can wait for the process owner. Charge that
+    // wait and socket readiness to one budget. Legacy synchronous launchers
+    // cannot be interrupted, but a late return cannot authorize a write.
+    const absl::Duration startup_deadline =
+        std::min(MonotonicNow() + startup_timeout_, adoption_deadline);
+    const CancelCheck abandon = [&] {
+      return is_cancelled() || MonotonicNow() >= startup_deadline;
+    };
+    const bool launched = !is_cancelled() && MonotonicNow() < adoption_deadline &&
+        (cancellable_scorer_launcher_ ? cancellable_scorer_launcher_(abandon)
+                                      : scorer_launcher_());
+    if (!launched || abandon()) {
+      const bool cancelled = is_cancelled();
+      response.timeout = !cancelled && MonotonicNow() >= startup_deadline;
+      if (cancelled) {
+        response.debug = "socket_cancelled";
+      } else if (response.timeout) {
+        response.debug = startup_deadline == adoption_deadline
+                             ? "socket_request_expired"
+                             : "socket_startup_timeout";
+      } else {
+        response.debug = "scorer_launch_failed";
+      }
       return response;
     }
 
-    const absl::Time startup_deadline = absl::Now() + startup_timeout_;
-    while (true) {
+    while (MayTransfer(cancellation_read.get(), startup_deadline,
+                       &connection.timed_out)) {
       connection = OpenConnectedSocket(socket_path_, startup_deadline,
                                        cancellation_read.get());
       if (connection.fd >= 0 || connection.timed_out ||
@@ -464,7 +597,7 @@ ZenzLiveResponse ZenzUnixSocketClient::Convert(
         break;
       }
 
-      const absl::Duration remaining = startup_deadline - absl::Now();
+      const absl::Duration remaining = startup_deadline - MonotonicNow();
       if (remaining <= absl::ZeroDuration()) {
         connection.timed_out = true;
         break;
@@ -476,15 +609,20 @@ ZenzLiveResponse ZenzUnixSocketClient::Convert(
              std::min(20, RemainingTimeoutMsec(startup_deadline)));
     }
 
-    if (connection.fd < 0 &&
-        (connection.timed_out || absl::Now() >= startup_deadline)) {
-      response.timeout = true;
-      response.debug = "socket_startup_timeout";
+    // A connection can become available while the worker is suspended.
+    // Check readiness against the startup budget before granting a fresh
+    // inference budget. Never send a prompt on a late connection.
+    const absl::Duration ready_at = MonotonicNow();
+    const bool cancelled = is_cancelled();
+    if (cancelled || connection.timed_out || ready_at >= startup_deadline) {
+      ScopedFd discard(connection.fd);
+      response.timeout = !cancelled;
+      response.debug = cancelled ? "socket_cancelled" : "socket_startup_timeout";
       return response;
     }
 
     if (connection.fd >= 0) {
-      request_deadline = absl::Now() + request_timeout;
+      request_deadline = std::min(ready_at + request_timeout, adoption_deadline);
     }
   }
 
@@ -496,8 +634,21 @@ ZenzLiveResponse ZenzUnixSocketClient::Convert(
     return response;
   }
 
-  ScopedFd socket_fd(connection.fd);
-#if defined(__APPLE__)
+  return Exchange(connection.fd, cancellation_read.get(), start,
+                  request_deadline, request);
+#endif  // _WIN32
+}
+
+#if !defined(_WIN32)
+ZenzLiveResponse ZenzUnixSocketClient::Exchange(
+    int fd, int cancellation_fd, absl::Duration start,
+    absl::Duration request_deadline, const ZenzLiveRequest& request) const {
+  ScopedFd socket_fd(fd);
+  ZenzLiveResponse response;
+  response.generation = request.generation;
+  response.key = request.key;
+  const uint32_t timeout_msec = std::max<uint32_t>(1, request.timeout_msec);
+#if defined(__APPLE__) || (defined(__linux__) && !defined(__ANDROID__))
   // Never send the user's text before the endpoint is proven to be ours, even
   // when the path looks private: a later path swap must not redirect input.
   if (!IsPrivateSocketDirectory(socket_path_) ||
@@ -505,7 +656,7 @@ ZenzLiveResponse ZenzUnixSocketClient::Convert(
     response.debug = "socket_peer_untrusted";
     return response;
   }
-#endif  // __APPLE__
+#endif  // macOS or desktop Linux
   bool timed_out = false;
 
   ZenzWireRequestHeader request_header = {};
@@ -514,21 +665,35 @@ ZenzLiveResponse ZenzUnixSocketClient::Convert(
   request_header.kind =
       zenz::RequestKind(request.history_scope, request.prepare_history);
   request_header.generation = request.generation;
-  request_header.timeout_msec = request.timeout_msec;
+  // Include connection and peer validation time in the wire budget.
+  // The local absolute deadline still applies even to a sub-ms remainder.
+#if defined(__linux__) && !defined(__ANDROID__)
+  const int remaining_msec = RemainingTimeoutMsec(request_deadline);
+#else
+  const int remaining_msec = RemainingTimeoutMsec(
+      absl::FromChrono(request.adoption_deadline.time_since_epoch()));
+#endif
+  if (remaining_msec == 0) {
+    response.timeout = true;
+    response.debug = "socket_request_expired";
+    return response;
+  }
+  request_header.timeout_msec =
+      std::min(timeout_msec, static_cast<uint32_t>(remaining_msec));
   request_header.max_output_chars = request.max_output_chars;
   request_header.prompt_size = static_cast<uint32_t>(request.prompt.size());
 
   bool ok = WriteAll(socket_fd.get(), &request_header, sizeof(request_header),
-                     request_deadline, &timed_out, cancellation_read.get());
+                     request_deadline, &timed_out, cancellation_fd);
   if (ok && zenz::HasHistoryScope(request_header.kind)) {
     ok = WriteAll(socket_fd.get(), &request.history_scope,
                   sizeof(request.history_scope), request_deadline, &timed_out,
-                  cancellation_read.get());
+                  cancellation_fd);
   }
   if (ok && !request.prompt.empty()) {
     ok = WriteAll(socket_fd.get(), request.prompt.data(),
                   static_cast<uint32_t>(request.prompt.size()),
-                  request_deadline, &timed_out, cancellation_read.get());
+                  request_deadline, &timed_out, cancellation_fd);
   }
   if (!ok) {
     response.timeout = timed_out;
@@ -539,7 +704,7 @@ ZenzLiveResponse ZenzUnixSocketClient::Convert(
 
   ZenzWireResponseHeader response_header = {};
   ok = ReadAll(socket_fd.get(), &response_header, sizeof(response_header),
-               request_deadline, &timed_out, cancellation_read.get());
+               request_deadline, &timed_out, cancellation_fd);
   if (!ok) {
     response.timeout = timed_out;
     response.debug = timed_out ? "socket_read_header_timeout"
@@ -562,12 +727,12 @@ ZenzLiveResponse ZenzUnixSocketClient::Convert(
   std::string value(response_header.value_size, '\0');
   if (response_header.value_size > 0) {
     ok = ReadAll(socket_fd.get(), value.data(), response_header.value_size,
-                 request_deadline, &timed_out, cancellation_read.get());
+                 request_deadline, &timed_out, cancellation_fd);
   }
   std::string debug(response_header.debug_size, '\0');
   if (ok && response_header.debug_size > 0) {
     ok = ReadAll(socket_fd.get(), debug.data(), response_header.debug_size,
-                 request_deadline, &timed_out, cancellation_read.get());
+                 request_deadline, &timed_out, cancellation_fd);
   }
   if (!ok) {
     response.timeout = timed_out;
@@ -576,14 +741,31 @@ ZenzLiveResponse ZenzUnixSocketClient::Convert(
     return response;
   }
 
-  response.ok = response_header.status == kZenzWireStatusOk;
-  response.timeout = response_header.status == kZenzWireStatusTimeout;
-  response.value = std::move(value);
-  response.debug = std::move(debug);
-  response.latency = absl::Now() - start;
+  response.latency = MonotonicNow() - start;
+  // Only a successful response can supply a candidate or a history preparation
+  // instruction. Do not let peer text mislabel an error as a reading mismatch
+  // or expose the peer's diagnostic payload to the application.
+  switch (response_header.status) {
+    case kZenzWireStatusOk:
+      response.ok = true;
+      response.value = std::move(value);
+      response.debug = std::move(debug);
+      break;
+    case kZenzWireStatusTimeout:
+      response.timeout = true;
+      response.debug = "scorer_timeout";
+      break;
+    case zenz::kZenzWireStatusError:
+      response.debug = debug == "backend_unavailable" ? "backend_unavailable"
+                                                       : "scorer_error";
+      break;
+    default:
+      response.debug = "socket_response_status_invalid";
+      break;
+  }
   return response;
-#endif  // _WIN32
 }
+#endif  // !_WIN32
 
 }  // namespace session
 }  // namespace mozc

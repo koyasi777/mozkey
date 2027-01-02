@@ -163,6 +163,11 @@ const char* kScenarioFileList[] = {
 #endif  // !__APPLE__
     DATA_DIR "handwriting.txt",
     DATA_DIR "insert_characters.txt",
+#if defined(__linux__) && !defined(__ANDROID__) && !defined(GOOGLE_JAPANESE_INPUT_BUILD)
+    DATA_DIR "insert_spaces_linux.txt",
+#else
+    DATA_DIR "insert_spaces.txt",
+#endif
     DATA_DIR "mobile_partial_variant_candidates.txt",
     DATA_DIR "on_off_cancel.txt",
     DATA_DIR "partial_suggestion.txt",

@@ -173,8 +173,14 @@ void ZenzLinuxScorerLaunchManager::OwnerLoop() {
     std::unique_lock<std::mutex> lock(mutex_);
     if (stop_) break;
     if (!pending_) {
-      cv_.wait_for(lock, kReapPoll,
-                   [this] { return stop_ || static_cast<bool>(pending_); });
+      const auto work = [this] { return stop_ || static_cast<bool>(pending_); };
+      // An absent runtime has no child to reap. Do not wake the desktop
+      // periodically just because a Session constructed the optional client.
+      if (child > 0) {
+        cv_.wait_for(lock, kReapPoll, work);
+      } else {
+        cv_.wait(lock, work);
+      }
       continue;
     }
     const auto request = pending_;

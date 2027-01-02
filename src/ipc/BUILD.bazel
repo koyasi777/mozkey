@@ -50,7 +50,7 @@ mozc_cc_library(
         "unix_ipc.cc",
         "win32_ipc.cc",
     ],
-    hdrs = ["ipc.h"],
+    hdrs = ["ipc.h", "linux_session_query.h"],
     visibility = [
         "//client:__pkg__",
         "//gui:__subpackages__",

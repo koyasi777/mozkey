@@ -1,10 +1,17 @@
 #include "session/zenz_feedback_store.h"
 
+#ifdef MOZKEY_LINUX_SESSION_FEEDBACK
+#include <charconv>
+#include "session/linux_feedback_file.h"
+#endif
+
 #include <algorithm>
 #include <cstdint>
 #include <fstream>
 #include <istream>
+#include <limits>
 #include <map>
+#include <memory>
 #include <mutex>
 #include <ostream>
 #include <sstream>
@@ -19,6 +26,7 @@
 #include "base/file_stream.h"
 #include "base/file_util.h"
 #include "base/system_util.h"
+#include "base/util.h"
 
 #if defined(_WIN32)
 #include <windows.h>
@@ -403,6 +411,10 @@ bool IsValidUtf8ForFeedback(absl::string_view s) {
       CP_UTF8, MB_ERR_INVALID_CHARS, s.data(), input_size, nullptr, 0);
   return wide_size > 0;
 }
+#elif defined(MOZKEY_LINUX_SESSION_FEEDBACK)
+bool IsValidUtf8ForFeedback(absl::string_view s) {
+  return s.find('\0') == absl::string_view::npos && Util::IsValidUtf8(s);
+}
 #else
 bool IsValidUtf8ForFeedback(absl::string_view) {
   return true;
@@ -433,6 +445,17 @@ struct ParsedFeedbackRecord {
   std::string reason;
 };
 
+bool FeedbackFieldsFit(absl::string_view key, absl::string_view context_class,
+                       absl::string_view value, absl::string_view reason) {
+  constexpr size_t kMaxKeyBytes = 512;
+  constexpr size_t kMaxContextClassBytes = 64;
+  constexpr size_t kMaxValueBytes = 512;
+  constexpr size_t kMaxReasonBytes = 128;
+  return key.size() <= kMaxKeyBytes &&
+         context_class.size() <= kMaxContextClassBytes &&
+         value.size() <= kMaxValueBytes && reason.size() <= kMaxReasonBytes;
+}
+
 bool IsSafeFeedbackRecord(const ParsedFeedbackRecord& record) {
   if (record.action != "accepted" &&
       record.action != "accepted_rollback" &&
@@ -448,15 +471,8 @@ bool IsSafeFeedbackRecord(const ParsedFeedbackRecord& record) {
     return false;
   }
 
-  constexpr size_t kMaxKeyBytes = 512;
-  constexpr size_t kMaxContextClassBytes = 64;
-  constexpr size_t kMaxValueBytes = 512;
-  constexpr size_t kMaxReasonBytes = 128;
-
-  if (record.key.size() > kMaxKeyBytes ||
-      record.context_class.size() > kMaxContextClassBytes ||
-      record.value.size() > kMaxValueBytes ||
-      record.reason.size() > kMaxReasonBytes) {
+  if (!FeedbackFieldsFit(record.key, record.context_class,
+                         record.value, record.reason)) {
     return false;
   }
 
@@ -949,7 +965,7 @@ bool LoadRecordsFromStream(std::istream* input,
   return ok || !strict;
 }
 
-std::vector<ParsedFeedbackRecord> LoadFeedbackRecords() {
+[[maybe_unused]] std::vector<ParsedFeedbackRecord> LoadFeedbackRecords() {
 #if defined(_WIN32)
   const std::wstring path_w = GetFeedbackPathWide();
   const FeedbackFileStamp stamp = GetFeedbackFileStamp(path_w);
@@ -1048,35 +1064,6 @@ std::vector<ParsedFeedbackRecord> LoadFeedbackRecords() {
 #endif
 }
 
-std::map<FeedbackKey, Counts> LoadCounts() {
-  std::map<FeedbackKey, Counts> counts;
-
-  for (const ParsedFeedbackRecord& record : LoadFeedbackRecords()) {
-    Counts& c = counts[FeedbackKey(
-        record.key, record.context_class, record.value)];
-
-    if (record.action == "accepted") {
-      AddAccepted(&c);
-    } else if (record.action == "accepted_rollback") {
-      RollbackAccepted(&c);
-    } else if (record.action == "rejected") {
-      AddRejected(record.reason, &c);
-    }
-  }
-
-  // A fully compensated accepted observation has no remaining learning signal.
-  // Drop the zero-count key so ListEntries() does not expose a ghost neutral
-  // entry while Decide() still behaves as if no record existed.
-  for (auto it = counts.begin(); it != counts.end();) {
-    if (it->second.accepted == 0 && it->second.rejected == 0) {
-      it = counts.erase(it);
-    } else {
-      ++it;
-    }
-  }
-
-  return counts;
-}
 
 #if defined(_WIN32)
 bool WriteRecordsToPath(const std::wstring& path,
@@ -1200,7 +1187,7 @@ bool WriteFeedbackRecordsAtomically(
   return true;
 }
 #else
-bool WriteFeedbackRecordsAtomically(
+[[maybe_unused]] bool WriteFeedbackRecordsAtomically(
     const std::vector<ParsedFeedbackRecord>&) {
   StoreDebugOutput(
       "atomic write failed: zenz feedback store persistence is unsupported");
@@ -1208,11 +1195,275 @@ bool WriteFeedbackRecordsAtomically(
 }
 #endif
 
-bool AppendRecord(absl::string_view action,
-                  absl::string_view key,
-                  absl::string_view context_class,
-                  absl::string_view value,
-                  absl::string_view reason) {
+}  // namespace
+
+#ifdef MOZKEY_LINUX_SESSION_FEEDBACK
+struct ZenzFeedbackStore::SessionMemory {
+  // Store only aggregates, never a log of individual edits. Do not evict a
+  // deliberate block to accept another observation. The count cap also keeps
+  // weighted sums within int even when all compatible classes are combined.
+  static constexpr size_t kMaxEntries = 128;
+  static constexpr int kMaxObservations = 4096;
+  // Reserve one more observation for an explicit block on an existing pair.
+  static_assert(kMaxEntries <= std::numeric_limits<int>::max() /
+                                    (kMaxObservations + 1) / kHardRejectWeight);
+  std::map<FeedbackKey, Counts> counts;
+  std::unique_ptr<LinuxFeedbackFile> file;
+
+  // Store no timestamps, reasons, rejected text fragments or raw context.
+  // All derived scores are recomputed or checked against their possible
+  // weights. Changing the scoring scheme requires a new format version.
+  std::string Encode() const {
+    if (counts.empty()) return {};
+    std::string out = absl::StrCat("MKF1\t", counts.size(), "\n");
+    for (const auto& [key, c] : counts) {
+      const auto& [reading, context, value] = key;
+      absl::StrAppend(&out, reading, "\t", context, "\t", value, "\t",
+                      c.accepted, "\t", c.rejected, "\t", c.auto_block_rejected,
+                      "\t", c.negative_score, "\n");
+    }
+    return out;
+  }
+
+  static bool Number(const std::string& text, int& value) {
+    const auto end = text.data() + text.size();
+    const auto result = std::from_chars(text.data(), end, value);
+    return result.ec == std::errc{} && result.ptr == end && value >= 0;
+  }
+
+  bool Decode(const std::string& bytes) {
+    if (bytes.empty()) return true;
+    std::istringstream stream(bytes);
+    std::string line;
+    if (!std::getline(stream, line) || line.size() > 10) return false;
+    while (std::getline(stream, line)) {
+      if (Full() || line.size() > 1152) return false;
+      const auto f = SplitTab(line);
+      Counts c;
+      if (f.size() != 7 ||
+          !IsSafeFeedbackRecord({"accepted", f[0], f[1], f[2], ""}) ||
+          IsSensitiveFeedbackContextClass(f[1]) ||
+          !Number(f[3], c.accepted) || !Number(f[4], c.rejected) ||
+          !Number(f[5], c.auto_block_rejected) ||
+          !Number(f[6], c.negative_score) ||
+          c.accepted > kMaxObservations || c.rejected > kMaxObservations + 1 ||
+          c.auto_block_rejected > c.rejected) return false;
+      const int hard = c.rejected - c.auto_block_rejected;
+      const int total = c.accepted + c.rejected;
+      if (total == 0 || total > kMaxObservations + (hard > 0)) return false;
+      // Automatic refusals weigh 150, 200 or 400. Relative to the minimum
+      // these add zero, one or five steps of 50 per observation.
+      static_assert(kSpaceRevertRejectWeight == 150 &&
+                    kPredictAfterZenzRejectWeight == 200 &&
+                    kExplicitConversionRejectWeight == 400 &&
+                    kLegacyRejectWeight == 400);
+      const int extra = c.negative_score - hard * kHardRejectWeight -
+                        c.auto_block_rejected * kSpaceRevertRejectWeight;
+      if (extra < 0 || extra % 50 != 0 ||
+          extra / 250 + (extra % 250) / 50 > c.auto_block_rejected) return false;
+      c.hard_rejected = hard != 0;
+      c.positive_score = c.accepted * kAcceptedFeedbackWeight;
+      if (!counts.emplace(FeedbackKey(f[0], f[1], f[2]), c).second) return false;
+    }
+    // Also check version, cardinality, final newline and canonical order.
+    return Encode() == bytes;
+  }
+
+  bool Load(bool create) {
+    file = std::make_unique<LinuxFeedbackFile>();
+    std::string bytes;
+    return file->Open(create) && file->Read(&bytes) && Decode(bytes);
+  }
+
+  template <typename Edit>
+  bool Update(Edit edit) {
+    if (!file) return edit(*this);
+    SessionMemory next;
+    next.counts = counts;
+    if (!edit(next) || !file->Replace(next.Encode())) return false;
+    counts.swap(next.counts);
+    return true;
+  }
+
+  bool Full() const { return counts.size() >= kMaxEntries; }
+
+  bool Apply(const ParsedFeedbackRecord& record) {
+    const FeedbackKey key(record.key, record.context_class, record.value);
+    auto it = counts.find(key);
+    if (record.action == "accepted_rollback") {
+      if (it == counts.end() || it->second.accepted == 0) return false;
+      RollbackAccepted(&it->second);
+      if (it->second.accepted == 0 && it->second.rejected == 0) {
+        counts.erase(it);
+      }
+      return true;
+    }
+    if (it == counts.end()) {
+      if (Full()) return false;
+      it = counts.try_emplace(key).first;
+    }
+    Counts& c = it->second;
+    if (c.accepted + c.rejected >= kMaxObservations &&
+        (c.hard_rejected || !IsHardRejectReason(record.reason))) {
+      return false;
+    }
+    if (record.action == "accepted") {
+      AddAccepted(&c);
+    } else {
+      AddRejected(record.reason, &c);
+    }
+    return true;
+  }
+};
+
+ZenzFeedbackStore::ZenzFeedbackStore() = default;
+ZenzFeedbackStore::~ZenzFeedbackStore() = default;
+
+void ZenzFeedbackStore::EnableSessionMemory(bool enabled) {
+  if (!enabled) {
+    memory_.reset();
+  } else if (!memory_ || UsingProfile()) {
+    memory_ = std::make_shared<SessionMemory>();
+  }
+}
+
+bool ZenzFeedbackStore::AttachProfile(Profile& profile) {
+  memory_.reset();
+  auto active = profile.active_.lock();
+  if (!active) {
+    active = std::make_shared<SessionMemory>();
+    if (!active->Load(true)) return false;
+    profile.active_ = active;
+  }
+  memory_ = std::move(active);
+  return true;
+}
+
+bool ZenzFeedbackStore::UsingProfile() const {
+  return memory_ && memory_->file != nullptr;
+}
+
+namespace {
+void KeepOnlyBlocks(std::map<FeedbackKey, Counts>& rows) {
+  for (auto it = rows.begin(); it != rows.end();) {
+    if (!it->second.hard_rejected) {
+      it = rows.erase(it);
+      continue;
+    }
+    // A blocked pair may also have observations. Rebuild only the one
+    // explicit veto, discarding weights and automatic rejection counts.
+    it->second = Counts{};
+    AddRejected("hard_reject", &it->second);
+    ++it;
+  }
+}
+
+}  // namespace
+
+void ZenzFeedbackStore::ClearSessionObservations() {
+  if (memory_ && !UsingProfile()) KeepOnlyBlocks(memory_->counts);
+}
+
+bool ZenzFeedbackStore::Profile::Clear(bool keep_manual_blocks) {
+  auto current = active_.lock();
+  if (!keep_manual_blocks) {
+    // Explicit deletion also works on unreadable formats, without decoding.
+    if (!current) {
+      LinuxFeedbackFile file;
+      return file.Open(false) && file.Erase();
+    }
+    if (!current->file->Erase()) return false;
+    current->counts.clear();
+    return true;
+  }
+  if (!current) {
+    current = std::make_shared<SessionMemory>();
+    if (!current->Load(false)) return false;
+  }
+  if (current->counts.empty()) return true;
+  return current->Update([](SessionMemory& staged) {
+    KeepOnlyBlocks(staged.counts);
+    return true;
+  });
+}
+
+bool ZenzFeedbackStore::CanUseSessionMemory(
+    absl::string_view context_class) const {
+  return memory_ && (context_class.empty() ||
+                     (IsKnownContextClass(context_class) &&
+                      !IsSensitiveFeedbackContextClass(context_class)));
+}
+
+bool ZenzFeedbackStore::SessionBlockWouldOverflow(
+    absl::string_view key, absl::string_view context_class,
+    absl::string_view value) const {
+  // A compatible context may contribute to ranking, but it does not own
+  // the slot needed to record this particular refusal. Each existing slot
+  // reserves one hard rejection even after its observation limit.
+  if (!memory_ || !memory_->Full()) return false;
+  return !FeedbackFieldsFit(key, context_class, value, "") ||
+         !memory_->counts.contains(FeedbackKey(
+             std::string(key), NormalizeContextClass(context_class),
+             std::string(value)));
+}
+
+bool ZenzFeedbackStore::HasSessionFeedbackForKey(absl::string_view key) const {
+  if (!memory_ || memory_->counts.empty() || key.empty() ||
+      !FeedbackFieldsFit(key, "", "", "")) {
+    return false;
+  }
+  const auto& counts = memory_->counts;
+  const auto it = counts.lower_bound(FeedbackKey(std::string(key), "", ""));
+  return it != counts.end() && std::get<0>(it->first) == key;
+}
+#endif
+
+decltype(auto) ZenzFeedbackStore::LoadCounts() const {
+#ifdef MOZKEY_LINUX_SESSION_FEEDBACK
+  // A standalone rewriter owns no session and never allocates a cache.
+  static const std::map<FeedbackKey, Counts> empty;
+  return memory_ ? std::as_const(memory_->counts) : empty;
+#else
+  std::map<FeedbackKey, Counts> counts;
+
+  for (const ParsedFeedbackRecord& record : LoadFeedbackRecords()) {
+    Counts& c = counts[FeedbackKey(
+        record.key, record.context_class, record.value)];
+
+    if (record.action == "accepted") {
+      AddAccepted(&c);
+    } else if (record.action == "accepted_rollback") {
+      RollbackAccepted(&c);
+    } else if (record.action == "rejected") {
+      AddRejected(record.reason, &c);
+    }
+  }
+
+  // A fully compensated accepted observation has no remaining learning signal.
+  // Drop the zero-count key so ListEntries() does not expose a ghost neutral
+  // entry while Decide() still behaves as if no record existed.
+  for (auto it = counts.begin(); it != counts.end();) {
+    if (it->second.accepted == 0 && it->second.rejected == 0) {
+      it = counts.erase(it);
+    } else {
+      ++it;
+    }
+  }
+
+  return counts;
+#endif
+}
+
+bool ZenzFeedbackStore::AppendRecord(
+    absl::string_view action, absl::string_view key,
+    absl::string_view context_class, absl::string_view value,
+    absl::string_view reason) {
+#ifdef MOZKEY_LINUX_SESSION_FEEDBACK
+  if (!CanUseSessionMemory(context_class) ||
+      !FeedbackFieldsFit(key, context_class, value, reason)) {
+    return false;
+  }
+#endif
   ParsedFeedbackRecord record;
   record.action = std::string(action);
   record.key = std::string(key);
@@ -1220,6 +1471,10 @@ bool AppendRecord(absl::string_view action,
   record.value = std::string(value);
   record.reason = std::string(reason);
 
+#ifdef MOZKEY_LINUX_SESSION_FEEDBACK
+  return IsSafeFeedbackRecord(record) &&
+         memory_->Update([&](SessionMemory& m) { return m.Apply(record); });
+#else
   if (!IsSafeFeedbackRecord(record)) {
     StoreDebugOutput(absl::StrCat(
         "append rejected invalid record action=", action,
@@ -1295,9 +1550,8 @@ bool AppendRecord(absl::string_view action,
       " ", RedactedStats("value", value),
       " reason=", reason));
   return true;
+#endif
 }
-
-}  // namespace
 
 ZenzFeedbackDecision ZenzFeedbackStore::Decide(
     absl::string_view key,
@@ -1320,7 +1574,7 @@ ZenzFeedbackDecision ZenzFeedbackStore::Decide(
     absl::string_view key, absl::string_view context_class,
     absl::string_view value,
     const ZenzFeedbackReusePolicy& reuse_policy) const {
-  const std::map<FeedbackKey, Counts> counts = LoadCounts();
+  const auto& counts = LoadCounts();
 
   const std::string normalized_key(key);
   const std::string normalized_context_class =
@@ -1375,7 +1629,7 @@ bool ZenzFeedbackStore::IsManuallyBlocked(
   const std::string normalized_context_class =
       NormalizeContextClass(context_class);
   const std::string normalized_value(value);
-  const std::map<FeedbackKey, Counts> counts = LoadCounts();
+  const auto& counts = LoadCounts();
   for (const auto& item : counts) {
     const FeedbackKey& feedback_key = item.first;
     if (!item.second.hard_rejected || std::get<0>(feedback_key) != normalized_key ||
@@ -1412,7 +1666,7 @@ std::vector<ZenzFeedbackCandidate> ZenzFeedbackStore::GetRankedCandidates(
   if (ExcludesAutomaticFeedback(key, reuse_policy)) {
     return {};
   }
-  const std::map<FeedbackKey, Counts> counts = LoadCounts();
+  const auto& counts = LoadCounts();
 
   const std::string normalized_key(key);
   const std::string normalized_context_class =
@@ -1529,7 +1783,7 @@ std::vector<ZenzFeedbackEntry> ZenzFeedbackStore::ListEntries(
 
 std::vector<ZenzFeedbackEntry> ZenzFeedbackStore::ListEntries(
     const ZenzFeedbackReusePolicy& reuse_policy) const {
-  const std::map<FeedbackKey, Counts> counts = LoadCounts();
+  const auto& counts = LoadCounts();
 
   std::vector<ZenzFeedbackEntry> entries;
   entries.reserve(counts.size());
@@ -1676,6 +1930,15 @@ bool ZenzFeedbackStore::ImportFromFile(
 bool ZenzFeedbackStore::DeleteEntry(absl::string_view key,
                                     absl::string_view context_class,
                                     absl::string_view value) {
+#ifdef MOZKEY_LINUX_SESSION_FEEDBACK
+  if (!memory_) return true;
+  if (!FeedbackFieldsFit(key, context_class, value, "")) return false;
+  return memory_->Update([&](SessionMemory& m) {
+    m.counts.erase(FeedbackKey(std::string(key), NormalizeContextClass(context_class),
+                               std::string(value)));
+    return true;
+  });
+#else
   std::vector<ParsedFeedbackRecord> records = LoadFeedbackRecords();
 
   const std::string normalized_key(key);
@@ -1697,10 +1960,18 @@ bool ZenzFeedbackStore::DeleteEntry(absl::string_view key,
 
   records.erase(new_end, records.end());
   return WriteFeedbackRecordsAtomically(records);
+#endif
 }
 
 bool ZenzFeedbackStore::ClearAll() {
+#ifdef MOZKEY_LINUX_SESSION_FEEDBACK
+  return !memory_ || memory_->Update([](SessionMemory& m) {
+    m.counts.clear();
+    return true;
+  });
+#else
   return WriteFeedbackRecordsAtomically({});
+#endif
 }
 
 bool ZenzFeedbackStore::RecordAccepted(
@@ -1735,6 +2006,12 @@ void ZenzFeedbackStore::RecordRejected(
 bool ZenzFeedbackStore::RecordManualBlock(
     absl::string_view key, absl::string_view context_class,
     absl::string_view value) {
+#ifdef MOZKEY_LINUX_SESSION_FEEDBACK
+  if (!CanUseSessionMemory(context_class) ||
+      !FeedbackFieldsFit(key, context_class, value, "")) {
+    return false;
+  }
+#endif
   if (IsManuallyBlocked(key, context_class, value)) {
     return true;
   }
