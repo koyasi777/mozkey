@@ -61,6 +61,7 @@
 #include "base/version.h"
 #include "config/roman_table_presets.h"
 #include "base/vlog.h"
+#include "config/english_source_config.h"
 #include "config/local_lexicon_config.h"
 #include "google/protobuf/unknown_field_set.h"
 #include "protocol/config.pb.h"
@@ -362,7 +363,11 @@ void SyncEnglishPresetCatalog(Config* config) {
   const std::set<std::string> suppressed(
       config->suppressed_english_preset_ids().begin(),
       config->suppressed_english_preset_ids().end());
-  std::set<std::string> custom_inputs;
+  // An input tombstone also covers words added in a later catalog.
+  // Do not resurrect them if an external source is subsequently removed.
+  if (config->suppressed_english_inputs_size() > kMaxEnglishSuppressions) return;
+  std::set<std::string> custom_inputs(config->suppressed_english_inputs().begin(),
+                                      config->suppressed_english_inputs().end());
   for (const auto& rule : config->english_input_exceptions()) {
     if (rule.system_preset_id().empty()) custom_inputs.insert(rule.input());
   }
@@ -396,7 +401,7 @@ void SyncEnglishPresetCatalog(Config* config) {
 // promotion. An old config without field 1073 keeps the original reuse policy,
 // even if it predates all feedback settings.
 void SetFreshFeedbackDefaults(Config* config) {
-  if constexpr (port::IsWindows() || port::IsMacos()) {
+  if constexpr (port::IsWindows() || port::IsMacos() || port::IsLinux()) {
     config->set_use_zenz_feedback_promotion(false);
   }
 }
@@ -696,6 +701,7 @@ ConfigHandler::UpdateResult ConfigHandlerImpl::CompareAndSetConfig(
 
 bool ConfigHandlerImpl::SetConfigLocked(Config config,
                                         bool require_persistence) {
+  if (!ValidEnglishSources(config)) return false;
   MaybeMigrateMozkeyCustomKeymap(&config);
 
   const uint64_t config_hash = CityFingerprint(config.SerializeAsString());

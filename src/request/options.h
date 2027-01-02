@@ -30,6 +30,7 @@
 #ifndef MOZC_REQUEST_OPTIONS_H_
 #define MOZC_REQUEST_OPTIONS_H_
 
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <ostream>
@@ -66,6 +67,18 @@ enum ComposerKeySelection {
   // TODO(team): We may want to implement other options. For instance,
   // Composer::GetQueriesForPrediction() expands the trailing romaji to a set
   // of possible hiragana.
+};
+
+// One monotonic limit for the complete foreground operation. A copy keeps
+// the same expiration instant, including when a request is rebuilt. This is
+// process-local, never received from the client or stored in a preference.
+struct ConversionDeadline {
+  using Clock = std::chrono::steady_clock;
+  Clock::time_point limit = Clock::time_point::max();
+  bool operator==(const ConversionDeadline&) const = default;
+  bool Expired() const {
+    return limit != Clock::time_point::max() && Clock::now() >= limit;
+  }
 };
 
 // Options must be trivially copyable to get hash value directly.
@@ -174,6 +187,9 @@ struct ConversionOptions {
 
   // This conversion request is called by predictor for realtime conversion.
   bool used_in_predictor_realtime_conversion = false;
+
+  // Unlimited for ordinary requests. Expiry invalidates the entire draft.
+  ConversionDeadline deadline;
 };
 
 static_assert(std::is_trivially_copyable<ConversionOptions>::value,

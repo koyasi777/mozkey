@@ -28,6 +28,8 @@
 // OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 #include "config/config_handler.h"
+#include "config/linux_kana_layout.h"
+#include "config/linux_preedit.h"
 
 #include <array>
 #include <cstddef>
@@ -77,6 +79,105 @@ class ConfigHandlerTest : public testing::TestWithTempUserProfile {
  private:
   std::string default_config_filename_;
 };
+
+TEST(LinuxKanaLayoutTest, ResolvesReportedLayoutAndExplicitOverride) {
+  for (const auto layout : {"", "default", "jp", "jp-106", "jp(kana)"}) {
+    EXPECT_TRUE(IsJapaneseKanaLayout(layout)) << layout;
+  }
+  for (const auto layout : {"us", "us-intl", "us(dvorak)", "jp2", "de"}) {
+    EXPECT_FALSE(IsJapaneseKanaLayout(layout)) << layout;
+  }
+  for (bool platform : {false, true}) {
+    Config prefs;
+    EXPECT_FALSE(prefs.has_linux_kana_layout());
+    prefs.set_use_japanese_layout(!platform);
+    EXPECT_EQ(UseJapaneseKanaLayout(prefs.linux_kana_layout(), platform),
+              platform);
+    for (auto choice : {Config::LINUX_KANA_US, Config::LINUX_KANA_JP,
+                        Config::LINUX_KANA_AUTO}) {
+      prefs.set_linux_kana_layout(choice);
+      Config restored;
+      ASSERT_TRUE(restored.ParseFromString(prefs.SerializeAsString()));
+      EXPECT_EQ(restored.use_japanese_layout(), !platform);
+      EXPECT_EQ(UseJapaneseKanaLayout(restored.linux_kana_layout(), platform),
+                choice == Config::LINUX_KANA_AUTO ? platform
+                                                  : choice == Config::LINUX_KANA_JP);
+    }
+  }
+}
+
+TEST(LinuxKanaLayoutTest, PositionSelectionIsExplicit) {
+  for (bool platform : {false, true}) {
+    EXPECT_TRUE(UseJapaneseKanaLayout(Config::LINUX_KANA_POSITION_JP, platform));
+    EXPECT_FALSE(UseJapaneseKanaLayout(Config::LINUX_KANA_POSITION_US, platform));
+  }
+  EXPECT_FALSE(UseKanaPositions(Config::LINUX_KANA_AUTO));
+  EXPECT_FALSE(UseKanaPositions(Config::LINUX_KANA_JP));
+  EXPECT_FALSE(UseKanaPositions(Config::LINUX_KANA_US));
+  EXPECT_TRUE(UseKanaPositions(Config::LINUX_KANA_POSITION_JP));
+  EXPECT_TRUE(UseKanaPositions(Config::LINUX_KANA_POSITION_US));
+}
+
+TEST(LinuxReconversionKeysTest, ResolveStoredPolicyAfterRoundTrip) {
+  for (bool panel : {false, true}) {
+    for (bool selection_only : {false, true}) {
+      Config prefs;
+      prefs.set_linux_panel_reconversion(panel);
+      prefs.set_linux_reconversion_only(selection_only);
+      EXPECT_FALSE(prefs.has_linux_disable_reconversion_keys());
+      EXPECT_EQ(LinuxReconversionKeysDisabled(prefs),
+                !(panel && selection_only));
+      for (bool disabled : {false, true}) {
+        prefs.set_linux_disable_reconversion_keys(disabled);
+        Config restored;
+        ASSERT_TRUE(restored.ParseFromString(prefs.SerializeAsString()));
+        EXPECT_TRUE(restored.has_linux_disable_reconversion_keys());
+        const bool blocked = disabled || !panel || !selection_only;
+        EXPECT_EQ(LinuxReconversionKeysDisabled(restored), blocked);
+        SetLinuxReconversionEnabled(restored, !blocked);
+        EXPECT_EQ(restored.SerializeAsString(), prefs.SerializeAsString());
+        SetLinuxReconversionEnabled(restored, true);
+        EXPECT_FALSE(LinuxReconversionKeysDisabled(restored));
+        EXPECT_TRUE(LinuxReconversionOnly(restored));
+        SetLinuxReconversionEnabled(restored, false);
+        EXPECT_TRUE(LinuxReconversionKeysDisabled(restored));
+      }
+    }
+  }
+}
+
+TEST(LinuxPreeditTest, ReconversionOnlyNeedsBothOptions) {
+  Config prefs;
+  EXPECT_FALSE(LinuxReconversionOnly(prefs));
+  prefs.set_linux_reconversion_only(true);
+  EXPECT_FALSE(LinuxReconversionOnly(prefs));
+  prefs.set_linux_panel_reconversion(true);
+  Config restored;
+  ASSERT_TRUE(restored.ParseFromString(prefs.SerializeAsString()));
+  EXPECT_TRUE(LinuxReconversionOnly(restored));
+  EXPECT_EQ(LinuxPreeditMode(restored), Config::LINUX_PREEDIT_INLINE);
+  restored.clear_linux_reconversion_only();
+  EXPECT_FALSE(LinuxReconversionOnly(restored));
+}
+
+TEST(LinuxPreeditTest, AbsentLegacyAndExplicitValues) {
+  Config prefs;
+  EXPECT_EQ(LinuxPreeditMode(prefs), Config::LINUX_PREEDIT_INLINE);
+  SetLinuxPreeditMode(prefs, Config::LINUX_PREEDIT_INLINE);
+  EXPECT_FALSE(prefs.has_linux_preedit_placement());
+  prefs.set_linux_panel_over_selection(true);
+  EXPECT_EQ(LinuxPreeditMode(prefs), Config::LINUX_PREEDIT_SELECTION);
+  SetLinuxPreeditMode(prefs, Config::LINUX_PREEDIT_SELECTION);
+  EXPECT_FALSE(prefs.has_linux_preedit_placement());
+  SetLinuxPreeditMode(prefs, Config::LINUX_PREEDIT_PANEL);
+  EXPECT_FALSE(prefs.has_linux_panel_over_selection());
+  EXPECT_TRUE(PreferPanel(LinuxPreeditMode(prefs), false));
+  SetLinuxPreeditMode(prefs, -1);
+  EXPECT_EQ(LinuxPreeditMode(prefs), Config::LINUX_PREEDIT_PANEL);
+  prefs.set_linux_panel_over_selection(true);
+  SetLinuxPreeditMode(prefs, Config::LINUX_PREEDIT_INLINE);
+  EXPECT_FALSE(PreferPanel(LinuxPreeditMode(prefs), true));
+}
 
 TEST_F(ConfigHandlerTest, Phase17LegacyIdsKeepOrderAndMainPreferences) {
   TempDirectory dir = testing::MakeTempDirectoryOrDie();
@@ -581,10 +682,15 @@ void ExpectMozkeyProductDefaults(const Config& config) {
   EXPECT_TRUE(config.use_zenz_feedback_reuse());
 #if defined(_WIN32) || (defined(__APPLE__) && TARGET_OS_OSX)
   EXPECT_TRUE(config.use_nagamochi_history());
+#else
+  EXPECT_FALSE(config.use_nagamochi_history());
+#endif
+  EXPECT_FALSE(config.use_linux_session_feedback());
+#if defined(_WIN32) || (defined(__APPLE__) && TARGET_OS_OSX) || \
+    (defined(__linux__) && !defined(__ANDROID__) && !defined(OS_CHROMEOS))
   EXPECT_TRUE(config.has_use_zenz_feedback_promotion());
   EXPECT_FALSE(config.use_zenz_feedback_promotion());
 #else
-  EXPECT_FALSE(config.use_nagamochi_history());
   EXPECT_TRUE(config.use_zenz_feedback_promotion());
 #endif
   EXPECT_TRUE(config.use_zenz_mozc_history_learning());
@@ -1720,6 +1826,10 @@ TEST_F(ConfigHandlerTest, LegacyZenzFeedbackSettingsMigrateWithoutDiskRewrite) {
 
     ConfigHandler::SetConfigFileNameForTesting(config_file);
     const Config migrated = ConfigHandler::GetCopiedConfig();
+    EXPECT_FALSE(migrated.has_use_linux_session_feedback());
+    EXPECT_FALSE(migrated.has_use_linux_profile_feedback());
+    EXPECT_FALSE(migrated.use_linux_profile_feedback());
+    EXPECT_FALSE(migrated.use_linux_session_feedback());
     EXPECT_EQ(migrated.use_zenz_feedback_learning(), legacy_enabled);
     EXPECT_EQ(migrated.use_zenz_feedback_recording(), legacy_enabled);
     EXPECT_EQ(migrated.use_zenz_feedback_reuse(), legacy_enabled);
@@ -1767,6 +1877,50 @@ TEST_F(ConfigHandlerTest, SavedProfilesKeepTheirFeedbackPolicyUntilReset) {
   ASSERT_TRUE(ConfigHandler::SetConfig(ConfigHandler::GetProductDefaultConfig()));
   ConfigHandler::Reload();
   ExpectMozkeyProductDefaults(ConfigHandler::GetCopiedConfig());
+}
+
+TEST_F(ConfigHandlerTest, LinuxFeedbackConsentSurvivesOnlyExplicitConfiguration) {
+  TempDirectory dir = testing::MakeTempDirectoryOrDie();
+  ConfigHandler::SetConfigFileNameForTesting(
+      FileUtil::JoinPath(dir.path(), "feedback.db"));
+  ASSERT_FALSE(ConfigHandler::GetCopiedConfig().use_linux_session_feedback());
+  for (bool consent : {true, false, true}) {
+    Config cfg = ConfigHandler::GetCopiedConfig();
+    cfg.set_use_linux_session_feedback(consent);
+    cfg.set_use_zenz_feedback_recording(false);
+    cfg.set_use_zenz_feedback_reuse(false);
+    ASSERT_TRUE(ConfigHandler::SetConfig(cfg));
+    ConfigHandler::Reload();
+    const Config loaded = ConfigHandler::GetCopiedConfig();
+    EXPECT_EQ(loaded.use_linux_session_feedback(), consent);
+    EXPECT_FALSE(loaded.use_zenz_feedback_recording());
+    EXPECT_FALSE(loaded.use_zenz_feedback_reuse());
+  }
+  ASSERT_TRUE(ConfigHandler::SetConfig(ConfigHandler::GetProductDefaultConfig()));
+  ConfigHandler::Reload();
+  EXPECT_FALSE(ConfigHandler::GetCopiedConfig().use_linux_session_feedback());
+}
+
+TEST_F(ConfigHandlerTest, LinuxProfileFeedbackConsentSurvivesOnlyExplicitConfiguration) {
+  TempDirectory dir = testing::MakeTempDirectoryOrDie();
+  ConfigHandler::SetConfigFileNameForTesting(
+      FileUtil::JoinPath(dir.path(), "profile-feedback.db"));
+  ASSERT_FALSE(ConfigHandler::GetCopiedConfig().use_linux_profile_feedback());
+  for (bool consent : {true, false, true}) {
+    Config cfg = ConfigHandler::GetCopiedConfig();
+    cfg.set_use_linux_profile_feedback(consent);
+    cfg.set_use_zenz_feedback_recording(false);
+    cfg.set_use_zenz_feedback_reuse(false);
+    ASSERT_TRUE(ConfigHandler::SetConfig(cfg));
+    ConfigHandler::Reload();
+    const Config loaded = ConfigHandler::GetCopiedConfig();
+    EXPECT_EQ(loaded.use_linux_profile_feedback(), consent);
+    EXPECT_FALSE(loaded.use_zenz_feedback_recording());
+    EXPECT_FALSE(loaded.use_zenz_feedback_reuse());
+  }
+  ASSERT_TRUE(ConfigHandler::SetConfig(ConfigHandler::GetProductDefaultConfig()));
+  ConfigHandler::Reload();
+  EXPECT_FALSE(ConfigHandler::GetCopiedConfig().use_linux_profile_feedback());
 }
 
 TEST_F(ConfigHandlerTest, FeedbackPromotionAndAutoBlockRoundTrip) {
@@ -2580,6 +2734,72 @@ TEST_F(ConfigHandlerTest, EnglishPresetsRespectCustomEditsAndTombstones) {
     }
   }
   EXPECT_TRUE(still_custom);
+}
+
+TEST_F(ConfigHandlerTest, EnglishSourcesRoundTripAndSuppressFuturePresets) {
+  TempDirectory dir = testing::MakeTempDirectoryOrDie();
+  ConfigHandler::SetConfigFileNameForTesting(
+      FileUtil::JoinPath(dir.path(), "english_sources.db"));
+  Config cfg = ConfigHandler::GetProductDefaultConfig();
+  auto* first = cfg.add_english_dictionary_sources();
+  first->set_path("/example/team.tsv");
+  auto* second = cfg.add_english_dictionary_sources();
+  second->set_path("/example/personal.json");
+  second->set_enabled(false);
+  cfg.add_suppressed_english_inputs("github");
+  cfg.add_suppressed_english_inputs("deleted");
+  ASSERT_TRUE(ConfigHandler::SetConfig(cfg));
+  ConfigHandler::Reload();
+  const Config saved = ConfigHandler::GetCopiedConfig();
+  ASSERT_EQ(saved.english_dictionary_sources_size(), 2);
+  EXPECT_EQ(saved.english_dictionary_sources(0).path(), "/example/team.tsv");
+  EXPECT_TRUE(saved.english_dictionary_sources(0).enabled());
+  EXPECT_FALSE(saved.english_dictionary_sources(0).has_enabled());
+  EXPECT_FALSE(saved.english_dictionary_sources(1).enabled());
+  ASSERT_EQ(saved.suppressed_english_inputs_size(), 2);
+  for (const auto& rule : saved.english_input_exceptions()) {
+    EXPECT_NE(rule.input(), "github");
+  }
+  cfg = saved;
+  cfg.clear_suppressed_english_inputs();
+  ASSERT_TRUE(ConfigHandler::SetConfig(cfg));
+  EXPECT_EQ(ConfigHandler::GetCopiedConfig().english_input_exceptions_size(),
+            saved.english_input_exceptions_size() + 1);
+}
+
+TEST_F(ConfigHandlerTest, InvalidEnglishSourceEditsDoNotPublishOrPersist) {
+  TempDirectory dir = testing::MakeTempDirectoryOrDie();
+  ConfigHandler::SetConfigFileNameForTesting(
+      FileUtil::JoinPath(dir.path(), "english_invalid.db"));
+  Config cfg = ConfigHandler::GetProductDefaultConfig();
+  cfg.add_english_dictionary_sources()->set_path("/example/team.tsv");
+  ASSERT_TRUE(ConfigHandler::SetConfig(cfg));
+  const Config initial = ConfigHandler::GetCopiedConfig();
+  const auto reject = [&](Config invalid) {
+    Config committed;
+    EXPECT_EQ(ConfigHandler::CompareAndSetConfig(initial, invalid, &committed),
+              ConfigHandler::UpdateResult::kFailure);
+    EXPECT_EQ(ConfigHandler::GetCopiedConfig().SerializeAsString(),
+              initial.SerializeAsString());
+  };
+  for (const auto& path : {std::string(), std::string("/example/team.tsv"),
+                           std::string("x\0.tsv", 6), std::string(4097, 'a')}) {
+    Config bad = initial;
+    bad.add_english_dictionary_sources()->set_path(path);
+    reject(bad);
+  }
+  Config too_many = initial;
+  for (int i = 0; i < 8; ++i) {
+    too_many.add_english_dictionary_sources()->set_path(
+        "/example/" + std::to_string(i) + ".tsv");
+  }
+  reject(too_many);
+  Config invalid = initial;
+  invalid.add_suppressed_english_inputs("Bad");
+  reject(invalid);
+  ConfigHandler::Reload();
+  EXPECT_EQ(ConfigHandler::GetCopiedConfig().SerializeAsString(),
+            initial.SerializeAsString());
 }
 
 TEST_F(ConfigHandlerTest, EnglishPresetDeletionAndAutoUpdateOff) {

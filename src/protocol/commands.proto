@@ -479,6 +479,21 @@ message SessionCommand {
     // Explicit user preference; does not commit a candidate.
     PIN_CANDIDATE = 32;
     UNPIN_CANDIDATE = 33;
+
+    // Explicitly hide this reading/value pair. Never erase history.
+    // Requires id, text, pin_reading and the current candidate page.
+    SUPPRESS_CANDIDATE = 34;
+
+    // Recovery only. Return to a matching single-segment reading without
+    // replaying the dictionary write, independently of custom key bindings.
+    RESTORE_SUPPRESSED_READING = 35;
+
+    // Linux only. The same focused text field changed its privacy hint.
+    // Keep only locally typed composition, never an editor selection. The
+    // current reading stays restricted even after a return to public input.
+    // Requires the existing revision and a new explicit private-input bit.
+    // Never retry, record or replay this command.
+    RESTRICT_COMPOSITION = 36;
   }
   required CommandType type = 1;
 
@@ -525,6 +540,12 @@ message SessionCommand {
   optional uint32 command_sequence_generation = 14;
   // Exact reading captured by the renderer to reject stale candidate IDs.
   optional string pin_reading = 15;
+  // Copied from the page offering SUPPRESS_CANDIDATE.
+  optional uint64 candidate_page_generation = 16;
+
+  // CONVERT_REVERSE only. The client keeps the selected text in the
+  // document until commit. Cancellation must not reinsert the source.
+  optional bool reconversion_source_retained = 17 [default = false];
 }
 
 message Context {
@@ -594,6 +615,22 @@ message Context {
   // start and exact visible preedit for scoring without document context.
   // Does not authorize surrounding text, learning or AI correction.
   optional bool mitsume_preedit_only = 1013 [default = false];
+
+  // Linux SEND_KEY only. The client verified ordinary free-form input and
+  // a current authorized surrounding-text snapshot with no selection. This
+  // is a field eligibility check, never consent to learn. A command can only
+  // continue an existing grant for the same focus revision. Absent keys veto.
+  optional bool linux_session_feedback_eligible = 1014 [default = false];
+
+  // Linux SEND_KEY or RESUME_COMMAND_SEQUENCE only. Veto the space for the
+  // selection-or-space binding. Never authorizes a read, deletion, learning,
+  // request to a model, or a change of the user's explicit space bindings.
+  optional bool suppress_selection_space_fallback = 1015 [default = false];
+
+  // Linux frontend override for the reading that starts with this key.
+  // Suppresses automatic live conversion only. Never grants access to text,
+  // permits learning, enables an option, or modifies the shared profile.
+  optional bool linux_manual_conversion = 1016 [default = false];
 
   // If this is true, suggestion feature is disabled regardless the
   // configuration.  If this is false, suggestion feature is followed
@@ -1281,10 +1318,20 @@ message Input {
     // Clear only temporary nagamochi history in all active input sessions.
     CLEAR_NAGAMOCHI_HISTORY = 35;
 
+    // Erase Linux in-memory Zenz feedback and manual blocks in all sessions.
+    // Independent of nagamochi history and persistent conversion history.
+    CLEAR_ZENZ_SESSION_FEEDBACK = 36;
+
+    // A distinct command so an older server cannot mistake a request to
+    // keep manual blocks for a request to delete them.
+    CLEAR_ZENZ_SESSION_OBSERVATIONS = 37;
+    // Explicitly remove saved Linux corrections, even when disabled.
+    CLEAR_LINUX_PROFILE_FEEDBACK = 38;
+
     // Number of commands.
     // When new command is added, the command should use below number
     // and NUM_OF_COMMANDS should be incremented.
-    NUM_OF_COMMANDS = 36;
+    NUM_OF_COMMANDS = 39;
   }
   required CommandType type = 1;
 
@@ -1422,6 +1469,25 @@ message LocalLexiconReport {
     optional bool loaded = 5;
   }
   repeated CandidateSource candidate_sources = 3;
+
+  // In saved order, including disabled sources. Report only on request.
+  message EnglishSource {
+    enum State {
+      DISABLED = 0;
+      LOADING = 1;
+      READY = 2;
+      READ_ERROR = 3;
+    }
+    optional State state = 1;
+    optional bool stale = 2;
+    optional int64 last_success_unix_seconds = 3;
+    optional uint32 line = 4;
+    optional uint32 count = 5;
+    optional uint32 conflicts = 6;
+    // Closed set of diagnostic codes. No path, text or OS error.
+    optional string problem = 7;
+  }
+  repeated EnglishSource english_sources = 4;
 }
 
 // Detailed information of Result.
@@ -1722,6 +1788,16 @@ message Output {
   // is a KeyInformation (modifiers:16, special key:16, Unicode:32). Empty
   // means pass through, including when connected to an older server.
   repeated fixed64 mac_command_binding = 37 [packed = true];
+
+  // Only set after CLEAR_ZENZ_SESSION_FEEDBACK has completed. Generic
+  // success replies, including those of older servers, do not confirm erasure.
+  optional bool zenz_session_feedback_cleared = 38 [default = false];
+  // Acknowledge selective removal only. Never return learned strings.
+  optional bool zenz_session_observations_cleared = 41 [default = false];
+  optional bool linux_profile_feedback_cleared = 42 [default = false];
+  // Successful explicit suppression only. The client may remember the
+  // transition back to the reading, never the write itself.
+  optional bool candidate_suppressed = 40 [default = false];
 
   reserved 19;  // Deprecated storage_entry
   reserved 20;  // Deprecated cloud_sync_status

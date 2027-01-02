@@ -286,4 +286,7 @@ message CandidateWindow {
   optional uint32 page_size = 18 [default = 9];
   // Full reading for the normal, single-segment candidate context menu.
   optional string pin_reading = 19;
+  // Linux session-local generation for explicit suppression. Absent means
+  // this page does not offer the command, including on older servers.
+  optional uint64 candidate_page_generation = 20;
 }

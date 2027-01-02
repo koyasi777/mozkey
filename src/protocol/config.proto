@@ -132,6 +132,16 @@ message Config {
   optional bool auto_update_english_presets = 1062 [default = true];
   repeated string suppressed_english_preset_ids = 1063;
 
+  // Ordered, read-only links. Effective external entries and diagnostics
+  // belong to the server and are never serialized into the profile.
+  message EnglishDictionarySource {
+    optional string path = 1;
+    optional bool enabled = 2 [default = true];
+  }
+  repeated EnglishDictionarySource english_dictionary_sources = 1074;
+  // Deleted/renamed triggers, including custom words absent from the catalog.
+  repeated string suppressed_english_inputs = 1075;
+
   // Roman/Kana
   optional PreeditMethod preedit_method = 40 [default = ROMAN];
 
@@ -322,6 +332,64 @@ message Config {
   optional SelectionShortcut selection_shortcut = 52
       [default = SHORTCUT_123456789];
 
+  // Only applies while Linux native panels offer an action on the focused
+  // candidate. The default leaves Shift+F10 to the application or keymap.
+  enum LinuxCandidateMenuKey {
+    MENU_KEY_ONLY = 0;
+    MENU_KEY_OR_SHIFT_F10 = 1;
+    NO_CANDIDATE_MENU_KEY = 2;
+  }
+  optional LinuxCandidateMenuKey linux_candidate_menu_key = 1461
+      [default = MENU_KEY_ONLY];
+
+  // Independent of live conversion ruby. These settings control automatic
+  // presentation, not access to the selected candidate's local detail menu.
+  optional bool linux_show_focused_reading = 1466 [default = false];
+  optional bool linux_show_usage_preview = 1467 [default = true];
+  // Separate consent to send a display-only live reading to the local
+  // Mozkey Qt renderer. Never implies access to the application document.
+  optional bool linux_ibus_ruby_window = 1468 [default = false];
+
+  // The Linux input module supplies key symbols. This setting selects the
+  // kana table only. It does not change the system keyboard or macOS flags.
+  enum LinuxKanaLayout {
+    LINUX_KANA_AUTO = 0;
+    LINUX_KANA_JP = 1;
+    LINUX_KANA_US = 2;
+    // For printable keys prefer evdev positions to symbols. If unavailable,
+    // retain the respective JP/US symbol table. Native kana take priority.
+    LINUX_KANA_POSITION_JP = 3;
+    LINUX_KANA_POSITION_US = 4;
+  }
+  optional LinuxKanaLayout linux_kana_layout = 1469
+      [default = LINUX_KANA_AUTO];
+
+  // Read older Linux profiles only when the explicit placement is absent.
+  optional bool linux_panel_over_selection = 1462 [default = false];
+
+  // Opt out of complete reconversion key bindings, including delayed
+  // command sequences and the Space fallback. Does not disable normal
+  // conversion or an explicit space binding. Never inferred from old prefs.
+  optional bool linux_disable_reconversion_keys = 1470 [default = false];
+
+  // Experimental. A visible panel is required. Only applies to reported
+  // selections, independently of ordinary preedit placement.
+  optional bool linux_panel_reconversion = 1464 [default = false];
+
+  // With panel reconversion, treat ReconvertSelectionOrInsertSpace as
+  // selection-only even on clients that cannot report a range. Explicit
+  // space bindings and Space during composition are independent.
+  optional bool linux_reconversion_only = 1465 [default = false];
+
+  // Ordinary composition only. Panel display never grants document access.
+  enum LinuxPreeditPlacement {
+    LINUX_PREEDIT_INLINE = 0;
+    LINUX_PREEDIT_SELECTION = 1;
+    LINUX_PREEDIT_PANEL = 2;
+  }
+  optional LinuxPreeditPlacement linux_preedit_placement = 1463
+      [default = LINUX_PREEDIT_INLINE];
+
   // Commit through the focused segment on a normal conversion shortcut.
   optional bool commit_on_candidate_shortcut = 1072 [default = false];
 
@@ -396,7 +464,8 @@ message Config {
   // undefined enum type is not correctly handled.
   optional uint32 direct_commit_key = 1002 [default = 0];
 
-  // Mac only config items: yen_sign_character and use_japanese_layout.
+  // macOS and Linux. Linux only maps an unmodified yen keysym while
+  // composing in romaji mode. use_japanese_layout remains macOS-only.
   enum YenSignCharacter {
     YEN_SIGN = 0;
     BACKSLASH = 1;
@@ -556,6 +625,14 @@ message Config {
   // An absent field preserves existing profiles. New desktop profiles
   // explicitly opt out. Automatic blocking remains controlled by 1018.
   optional bool use_zenz_feedback_promotion = 1073 [default = true];
+
+  // Desktop Linux only. Explicit consent to keep feedback in memory for
+  // this input session. Never inferred from 1011, 1041 or 1042. No disk
+  // persistence or sharing between sessions. Turning this off clears it.
+  optional bool use_linux_session_feedback = 1460 [default = false];
+  // Desktop Linux only. Explicit opt-in to per-user aggregate corrections.
+  // Mutually exclusive with field-only memory. Neither scope implies the other.
+  optional bool use_linux_profile_feedback = 1471 [default = false];
 
   // Additional Mozc user-history learning from explicitly accepted Zenz
   // corrections. The Mozc history and input-privacy policies still apply.
