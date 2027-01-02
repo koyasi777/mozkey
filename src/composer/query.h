@@ -30,10 +30,21 @@
 #ifndef MOZC_COMPOSER_QUERY_H_
 #define MOZC_COMPOSER_QUERY_H_
 
+#include <cstddef>
 #include <cstdint>
 #include <string>
 
 namespace mozc::composer {
+
+// Consecutive literals entered through the Shift input mode. start is a
+// Unicode character offset in GetQueryForConversion(), not a byte offset.
+struct ShiftAsciiSpan {
+  size_t start;
+  std::string key;    // Width-normalized conversion key.
+  std::string value;  // Exact display spelling, including character width.
+
+  bool operator==(const ShiftAsciiSpan&) const = default;
+};
 
 struct TypeCorrectedQuery {
   // Bit field of correction type.

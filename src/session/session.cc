@@ -51,6 +51,7 @@
 #include "absl/strings/strip.h"
 #include "absl/time/time.h"
 #include "base/clock.h"
+#include "base/japanese_util.h"
 #include "base/util.h"
 #include "composer/composer.h"
 #include "composer/english_input_exceptions.h"
@@ -2500,6 +2501,18 @@ bool Session::SendCommand(commands::Command* command) {
   TransformInput(command->mutable_input());
 
   const commands::SessionCommand& session_command = command->input().command();
+  // Only defer the invalidation for a pure return from temporary ASCII.
+  // Recheck the query and its authority after executing the actual command.
+  const uint32_t previous_generation = pending_live_conversion_generation_;
+  const bool returning = pending_mitsume_ && live_conversion_pending_ &&
+      !pending_mitsume_->query.literals.empty() &&
+      context_->composer().IsShiftAsciiInput() &&
+      ((type == commands::SessionCommand::TURN_ON_IME &&
+        !session_command.has_composition_mode()) ||
+       ((type == commands::SessionCommand::SWITCH_COMPOSITION_MODE ||
+         type == commands::SessionCommand::TURN_ON_IME) &&
+        session_command.has_composition_mode() &&
+        session_command.composition_mode() == commands::HIRAGANA));
   // A Zenz timer can outlive its composition. Neither live timer is a user
   // edit. Its own generation check decides whether it may change the display.
   if (session_command.type() !=
@@ -2507,7 +2520,7 @@ bool Session::SendCommand(commands::Command* command) {
       session_command.type() !=
           commands::SessionCommand::APPLY_ZENZ_LIVE_CORRECTION &&
       session_command.type() != commands::SessionCommand::GET_STATUS &&
-      session_command.type() != commands::SessionCommand::NONE) {
+      session_command.type() != commands::SessionCommand::NONE && !returning) {
     DiscardMitsume();
   }
   // SEND_COMMAND bypasses SendKey's generation invalidation. Candidate
@@ -2564,6 +2577,8 @@ bool Session::SendCommand(commands::Command* command) {
         LOG(ERROR) << "Unknown mode: " << session_command.composition_mode();
         break;
     }
+    if (returning && !KeepMixedMitsume(command->input(), previous_generation))
+      DiscardMitsume();
     SetTransliterationPresentationScope(command);
     AttachMacCommandBindings(command);
     MaybeSetUndoStatus(command);
@@ -2628,6 +2643,8 @@ bool Session::SendCommand(commands::Command* command) {
       break;
     case commands::SessionCommand::TURN_ON_IME:
       result = MakeSureIMEOn(command);
+      if (returning && !KeepMixedMitsume(command->input(), previous_generation))
+        DiscardMitsume();
       break;
     case commands::SessionCommand::TURN_OFF_IME:
       result = MakeSureIMEOff(command);
@@ -2869,6 +2886,9 @@ bool Session::SendKey(commands::Command* command) {
     PrepareNagamochi(input);
   }
   const auto previous_ticket = pending_mitsume_ ? pending_mitsume_->ticket : 0;
+  const uint32_t previous_generation = pending_live_conversion_generation_;
+  const bool was_temporary = previous_ticket &&
+                             context_->composer().IsShiftAsciiInput();
   // With a TSF caret inside the composition, preceding_text can end in
   // the previous *display*, e.g. 車ｓｈ while the composer holds しゃｓｈ.
   // Compare before editing. Only the frozen prefix can enter the query.
@@ -2967,8 +2987,10 @@ bool Session::SendKey(commands::Command* command) {
   // Only the current edit may leave fresh work behind. Returning to the
   // same reading must not resurrect the previous ticket.
   if (context_->state() != ImeContext::COMPOSITION) prepare_on_space_ = false;
-  if (pending_mitsume_ && (pending_mitsume_->ticket == previous_ticket ||
-                           context_->state() != ImeContext::COMPOSITION)) {
+  if (pending_mitsume_ &&
+      (context_->state() != ImeContext::COMPOSITION ||
+       (pending_mitsume_->ticket == previous_ticket &&
+        !(was_temporary && KeepMixedMitsume(input, previous_generation))))) {
     DiscardMitsume();
   }
   if (context_->state() != ImeContext::CONVERSION) {
@@ -6172,6 +6194,7 @@ void Session::AttachDelayedLiveConversionCallback(
           : GetLiveConversionDelayMillisec(context_->GetConfig()));
   if (IsLiveBackspacePending()) {
     delay = *pending_live_conversion_presentation_->backspace_delay_msec;
+    if (delay) delay = NextLiveDelay(delay);
   }
   // Undo restores the visible preedit, never an old scoring ticket. There
   // is no timer to restore for an immediate preview or a reading hold.
@@ -6221,7 +6244,6 @@ bool Session::CanUseMitsume(const commands::Input& input) const {
   const auto& now = input.context();
   const auto& composer = context_->composer();
   if (!mitsume_worker_ || !cfg.use_mitsume_unified_ranking() ||
-      composer.HasShiftAscii() ||
       cfg.use_auto_conversion() || cfg.presentation_mode() ||
       cfg.incognito_mode() ||
       cfg.history_learning_level() != config::Config::DEFAULT_HISTORY ||
@@ -6244,15 +6266,33 @@ bool Session::CanUseMitsume(const commands::Input& input) const {
       now.input_field_type() != commands::Context::NORMAL ||
       composer.GetInputFieldType() != commands::Context::NORMAL ||
       !composer.source_text().empty() ||
-      !composer.GetHandwritingCompositions().empty() ||
-      composer.GetInputMode() != transliteration::HIRAGANA)
+      !composer.GetHandwritingCompositions().empty())
     return false;
+
+  const bool mixed = composer.HasShiftAscii();
+  if (mixed && (!cfg.use_live_conversion() ||
+                cfg.commit_live_conversion_on_shift_ascii_input() ||
+                local.commit_live_conversion_on_shift_ascii_input() ||
+                cfg.shift_key_mode_switch() != config::Config::ASCII_INPUT_MODE ||
+                (local.has_shift_key_mode_switch() &&
+                 local.shift_key_mode_switch() != cfg.shift_key_mode_switch())))
+    return false;
+  const auto mode = composer.GetInputMode();
+  if (mode != transliteration::HIRAGANA &&
+      !(mixed && composer.IsShiftAsciiInput() &&
+        (mode == transliteration::HALF_ASCII ||
+         mode == transliteration::FULL_ASCII))) return false;
 
   // A validated timer callback carries the current focus revision only.
   // Ordinary key events must also agree with the frozen composition context.
+  // A mode-only client command can also carry just a revision. It may
+  // retain an existing ticket, never create one or upgrade its permissions.
   const bool delayed =
       input.type() == commands::Input::SEND_COMMAND &&
-      input.command().type() == commands::SessionCommand::APPLY_LIVE_CONVERSION;
+      (input.command().type() == commands::SessionCommand::APPLY_LIVE_CONVERSION ||
+       (mixed && pending_mitsume_ &&
+        (input.command().type() == commands::SessionCommand::TURN_ON_IME ||
+         input.command().type() == commands::SessionCommand::SWITCH_COMPOSITION_MODE)));
   if (client.mitsume_preedit_only() || now.mitsume_preedit_only()) {
     if (!IsMitsumePreeditSnapshot(client) || !client.preceding_text().empty()) {
       return false;
@@ -6304,7 +6344,15 @@ std::optional<mitsume::Query> Session::MitsumeQuery(
   // ValidReading rejects unresolved alphabetic tails. A following key
   // replaces the ticket before any earlier interpretation can be used.
   const std::string reading = composer.GetQueryForConversion();
-  if (!mitsume::ValidReading(reading) ||
+  mitsume::Literals literals;
+  if (composer.HasShiftAscii()) {
+    if (ShouldSkipLiveConversionForCompositionKey(
+            reading, GetLiveConversionMinKeyLength(cfg)))
+      return std::nullopt;
+    literals = composer.GetShiftAsciiSpans();
+    if (literals.empty()) return std::nullopt;
+  }
+  if (!mitsume::ValidReading(reading, literals) ||
       !EvaluateZenzLiveKeyPrivacy(reading).allow)
     return std::nullopt;
   // Never request additional surrounding text. Honor the platform veto on
@@ -6319,7 +6367,19 @@ std::optional<mitsume::Query> Session::MitsumeQuery(
           : zenz_context_assembler_.Assemble(context).left.prompt_context,
       {},
       cfg.mitsume_model() == config::Config::MITSUME_MEDIUM
-          ? mitsume::Model::kMedium : mitsume::Model::kNano};
+          ? mitsume::Model::kMedium : mitsume::Model::kNano,
+      std::move(literals)};
+}
+
+bool Session::KeepMixedMitsume(const commands::Input& input,
+                               uint32_t previous_generation) const {
+  return pending_mitsume_ && !pending_mitsume_->query.literals.empty() &&
+         live_conversion_pending_ &&
+         pending_live_conversion_generation_ == previous_generation &&
+         context_->composer().GetInputMode() == transliteration::HIRAGANA &&
+         pending_live_conversion_key_ == pending_mitsume_->query.reading &&
+         MitsumeQuery(input) == pending_mitsume_->query &&
+         pending_mitsume_->ranking->Current(context_->GetConfig());
 }
 
 void Session::DiscardMitsume() {
@@ -6335,10 +6395,12 @@ void Session::PrepareMitsume(const commands::Input& input, bool on_space) {
       (IsPureSpaceKey(input.key()) && !on_space)) {
     return;
   }
+  if (on_space && context_->composer().HasShiftAscii()) return;
   if (context_->composer().GetCursor() != context_->composer().GetLength()) {
     prepare_on_space_ = !on_space && CanUseMitsume(input);
     return;
   }
+  const auto start = mitsume::Worker::Clock::now();
   auto query = MitsumeQuery(input);
   if (!query) return;
   // Prepare native paths while composing, before the live timer or Space.
@@ -6357,6 +6419,10 @@ void Session::PrepareMitsume(const commands::Input& input, bool on_space) {
   if (!ranking) return;
   for (const auto& text : ranking->surfaces()) {
     if (!EvaluateZenzLiveValuePrivacy(text).allow) return;
+    if (!query->literals.empty()) {
+      const auto folded = japanese_util::FullWidthAsciiToHalfWidthAscii(text);
+      if (folded != text && !EvaluateZenzLiveValuePrivacy(folded).allow) return;
+    }
   }
   mitsume::Query batch = *query;
   batch.surfaces = ranking->surfaces();
@@ -6365,6 +6431,8 @@ void Session::PrepareMitsume(const commands::Input& input, bool on_space) {
   if (ticket) {
     pending_mitsume_ =
         PendingMitsume{ticket, std::move(*query), std::move(ranking)};
+    if (!pending_mitsume_->query.literals.empty())
+      pending_mitsume_->mixed_start = start;
   }
 }
 
@@ -6406,7 +6474,9 @@ void Session::ScheduleMitsumePreview(uint32_t delay_ms) {
   if (!pending_mitsume_ || mitsume_worker_->Settled(pending_mitsume_->ticket)) {
     return;
   }
-  const auto now = MitsumeClock::now();
+  const auto now = pending_mitsume_->query.literals.empty()
+                       ? MitsumeClock::now()
+                       : pending_mitsume_->mixed_start;
   const auto budget = MitsumeBudget(pending_mitsume_->query.model);
   const auto delay = std::chrono::milliseconds(delay_ms);
   // The configured delay overlaps scoring. Leave a small coalescing window
@@ -6417,6 +6487,13 @@ void Session::ScheduleMitsumePreview(uint32_t delay_ms) {
 }
 
 uint32_t Session::NextLiveDelay(uint32_t delay_ms) const {
+  if (delay_ms && pending_mitsume_ && !pending_mitsume_->query.literals.empty()) {
+    const auto due = pending_mitsume_->mixed_start +
+                     std::chrono::milliseconds(delay_ms);
+    const auto left = std::chrono::ceil<std::chrono::milliseconds>(
+        due - MitsumeClock::now());
+    return static_cast<uint32_t>(std::max<int64_t>(1, left.count()));
+  }
   if (delay_ms != 0 || !pending_mitsume_ ||
       pending_mitsume_->live_limit == MitsumeClock::time_point{}) {
     return delay_ms;
@@ -6446,7 +6523,8 @@ bool Session::DeferMitsumePreview(commands::Command* command) {
 
 bool Session::HasIncompleteMitsumeReading(const commands::Input& input,
                                           absl::string_view key) const {
-  return !pending_mitsume_ &&
+  // Mixed input with no safe ranking must still take the V8 timer path.
+  return !pending_mitsume_ && !context_->composer().HasShiftAscii() &&
          context_->composer().GetPendingRomanInputLength() != 0 &&
          !mitsume::ValidReading(key) && CanUseMitsume(input);
 }
@@ -12339,6 +12417,10 @@ bool Session::DeleteSelectedCandidate(commands::Command* command) {
 
 bool Session::Convert(commands::Command* command, bool explicit_key) {
   const auto entered = mitsume::Worker::Clock::now();
+  // An explicit conversion can change boundaries and spelling. Do not
+  // consume a protected live menu or wait for its scores on this route.
+  if (pending_mitsume_ && !pending_mitsume_->query.literals.empty())
+    DiscardMitsume();
   if (prepare_on_space_ && explicit_key &&
       IsPureSpaceKey(command->input().key()) &&
       context_->state() == ImeContext::COMPOSITION) {
@@ -12729,8 +12811,8 @@ Session::PrepareLiveBackspace(const commands::Context& input_context,
     return std::nullopt;
   }
 
-  // The composer performs the real edit. Reject chunk rewrites, pending
-  // Roman input and anything other than a single final kana deletion.
+  // Predict a single final kana deletion for the reading hold. The
+  // actual edit may still preserve the prefix if the last unit changes.
   const std::string key = composer.GetQueryForConversion();
   const std::string raw = composer.GetStringForPreedit();
   absl::string_view shorter_key, shorter_raw;
@@ -12822,10 +12904,23 @@ bool Session::Backspace(commands::Command* command) {
   CancelLiveConversionForEditing();
   context_->mutable_composer()->Backspace();
   ClearUndoContext();
-  const bool verified_edit =
-      edit && context_->composer().GetQueryForConversion() == expected_key &&
-      context_->composer().GetStringForPreedit() == expected_raw &&
-      context_->composer().GetCursor() == context_->composer().GetLength();
+  // The exact one-kana edit controls the reading hold and its timer.
+  // A table rewrite can invalidate that prediction without touching any
+  // of the complete units already separated by PrepareLiveBackspace.
+  const auto& composer = context_->composer();
+  bool verified_edit = false;
+  bool keep_prefix = false;
+  if (edit && composer.GetCursor() == composer.GetLength()) {
+    const std::string key = composer.GetQueryForConversion();
+    const std::string raw = composer.GetStringForPreedit();
+    verified_edit = key == expected_key && raw == expected_raw;
+    // Only the Shift-literal path debounces a mismatched edit with a
+    // raw fallback. Plain input must retain its immediate conversion path
+    // even when Mitsume rejects an unresolved Roman suffix.
+    keep_prefix = !verified_edit && mixed && composer.HasShiftAscii() &&
+                  !edit->key.empty() && !edit->raw_preedit.empty() &&
+                  key.starts_with(edit->key) && raw.starts_with(edit->raw_preedit);
+  }
   const bool hold_reading = context_->GetConfig().use_live_backspace_reading();
   if (verified_edit && hold_reading) {
     // Invalidate both the previous conversion and any pending Zenz request.
@@ -12867,8 +12962,8 @@ bool Session::Backspace(commands::Command* command) {
     Output(command);
     return true;
   }
-  if (verified_edit && !hold_reading) {
-    // Retain only verified segments while waiting for a live preview.
+  if ((verified_edit && !hold_reading) || keep_prefix) {
+    // Reuse the prefix only for display. Schedule the actual edited query.
     edit->backspace_delay_msec.reset();
     pending_live_conversion_presentation_ = std::move(edit);
   }

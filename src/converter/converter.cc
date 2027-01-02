@@ -434,9 +434,8 @@ std::unique_ptr<ConversionAlternatives>
 Converter::StartConversionWithAlternatives(const ConversionRequest& request,
                                            Segments* segments) const {
   if (request.request_type() != ConversionRequest::CONVERSION ||
-      request.key().empty() || !request.shift_ascii_spans().empty())
+      !InitConversionSegments(request, segments))
     return nullptr;
-  segments->InitForConvert(request.key());
   auto result = std::make_unique<Alternatives>(*this, request, *segments);
   if (!result->Start(request, *segments)) return nullptr;
   return result;

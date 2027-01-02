@@ -47,6 +47,7 @@
 #include "composer/composition.h"
 #include "composer/composition_input.h"
 #include "composer/english_input_exceptions.h"
+#include "composer/query.h"
 #include "composer/table.h"
 #include "composer/transliterators.h"
 #include "protocol/commands.pb.h"
@@ -57,16 +58,6 @@ namespace mozc {
 namespace composer {
 
 std::shared_ptr<const commands::Request> GetSharedDefaultRequest();
-
-// Consecutive literals entered through the Shift input mode. start is a
-// Unicode character offset in GetQueryForConversion(), not a byte offset.
-struct ShiftAsciiSpan {
-  size_t start;
-  std::string key;    // Width-normalized conversion key.
-  std::string value;  // Exact display spelling, including character width.
-
-  bool operator==(const ShiftAsciiSpan&) const = default;
-};
 
 // ComposerData is a data structure that represents the current state of the
 // composer. It is used by Converter, Predictor and Rewriters as a const

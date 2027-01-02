@@ -406,7 +406,9 @@ std::shared_ptr<MitsumeRanking> EngineConverter::PrepareMitsume(
       context.is_private_input() ||
       context.input_field_type() != commands::Context::NORMAL ||
       composer.GetInputFieldType() != commands::Context::NORMAL ||
-      composer.HasShiftAscii() ||
+      (composer.HasShiftAscii() &&
+       (!config_->use_live_conversion() ||
+        config_->commit_live_conversion_on_shift_ascii_input())) ||
       ExactCandidateOnlyRule(composer, *config_, *request_)) {
     return nullptr;
   }
@@ -421,8 +423,14 @@ std::shared_ptr<MitsumeRanking> EngineConverter::PrepareMitsume(
                            .SetOptions(options)
                            .Build();
   const auto scope = converter_->CaptureLocalScope(base_request);
-  const auto request = std::move(base_request).WithLocalScope(scope);
-  if (request.incognito_mode() || !mitsume::ValidReading(request.key()) ||
+  const auto request =
+      std::move(base_request)
+          .WithShiftAsciiSpans(composer.HasShiftAscii()
+                                   ? composer.GetShiftAsciiSpans()
+                                   : mitsume::Literals{})
+          .WithLocalScope(scope);
+  if (request.incognito_mode() ||
+      !mitsume::ValidReading(request.key(), request.shift_ascii_spans()) ||
       EffectivePin(request.key(), scope).has_value()) {
     return nullptr;
   }
@@ -438,6 +446,9 @@ std::shared_ptr<MitsumeRanking> EngineConverter::PrepareMitsume(
   if (config_->use_live_conversion() && request.options().use_zip_code_conversion) {
     PreferStandalonePostalLiteral(composer, native.get());
   }
+  // Score the exact protected baseline the live view would display.
+  // The foreground segments and their learning state remain untouched.
+  if (!ProtectShiftAscii(request, native.get())) return nullptr;
   return MitsumeRanking::Prepare(converter_, request, segments_,
                                 std::move(native),
                                 std::move(graph));
@@ -494,7 +505,7 @@ bool EngineConverter::Convert(const composer::Composer& composer,
   retained_local_suggestion_ = false;
   local_view_ = false;
   const bool prepared =
-      conversion_request.shift_ascii_spans().empty() &&
+      (!composer.HasShiftAscii() || preferences.protect_shift_ascii) &&
       preferences.mitsume_ranking && preferences.mitsume_evidence &&
       preferences.use_history && !preferences.ignore_zenz_feedback &&
       effective_config->use_mitsume_unified_ranking() &&

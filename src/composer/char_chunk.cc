@@ -679,6 +679,21 @@ absl::StatusOr<CharChunk> CharChunk::SplitChunk(
   }
 
   local_length_cache_ = std::string::npos;
+  // LOCAL edit positions refer to the displayed text. A rule such as
+  // mst -> ました can still accept more keys, but after an interior cut
+  // neither half represents that pending rule. Split the visible result
+  // as fixed kana, just as for a completed multi-character conversion.
+  if (t12r == Transliterators::LOCAL && HasDisplayedAmbiguousResult() &&
+      transliterator_ != Transliterators::HALF_ASCII &&
+      transliterator_ != Transliterators::FULL_ASCII &&
+      transliterator_ != Transliterators::RAW_STRING) {
+    conversion_.append(ambiguous_);
+    pending_.clear();
+    ambiguous_.clear();
+    display_ambiguous_as_result_ = false;
+    ClearDisplayAmbiguousResultFallback();
+  }
+
   std::string raw_lhs, raw_rhs, converted_lhs, converted_rhs;
   Transliterators::GetTransliterator(GetTransliterator(t12r))
       ->Split(position, DeleteSpecialKeys(raw_),

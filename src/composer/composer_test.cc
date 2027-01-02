@@ -52,6 +52,7 @@
 #include "protocol/commands.pb.h"
 #include "protocol/config.pb.h"
 #include "testing/gunit.h"
+#include "testing/mozctest.h"
 #include "testing/test_peer.h"
 #include "transliteration/transliteration.h"
 
@@ -113,7 +114,9 @@ void ExpectSameComposer(const Composer& lhs, const Composer& rhs) {
 
 }  // namespace
 
-class ComposerTest : public ::testing::Test {
+// The default digit rule uses LAST_FORM. Open the character form manager
+// under a temporary profile before any test can consult stored preferences.
+class ComposerTest : public testing::TestWithTempUserProfile {
  protected:
   ComposerTest() = default;
   ComposerTest(const ComposerTest&) = delete;
@@ -181,6 +184,54 @@ TEST_F(ComposerTest, RewriteBoundaryIsFromTheRuleThatConsumedOldInput) {
     ASSERT_TRUE(control.InsertCharacterKeyEvent(key));
     ExpectSameComposer(*composer_, control);
   }
+}
+
+TEST_F(ComposerTest, EditInsideDisplayedAmbiguousResult) {
+  config_->set_preedit_method(Config::ROMAN);
+  table_->AddRuleWithAttributes("ms", "ます", "", DISPLAY_AMBIGUOUS_RESULT);
+  table_->AddRuleWithAttributes("mst", "ました", "", DISPLAY_AMBIGUOUS_RESULT);
+  table_->AddRule("mstr", "ましたら", "");
+  table_->AddRule("ta", "た", "");
+  for (const char c : std::string("mst")) {
+    ASSERT_TRUE(InsertKey(std::string(1, c), composer_.get()));
+  }
+  ASSERT_TRUE(composer_->HasTrailingDisplayedAmbiguousRomanResult());
+  ASSERT_EQ(composer_->GetStringForPreedit(), "ました");
+  Composer extended = *composer_;
+  ASSERT_TRUE(InsertKey("r", &extended));
+  EXPECT_EQ(extended.GetStringForPreedit(), "ましたら");
+
+  Composer middle = *composer_;
+  middle.MoveCursorLeft();
+  middle.Backspace();
+  EXPECT_EQ(middle.GetStringForPreedit(), "また");
+  EXPECT_EQ(middle.GetCursor(), 1);
+  composer_->Backspace();
+  EXPECT_EQ(composer_->GetStringForPreedit(), "まし");
+  EXPECT_EQ(composer_->GetQueryForConversion(), "まし");
+  EXPECT_EQ(composer_->GetQueryForPrediction(), "まし");
+  EXPECT_EQ(composer_->GetPendingRomanInputLength(), 0);
+  EXPECT_EQ(composer_->GetCursor(), 2);
+  ASSERT_TRUE(InsertKey("t", composer_.get()));
+  ASSERT_TRUE(InsertKey("a", composer_.get()));
+  EXPECT_EQ(composer_->GetStringForPreedit(), "ました");
+}
+
+TEST_F(ComposerTest, SplitDisplayedResultLongerThanInput) {
+  config_->set_preedit_method(Config::ROMAN);
+  table_->AddRuleWithAttributes("xy", "ありがとう", "",
+                                DISPLAY_AMBIGUOUS_RESULT);
+  table_->AddRule("xyz", "ありがとうございました", "");
+  ASSERT_TRUE(InsertKey("x", composer_.get()));
+  ASSERT_TRUE(InsertKey("y", composer_.get()));
+  ASSERT_EQ(composer_->GetStringForPreedit(), "ありがとう");
+  composer_->Backspace();
+  EXPECT_EQ(composer_->GetQueryForConversion(), "ありがと");
+  composer_->Backspace();
+  EXPECT_EQ(composer_->GetStringForPreedit(), "ありが");
+  composer_->MoveCursorLeft();
+  composer_->Delete();
+  EXPECT_EQ(composer_->GetStringForPreedit(), "あり");
 }
 
 TEST_F(ComposerTest, DisplayedAmbiguousRomanResultIsSemanticState) {
@@ -756,6 +807,26 @@ TEST_F(ComposerTest, GetStringFunctionsForN) {
   composer_->InsertCharacter("ka");
   EXPECT_EQ(composer_->GetQueryForConversion(), "ny[NYA][N][KA]");
   EXPECT_EQ(composer_->GetQueryForPrediction(), "ny[NYA][N][KA]");
+}
+
+TEST_F(ComposerTest, DefaultAndExplicitPreeditDigitWidth) {
+  auto* manager = CharacterFormManager::GetCharacterFormManager();
+  table_->AddRule("0", "０", "");
+  const auto check = [&](const std::string& expected) {
+    composer_->Reset();
+    composer_->InsertCharacter("0");
+    EXPECT_EQ(composer_->GetStringForPreedit(), expected);
+    EXPECT_EQ(composer_->GetStringForSubmission(), expected);
+  };
+
+  // Only override the in-memory rule. Do not change learned preferences.
+  check("０");
+  manager->AddPreeditRule("0", Config::HALF_WIDTH);
+  check("0");
+  manager->AddPreeditRule("0", Config::FULL_WIDTH);
+  check("０");
+  manager->SetDefaultRule();
+  check("０");
 }
 
 TEST_F(ComposerTest, GetStringFunctionsInputFieldType) {
