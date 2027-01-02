@@ -1,0 +1,88 @@
+# Copyright 2026 Mozkey contributors.
+# SPDX-License-Identifier: BSD-3-Clause
+
+load("//:build_defs.bzl", "mozc_cc_binary", "mozc_cc_library", "mozc_cc_test")
+
+package(default_visibility = ["//visibility:private"])
+
+# Optional. A wildcard build on an IBus-only builder must not require Fcitx.
+mozc_cc_library(
+    name = "bridge",
+    srcs = ["bridge.cc"],
+    hdrs = [
+        "bridge.h",
+        "menu.h",
+        "surrounding_access.h",
+    ],
+    tags = ["manual"],
+    target_compatible_with = ["@platforms//os:linux"],
+    deps = [
+        "//base:const",
+        "//base/strings:unicode",
+        "//client:client_interface",
+        "//protocol:candidate_window_cc_proto",
+        "//protocol:commands_cc_proto",
+        "//config:linux_kana_layout",
+        "//config:linux_preedit",
+        "//protocol:config_cc_proto",
+        "//unix/common:output_util",
+        "//unix/common:surrounding_text",
+        "//unix/ibus:key_event_handler",
+        "@fcitx5//:fcitx5",
+    ],
+)
+
+mozc_cc_binary(
+    name = "fcitx5-mozkey.so",
+    srcs = ["addon.cc"],
+    additional_linker_inputs = ["exports.map"],
+    linkopts = [
+        "-Wl,--version-script=$(location exports.map)",
+        "-Wl,--as-needed",
+        "-Wl,-z,defs",
+        "-Wl,-z,relro,-z,now",
+    ],
+    linkshared = True,
+    linkstatic = True,
+    tags = ["manual"],
+    target_compatible_with = ["@platforms//os:linux"],
+    deps = [
+        ":bridge",
+        "//base:run_level",
+        "//base:system_util",
+        "//client",
+        "//config:config_handler",
+        "//config:linux_kana_layout",
+        "//protocol:commands_cc_proto",
+        "@fcitx5//:fcitx5",
+    ],
+)
+
+mozc_cc_test(
+    name = "bridge_test",
+    size = "small",
+    srcs = ["bridge_test.cc"],
+    tags = ["manual"],
+    target_compatible_with = ["@platforms//os:linux"],
+    deps = [
+        ":bridge",
+        "//client:client_mock",
+        "//protocol:commands_cc_proto",
+        "//testing:gunit_main",
+        "@fcitx5//:fcitx5",
+    ],
+)
+
+mozc_cc_test(
+    name = "menu_test",
+    size = "small",
+    srcs = ["menu_test.cc"],
+    tags = ["manual"],
+    target_compatible_with = ["@platforms//os:linux"],
+    deps = [
+        ":bridge",
+        "//protocol:commands_cc_proto",
+        "//testing:gunit_main",
+        "@fcitx5//:fcitx5",
+    ],
+)
