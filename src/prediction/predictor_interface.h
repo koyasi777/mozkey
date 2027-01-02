@@ -70,6 +70,10 @@ class PredictorInterface {
   // Reverts the last Finish operation.
   virtual void Revert(uint32_t revert_id) {}
 
+  // Undo the whole commit. A matching prefix in the next input must not
+  // restore history. Predictors without partial restoration can use Revert.
+  virtual void RevertCommit(uint32_t revert_id) { Revert(revert_id); }
+
   // Discards only the rollback metadata for a confirmed Finish operation.
   // Learned history itself remains unchanged.
   virtual void DiscardRevert(uint32_t revert_id) {}

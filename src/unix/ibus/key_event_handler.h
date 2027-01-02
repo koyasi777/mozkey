@@ -42,7 +42,7 @@ namespace ibus {
 
 class KeyEventHandler {
  public:
-  KeyEventHandler();
+  explicit KeyEventHandler(KeyTranslator::UnicodeLookup lookup = nullptr);
   KeyEventHandler(const KeyEventHandler&) = delete;
   KeyEventHandler& operator=(const KeyEventHandler&) = delete;
 
@@ -51,9 +51,17 @@ class KeyEventHandler {
   // an enough information about the modifier keys.
   bool GetKeyEvent(uint keyval, uint keycode, uint modifiers,
                    config::Config::PreeditMethod preedit_method,
-                   bool layout_is_jp, commands::KeyEvent* key);
+                   bool layout_is_jp, commands::KeyEvent* key,
+                   bool by_position = false,
+                   config::Config::YenSignCharacter yen = config::Config::YEN_SIGN);
 
-  // Clears states.
+  // The switch affects translation of future physical keys only. Never
+  // modify the profile or change a composition owned by the server.
+  void ConfigureInputMethod(const config::Config& config);
+  bool HandleRomajiKey(uint keyval, uint modifiers, bool idle, uint code = 0);
+  config::Config::PreeditMethod method() const { return method_; }
+
+  // Clear pending modifier taps without changing the focus preference.
   void Clear();
 
  private:
@@ -63,6 +71,10 @@ class KeyEventHandler {
   bool ProcessModifiers(bool is_key_up, uint keyval,
                         commands::KeyEvent* key_event);
 
+  config::Config::PreeditMethod method_ = config::Config::ROMAN;
+  bool allow_switch_ = false;
+  bool romaji_down_ = false;
+  uint romaji_code_ = 0;
   std::unique_ptr<KeyTranslator> key_translator_;
   // Non modifier key is pressed or not after all keys are released.
   bool is_non_modifier_key_pressed_;

@@ -225,6 +225,14 @@ void ShowHelp(QWidget* parent) {
                      "きょうのてんき\t東京：晴れ、最高18℃（11/25 12:00取得）\n"
                      "きょうのにゅーす\t技術：新バージョンが公開（11/25 12:00取得）\n"
                      "きょうのよてい\t14:00 開発ミーティング"));
+#if defined(__linux__) && !defined(__ANDROID__) && !defined(OS_CHROMEOS)
+  add_page(QStringLiteral("Linux の保存先"), QStringLiteral(
+      "ご自身が所有するローカルフォルダーに、通常の TSV ファイルを保存してください。"
+      "ファイルと保存先のフォルダーは、ほかのユーザーが書き込めないものを使用します。\n\n"
+      "シンボリックリンクやハードリンク、ネットワーク上のファイルなどは使用できません。"
+      "更新後も同じ条件で確認します。読み込みに失敗したときは、最後に読み込めた候補を保持します。"
+      "候補を使わなくなった場合は、一覧から辞書を削除して設定を保存してください。"));
+#endif
   add_page(QStringLiteral("連携・制限"), QStringLiteral(
       "外部プログラムや業務システムでローカル TSV を生成・更新できます。"
       "Git での管理も可能です。Mozkey が外部システムに直接接続する機能ではありません。\n\n"
@@ -504,7 +512,8 @@ void ExternalDictionarySettingsDialog::AddFilePaths(const QStringList& files) {
                       return saved == absolute_path;
 #endif
                     })) continue;
-#if defined(_WIN32) || defined(__APPLE__)
+#if defined(_WIN32) || defined(__APPLE__) || \
+    (defined(__linux__) && !defined(__ANDROID__) && !defined(OS_CHROMEOS))
     const auto probe = dictionary::ReadDictionaryFile(
         path, nullptr, dictionary::DictionaryFileUse::kCandidateProbe);
     if (probe.state != dictionary::LocalLexiconFile::kUnchanged) {
@@ -525,8 +534,14 @@ void ExternalDictionarySettingsDialog::AddFilePaths(const QStringList& files) {
   }
   if (added) RefreshRows();
   if (unavailable) {
+#if defined(__linux__) && !defined(__ANDROID__) && !defined(OS_CHROMEOS)
+    QMessageBox::warning(this, windowTitle(),
+        QStringLiteral("追加できないファイルがあります。ご自身のフォルダーに保存した"
+                       "16 MiB 以下の通常ファイルを指定し、所有者・書き込み権限・リンクの有無を確認してください。"));
+#else
     QMessageBox::warning(this, windowTitle(),
         QStringLiteral("追加できないファイルがあります。16 MiB 以下の通常のローカルファイルを指定してください。"));
+#endif
   }
   if (limit_reached) {
     QMessageBox::warning(this, windowTitle(),

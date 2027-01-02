@@ -377,6 +377,11 @@ bool CandidateList::MoveToVisibleIndex(const size_t index) {
   return MoveToRangeIndex(index, GetVisibleRange());
 }
 
+bool CandidateList::MoveToChildVisibleIndex(size_t index) {
+  return size() != 0 && focused_candidate().HasSubcandidateList() &&
+         mutable_focused_subcandidate_list()->MoveToVisibleIndex(index);
+}
+
 bool CandidateList::MoveToRangeIndex(
     size_t index, std::pair<size_t, size_t> range) {
   const auto [begin, end] = range;

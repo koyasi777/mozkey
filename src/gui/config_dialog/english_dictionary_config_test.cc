@@ -4,6 +4,8 @@
 #include "gui/config_dialog/english_dictionary_config.h"
 
 #include <string>
+#include <utility>
+#include <vector>
 
 #include "testing/gunit.h"
 
@@ -166,11 +168,13 @@ TEST(EnglishDictionaryConfigTest, DictionaryResetKeepsMasterSwitch) {
 }
 
 TEST(EnglishDictionaryConfigTest, IndependentDictionaryFieldsConflictTogether) {
-  for (int i = 0; i < 3; ++i) {
+  for (int i = 0; i < 5; ++i) {
     Store store;
     if (i == 0) store.current.add_english_input_exceptions()->set_input("go");
     if (i == 1) store.current.set_auto_update_english_presets(false);
     if (i == 2) store.current.add_suppressed_english_preset_ids("go");
+    if (i == 3) store.current.add_suppressed_english_inputs("oldword");
+    if (i == 4) store.current.add_english_dictionary_sources()->set_path("one.tsv");
     const auto before = store.current.SerializeAsString();
     Config saved;
     EXPECT_EQ(Save(store, Editor::kDictionary, Config(), Dictionary(), &saved),
@@ -231,6 +235,145 @@ TEST(EnglishDictionaryConfigTest, SecondRaceStops) {
   EXPECT_EQ(store.writes, 2);
   EXPECT_EQ(store.reads, 1);
   EXPECT_TRUE(store.current.use_auto_conversion());
+}
+
+TEST(EnglishDictionaryConfigTest, ReferencesStaySeparateAndSurvivePreferences) {
+  Store store;
+  const Config initial = Dictionary();
+  store.current = initial;
+  DictionaryChanges changes(initial);
+  changes.sources.emplace_back().set_path("first.tsv");
+  changes.sources.emplace_back().set_path("second.json");
+  changes.sources.back().set_enabled(false);
+  std::swap(changes.sources[0], changes.sources[1]);
+  auto draft = BuildDraft(initial, {initial.english_input_exceptions(0)},
+                          false, changes);
+  draft.add_suppressed_english_inputs("oldword");
+  Config committed;
+  ASSERT_EQ(Save(store, Editor::kDictionary, initial, draft, &committed),
+            Output::CONFIG_UPDATE_SUCCESS);
+  Config preferences;
+  preferences.set_use_live_conversion(true);
+  ASSERT_EQ(Save(store, Editor::kPreferences, initial, preferences, &committed),
+            Output::CONFIG_UPDATE_SUCCESS);
+  EXPECT_TRUE(committed.use_live_conversion());
+  EXPECT_TRUE(SameDictionary(committed, draft));
+  ASSERT_EQ(committed.english_dictionary_sources_size(), 2);
+  EXPECT_EQ(committed.english_dictionary_sources(0).path(), "second.json");
+  EXPECT_FALSE(committed.english_dictionary_sources(0).enabled());
+  EXPECT_TRUE(committed.english_dictionary_sources(1).enabled());
+  EXPECT_FALSE(committed.english_dictionary_sources(1).has_enabled());
+  EXPECT_EQ(committed.english_input_exceptions_size(), 1);
+  ASSERT_EQ(committed.suppressed_english_inputs_size(), 1);
+  EXPECT_EQ(committed.suppressed_english_inputs(0), "oldword");
+}
+
+TEST(EnglishDictionaryConfigTest, SourceOrderAndActivationAreCasProtected) {
+  Config initial;
+  initial.add_english_dictionary_sources()->set_path("first.tsv");
+  initial.add_english_dictionary_sources()->set_path("second.json");
+  for (int i = 0; i < 3; ++i) {
+    Store store;
+    store.current = initial;
+    auto* list = store.current.mutable_english_dictionary_sources();
+    if (i == 0) list->SwapElements(0, 1);
+    if (i == 1) list->Mutable(0)->set_enabled(false);
+    if (i == 2) list->RemoveLast();
+    Config committed;
+    EXPECT_EQ(Save(store, Editor::kDictionary, initial, Dictionary(), &committed),
+              Output::CONFIG_UPDATE_CONFLICT);
+    EXPECT_EQ(store.writes, 1);
+  }
+}
+
+TEST(EnglishDictionaryConfigTest, RenameAndDeleteProtectCustomTriggers) {
+  Config initial;
+  auto* row = initial.add_english_input_exceptions();
+  row->set_input("customtrigger");
+  row->set_preferred("Custom Trigger");
+  row->set_enabled(false);
+  initial.add_english_dictionary_sources()->set_path("first.tsv");
+  DictionaryChanges changes(initial);
+  auto renamed = *row;
+  renamed.set_input("renamedtrigger");
+  const auto draft = BuildDraft(initial, {renamed}, true, changes);
+  ASSERT_EQ(draft.suppressed_english_inputs_size(), 1);
+  EXPECT_EQ(draft.suppressed_english_inputs(0), "customtrigger");
+  EXPECT_EQ(draft.suppressed_english_preset_ids_size(), 0);
+  EXPECT_FALSE(draft.english_input_exceptions(0).enabled());
+  const auto deleted = BuildDraft(draft, {}, true, DictionaryChanges(draft));
+  ASSERT_EQ(deleted.suppressed_english_inputs_size(), 2);
+  EXPECT_EQ(deleted.suppressed_english_inputs(1), "renamedtrigger");
+  EXPECT_EQ(deleted.english_dictionary_sources_size(), 1);
+  EXPECT_EQ(deleted.english_input_exceptions_size(), 0);
+  changes = DictionaryChanges(deleted);
+  changes.restored_inputs.insert("customtrigger");
+  const auto restored = BuildDraft(deleted, {}, true, changes);
+  ASSERT_EQ(restored.suppressed_english_inputs_size(), 1);
+  EXPECT_EQ(restored.suppressed_english_inputs(0), "renamedtrigger");
+}
+
+TEST(EnglishDictionaryConfigTest, ManagedDisableAndExplicitRestore) {
+  Config initial;
+  const auto& presets = config::ConfigHandler::RecommendedEnglishInputExceptions();
+  ASSERT_FALSE(presets.empty());
+  *initial.add_english_input_exceptions() = presets.front();
+  const auto& preset = initial.english_input_exceptions(0);
+  auto disabled = preset;
+  disabled.set_enabled(false);
+  const auto custom = BuildDraft(initial, {disabled}, true, DictionaryChanges(initial));
+  ASSERT_EQ(custom.english_input_exceptions_size(), 1);
+  EXPECT_TRUE(custom.english_input_exceptions(0).system_preset_id().empty());
+  EXPECT_FALSE(custom.english_input_exceptions(0).enabled());
+  ASSERT_EQ(custom.suppressed_english_preset_ids_size(), 1);
+  EXPECT_EQ(custom.suppressed_english_preset_ids(0), preset.system_preset_id());
+  const auto deleted = BuildDraft(custom, {}, true, DictionaryChanges(custom));
+  EXPECT_EQ(deleted.suppressed_english_inputs_size(), 1);
+  EXPECT_EQ(deleted.suppressed_english_preset_ids_size(), 1);
+  DictionaryChanges changes(deleted);
+  changes.restored_inputs.insert(preset.input());
+  const auto restored = BuildDraft(deleted, {}, true, changes);
+  EXPECT_EQ(restored.suppressed_english_inputs_size(), 0);
+  EXPECT_EQ(restored.suppressed_english_preset_ids_size(), 0);
+}
+
+TEST(EnglishDictionaryConfigTest, InternalResetKeepsLinksAndLaterDeletions) {
+  Config initial;
+  initial.add_english_dictionary_sources()->set_path("first.tsv");
+  initial.add_suppressed_english_inputs("customtrigger");
+  DictionaryChanges changes(initial);
+  changes.reset_all = true;
+  auto presets = config::ConfigHandler::RecommendedEnglishInputExceptions();
+  ASSERT_FALSE(presets.empty());
+  const std::string removed = presets.back().system_preset_id();
+  presets.pop_back();
+  const auto draft = BuildDraft(initial, std::move(presets), true, changes);
+  EXPECT_EQ(draft.english_dictionary_sources_size(), 1);
+  EXPECT_EQ(draft.suppressed_english_inputs_size(), 0);
+  ASSERT_EQ(draft.suppressed_english_preset_ids_size(), 1);
+  EXPECT_EQ(draft.suppressed_english_preset_ids(0), removed);
+}
+
+TEST(EnglishDictionaryConfigTest, NoOpWithDefaultsAndExistingLinks) {
+  Config initial;
+  initial.add_english_dictionary_sources()->set_path("first.tsv");
+  initial.add_suppressed_english_inputs("unused");
+  auto* row = initial.add_english_input_exceptions();
+  row->set_input("myname");
+  row->set_preferred("MyName");
+  auto read = *row;
+  read.set_enabled(true);
+  read.set_behavior(Config::EnglishInputException::AUTO_ASCII);
+  const auto unchanged = BuildDraft(initial, {read}, true, DictionaryChanges(initial));
+  EXPECT_TRUE(SameDictionary(initial, unchanged));
+}
+
+TEST(EnglishDictionaryConfigTest, RepairInvalidLegacyRowWithoutInvalidTombstone) {
+  Config initial;
+  initial.add_english_input_exceptions()->set_input("Bad input");
+  const auto repaired = BuildDraft(initial, {}, true, DictionaryChanges(initial));
+  EXPECT_EQ(repaired.english_input_exceptions_size(), 0);
+  EXPECT_EQ(repaired.suppressed_english_inputs_size(), 0);
 }
 
 TEST(EnglishDictionaryConfigTest, FullDictionaryKeepsOrder) {

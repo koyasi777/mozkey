@@ -504,6 +504,14 @@ TEST_F(EngineConverterTest, DeleteOrSuppressCandidateKeepsMeaningsSeparate) {
   composer_->InsertCharacterPreedit("こうしょう");
   ASSERT_TRUE(converter.Convert(*composer_));
 
+  using Removal = EngineConverterInterface::CandidateRemoval;
+  EXPECT_CALL(*mock_converter, DeleteCandidateFromHistory(_, _, _)).Times(0);
+  EXPECT_CALL(*mock_converter, AddSuppressionEntry(_, _)).Times(0);
+  EXPECT_FALSE(converter.DeleteOrSuppressCandidate(0, Removal::kSuppressOnly));
+  EXPECT_FALSE(converter.DeleteOrSuppressCandidate(std::nullopt,
+                                                   Removal::kSuppressOnly));
+  Mock::VerifyAndClearExpectations(mock_converter.get());
+
   EXPECT_CALL(*mock_converter, DeleteCandidateFromHistory(_, 0, 0))
       .WillOnce(Return(true));
   EXPECT_CALL(*mock_converter, AddSuppressionEntry(_, _)).Times(0);
@@ -1192,6 +1200,86 @@ TEST_F(EngineConverterTest, Convert) {
   EXPECT_FALSE(IsCandidateListVisible(converter));
 }
 
+TEST_F(EngineConverterTest, ExactAlternativeUsesUnchangedViewport) {
+  request_->set_candidate_page_size(6);
+  auto mock = std::make_shared<MockConverter>();
+  EngineConverter converter(mock, request_, config_);
+  composer_->SetPreeditTextForTestOnly("あいた");
+  Segments segments;
+  AddSegmentWithSingleCandidate(&segments, "あいた", "空いた");
+  Segment* segment = segments.mutable_conversion_segment(0);
+  for (const char* text : {"開いた", "誤補正", "部分", "異読", "設定", "別頁"}) {
+    auto* candidate = segment->add_candidate();
+    candidate->key = "あいた";
+    candidate->content_key = candidate->key;
+    candidate->value = text;
+    candidate->content_value = text;
+  }
+  segment->mutable_candidate(2)->attributes = converter::Attribute::TYPING_CORRECTION;
+  segment->mutable_candidate(3)->attributes = converter::Attribute::PARTIALLY_KEY_CONSUMED;
+  segment->mutable_candidate(4)->key = "ひらいた";
+  segment->mutable_candidate(5)->attributes = converter::Attribute::COMMAND_CANDIDATE;
+  EXPECT_CALL(*mock, StartConversion(_, _))
+      .WillOnce(DoAll(SetArgPointee<1>(segments), Return(true)));
+  EXPECT_FALSE(converter.HasExactConversionAlternative("あいた", "開いた"));
+  ASSERT_TRUE(converter.Convert(*composer_));
+  converter.SetCandidateListVisible(false);
+  EXPECT_TRUE(converter.HasExactConversionAlternative("あいた", "開いた"));
+  EXPECT_FALSE(converter.HasExactConversionAlternative("ひらいた", "開いた"));
+  for (const char* text : {"空いた", "誤補正", "部分", "異読", "設定", "別頁", "無"}) {
+    EXPECT_FALSE(converter.HasExactConversionAlternative("あいた", text)) << text;
+  }
+  EXPECT_FALSE(IsCandidateListVisible(converter));
+  EXPECT_EQ(GetSegments(converter).conversion_segment(0).candidate(0).value,
+            "空いた");
+}
+
+TEST_F(EngineConverterTest, OrdinaryPreferencePreservesSelectionProvenance) {
+  request_->set_candidate_page_size(3);
+  auto mock = std::make_shared<MockConverter>();
+  EngineConverter converter(mock, request_, config_);
+  composer_->SetPreeditTextForTestOnly("こうしょう");
+  Segments segments;
+  segments.InitForConvert("こうしょう");
+  auto* seg = segments.mutable_conversion_segment(0);
+  for (const char* text : {"交渉", "考証", "高尚", "校章"}) {
+    auto* c = seg->add_candidate();
+    c->content_key = c->key = "こうしょう";
+    c->content_value = c->value = text;
+    c->cost = seg->candidates_size() * 100;
+  }
+  seg->mutable_candidate(0)->attributes = converter::Attribute::BEST_CANDIDATE;
+  EXPECT_CALL(*mock, StartConversion(_, _))
+      .WillOnce(DoAll(SetArgPointee<1>(segments), Return(true)));
+  ASSERT_TRUE(converter.Convert(*composer_));
+  EXPECT_FALSE(converter.PreferOrdinaryAlternative("こうしょう", "交渉", "校章"));
+  EXPECT_FALSE(converter.PreferOrdinaryAlternative("こうしょう", "交渉", "校正"));
+  EXPECT_FALSE(converter.PreferOrdinaryAlternative("こうしょう", "考証", "高尚"));
+  request_->set_is_incognito_mode(true);
+  EXPECT_FALSE(converter.PreferOrdinaryAlternative("こうしょう", "交渉", "高尚"));
+  request_->set_is_incognito_mode(false);
+  ASSERT_TRUE(converter.PreferOrdinaryAlternative("こうしょう", "交渉", "高尚"));
+  EXPECT_FALSE(IsCandidateListVisible(converter));
+  EXPECT_EQ(GetCandidateList(converter).focused_id(), 0);
+  const auto& result = GetSegments(converter).conversion_segment(0);
+  ASSERT_EQ(result.candidates_size(), 4u);
+  size_t index = 0;
+  for (int source : {2, 0, 1, 3}) {
+    const auto& before = seg->candidate(source);
+    const auto& after = result.candidate(index++);
+    EXPECT_EQ(after.value, before.value);
+    EXPECT_EQ(after.cost, before.cost);
+    EXPECT_EQ(after.attributes, before.attributes);
+  }
+  converter.CandidateMoveToId(1, *composer_);
+  EXPECT_FALSE(converter.PreferOrdinaryAlternative("こうしょう", "高尚", "考証"));
+  EXPECT_EQ(GetCandidateList(converter).focused_id(), 1);
+  commands::Output out;
+  converter.FillOutput(*composer_, &out);
+  ASSERT_EQ(out.preedit().segment_size(), 1);
+  EXPECT_EQ(out.preedit().segment(0).value(), "交渉");
+}
+
 TEST_F(EngineConverterTest, PromotePinnedCandidateWithoutReconversion) {
   request_->set_is_a11y_talkback_enabled(true);
   auto mock_converter = std::make_shared<MockConverter>();
@@ -1230,6 +1318,18 @@ TEST_F(EngineConverterTest, PromotePinnedCandidateWithoutReconversion) {
   ASSERT_TRUE(output.has_candidate_window());
   ASSERT_GT(output.candidate_window().candidate_size(), 0);
   EXPECT_EQ(output.candidate_window().candidate(0).value(), "考証");
+
+  request_->set_is_incognito_mode(true);
+  EXPECT_FALSE(converter.CanPinCandidate(1, "こうしょう", "交渉"));
+  output.Clear();
+  converter.FillOutput(*composer_, &output);
+  ASSERT_TRUE(output.has_candidate_window());
+  EXPECT_FALSE(output.candidate_window().has_pin_reading());
+  for (const auto& row : output.candidate_window().candidate()) {
+    EXPECT_FALSE(row.pin_eligible());
+    EXPECT_FALSE(row.has_pinned());
+  }
+  request_->set_is_incognito_mode(false);
 
   config_->set_incognito_mode(true);
   EXPECT_FALSE(converter.CanPinCandidate(1, "こうしょう", "交渉"));

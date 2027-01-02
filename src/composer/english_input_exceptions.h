@@ -51,6 +51,11 @@ class EnglishInputExceptions final {
     absl::flat_hash_map<absl::string_view, IndexedEntry> entries_;
     size_t max_input_length_ = 0;
   };
+
+  // Immutable configs only. The manager warms this cache before publication.
+  // No config or index is kept alive by the cache itself.
+  static std::shared_ptr<const Index> SharedIndex(
+      const std::shared_ptr<const config::Config>& config);
 };
 
 }  // namespace mozc::composer

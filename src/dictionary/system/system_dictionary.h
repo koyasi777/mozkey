@@ -61,6 +61,8 @@ class SystemDictionary : public DictionaryInterface {
     // from the id in value trie to the id in key trie.
     // That consumes more memory but we can perform reverse lookup more quickly.
     ENABLE_REVERSE_LOOKUP_INDEX = 1,
+    // Same mapping, initialized by the first lookup of a dictionary value.
+    LAZY_REVERSE_LOOKUP_INDEX = 2,
   };
 
   // Builder class for system dictionary
@@ -142,7 +144,7 @@ class SystemDictionary : public DictionaryInterface {
   SystemDictionary(std::unique_ptr<const SystemDictionaryCodec> codec,
                    std::unique_ptr<const DictionaryFileCodec> file_codec);
 
-  bool OpenDictionaryFile(bool enable_reverse_lookup_index);
+  bool OpenDictionaryFile(Options options);
 
   void RegisterReverseLookupTokensForT13N(absl::string_view value,
                                           Callback* callback) const;
@@ -153,7 +155,6 @@ class SystemDictionary : public DictionaryInterface {
   void RegisterReverseLookupResults(const absl::btree_set<int>& id_set,
                                     const ReverseLookupCache& cache,
                                     Callback* callback) const;
-  void InitReverseLookupIndex();
 
   Callback::ResultType LookupPrefixWithKeyExpansionImpl(
       absl::string_view key, absl::string_view encoded_key,

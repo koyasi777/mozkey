@@ -2,12 +2,62 @@
 #include "composer/english_input_exceptions.h"
 
 #include <algorithm>
+#include <array>
+#include <mutex>
 #include <cstddef>
 #include <memory>
 #include <utility>
 #include <vector>
 
 namespace mozc::composer {
+namespace {
+// Bound the cache even if old generations remain pinned by Undo. A live
+// owning Index keeps its Config alive, so pointer reuse cannot give a false
+// match. Eviction is harmless: borrowed/mutable requests retain linear lookup.
+struct CachedIndex {
+  const config::Config* identity = nullptr;
+  std::weak_ptr<const EnglishInputExceptions::Index> index;
+};
+struct IndexCache {
+  std::mutex mu;
+  std::array<CachedIndex, 4> recent;
+  size_t next = 0;
+};
+IndexCache& Cache() {
+  static IndexCache cache;
+  return cache;
+}
+
+std::shared_ptr<const EnglishInputExceptions::Index> Lookup(
+    const config::Config& config) {
+  auto& cache = Cache();
+  std::lock_guard lock(cache.mu);
+  for (auto& slot : cache.recent) {
+    if (slot.identity == &config) {
+      if (auto pinned = slot.index.lock()) return pinned;
+    }
+  }
+  return nullptr;
+}
+}  // namespace
+
+std::shared_ptr<const EnglishInputExceptions::Index>
+EnglishInputExceptions::SharedIndex(
+    const std::shared_ptr<const config::Config>& config) {
+  // Internal-only snapshots have the same immutability contract. Avoid
+  // paying for the cache entirely when no spelling rules can apply.
+  if (!config->enable_english_input_exceptions() ||
+      config->english_input_exceptions().empty()) {
+    return std::make_shared<const Index>(config);
+  }
+  if (auto index = Lookup(*config)) return index;
+  auto index = std::make_shared<const Index>(config);
+  auto& cache = Cache();
+  std::lock_guard lock(cache.mu);
+  cache.recent[cache.next] = {config.get(), index};
+  cache.next = (cache.next + 1) % cache.recent.size();
+  return index;
+}
 
 bool EnglishInputExceptions::IsValidInput(absl::string_view input) {
   if (input.size() < 2 || input.size() > 64) return false;
@@ -42,6 +92,10 @@ const EnglishInputExceptions::Entry* EnglishInputExceptions::Find(
       !IsValidInput(raw) || config.english_input_exceptions_size() > 4096) {
     return nullptr;
   }
+  if (config.english_input_exceptions().empty()) return nullptr;
+  // Only SharedIndex registers immutable snapshots. Mutable, borrowed and
+  // evicted configurations always use the uncached lookup below.
+  if (auto index = Lookup(config)) return index->Find(raw);
   const Entry* result = nullptr;
   for (const Entry& entry : config.english_input_exceptions()) {
     if (entry.input() != raw) continue;

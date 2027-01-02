@@ -372,12 +372,98 @@ TEST_F(ClientTest, SendKeyWithContext) {
   EXPECT_TRUE(input.context().vertical_writing());
 }
 
+#if defined(__linux__) && !defined(__ANDROID__) && !defined(GOOGLE_JAPANESE_INPUT_BUILD)
+TEST_F(ClientTest, SelectionVetoCannotTurnIntoReplayedSpace) {
+  ASSERT_TRUE(SetupConnection(123));
+  commands::KeyEvent key;
+  key.set_special_key(commands::KeyEvent::SPACE);
+  commands::Context ctx;
+  ctx.set_suppress_selection_space_fallback(true);
+  commands::Output reply;
+  reply.set_id(123);
+  reply.set_consumed(true);
+  reply.mutable_callback()->mutable_session_command()->set_type(
+      commands::SessionCommand::RECONVERT_SELECTION_OR_INSERT_SPACE);
+  SetMockOutput(reply);
+  commands::Output output;
+  ASSERT_TRUE(client_->SendKeyWithContext(key, ctx, &output));
+  commands::Input input;
+  GetGeneratedInput(&input);
+  EXPECT_TRUE(input.context().suppress_selection_space_fallback());
+  std::vector<commands::Input> history;
+  ClientTestPeer(*client_).GetHistoryInputs(&history);
+  for (const auto& event : history) {
+    EXPECT_NE(event.type(), commands::Input::SEND_KEY);
+  }
+  ASSERT_TRUE(client_->TestSendKeyWithContext(key, ctx, &output));
+  GetGeneratedInput(&input);
+  EXPECT_FALSE(input.context().has_suppress_selection_space_fallback());
+  reply.clear_callback();
+  SetMockOutput(reply);
+  key.clear_special_key();
+  key.set_key_code('a');
+  ASSERT_TRUE(client_->SendKeyWithContext(key, ctx, &output));
+  history.clear();
+  ClientTestPeer(*client_).GetHistoryInputs(&history);
+  ASSERT_FALSE(history.empty());
+  EXPECT_FALSE(history.back().context().has_suppress_selection_space_fallback());
+}
+TEST_F(ClientTest, DelayedSequenceVetoIsScopedToOriginalSession) {
+  ASSERT_TRUE(SetupConnection(123));
+  commands::Context ctx;
+  ctx.set_suppress_selection_space_fallback(true);
+  ctx.set_linux_session_feedback_eligible(true);
+  commands::Output reply, out;
+  reply.set_id(123);
+  reply.set_consumed(true);
+  reply.mutable_callback()->mutable_session_command()->set_type(
+      commands::SessionCommand::RECONVERT_SELECTION_OR_INSERT_SPACE);
+  SetMockOutput(reply);
+  commands::SessionCommand resume;
+  resume.set_type(commands::SessionCommand::RESUME_COMMAND_SEQUENCE);
+  resume.set_command_sequence_generation(17);
+  // A continuation is invalid until a physical key starts a session.
+  commands::KeyEvent key;
+  key.set_key_code('a');
+  *reply.mutable_callback()->mutable_session_command() = resume;
+  SetMockOutput(reply);
+  ASSERT_TRUE(client_->SendKey(key, &out));
+  reply.mutable_callback()->mutable_session_command()->set_type(
+      commands::SessionCommand::RECONVERT_SELECTION_OR_INSERT_SPACE);
+  SetMockOutput(reply);
+  ASSERT_TRUE(client_->SendCommandWithContext(resume, ctx, &out));
+  commands::Input input;
+  GetGeneratedInput(&input);
+  EXPECT_TRUE(input.context().suppress_selection_space_fallback());
+  EXPECT_FALSE(input.context().has_linux_session_feedback_eligible());
+  std::vector<commands::Input> history;
+  ClientTestPeer(*client_).GetHistoryInputs(&history);
+  for (const auto& event : history) {
+    EXPECT_NE(event.command().type(), resume.type());
+  }
+  commands::SessionCommand status;
+  status.set_type(commands::SessionCommand::GET_STATUS);
+  ASSERT_TRUE(client_->SendCommandWithContext(status, ctx, &out));
+  GetGeneratedInput(&input);
+  EXPECT_FALSE(input.context().has_suppress_selection_space_fallback());
+
+  reply.set_id(456);
+  SetMockOutput(reply);
+  EXPECT_FALSE(client_->SendCommandWithContext(resume, ctx, &out));
+  EXPECT_FALSE(out.has_callback());
+  GetGeneratedInput(&input);
+  EXPECT_EQ(input.id(), 123);
+  EXPECT_EQ(input.command().type(), resume.type());
+}
+#endif
+
 TEST_F(ClientTest, TypingSoundRequestOnlyOnRealSendKey) {
   ASSERT_TRUE(SetupConnection(123));
   commands::KeyEvent key;
   key.set_key_code('a');
   commands::Context context;
   context.set_request_typing_sound(true);
+  context.set_linux_session_feedback_eligible(true);
   context.set_preceding_text(kPrecedingText);
   commands::Output mock_output;
   mock_output.set_id(123);
@@ -388,16 +474,19 @@ TEST_F(ClientTest, TypingSoundRequestOnlyOnRealSendKey) {
   commands::Input input;
   GetGeneratedInput(&input);
   EXPECT_TRUE(input.context().request_typing_sound());
+  EXPECT_TRUE(input.context().linux_session_feedback_eligible());
   EXPECT_EQ(input.context().preceding_text(), kPrecedingText);
   std::vector<commands::Input> history;
   ClientTestPeer(*client_).GetHistoryInputs(&history);
   ASSERT_FALSE(history.empty());
   for (const auto& saved : history) {
     EXPECT_FALSE(saved.context().has_request_typing_sound());
+    EXPECT_FALSE(saved.context().has_linux_session_feedback_eligible());
   }
   ASSERT_TRUE(client_->TestSendKeyWithContext(key, context, &output));
   GetGeneratedInput(&input);
   EXPECT_FALSE(input.context().has_request_typing_sound());
+  EXPECT_FALSE(input.context().has_linux_session_feedback_eligible());
   EXPECT_EQ(input.context().preceding_text(), kPrecedingText);
 }
 
@@ -748,6 +837,144 @@ TEST_F(ClientTest, ClearNagamochiHistoryRequiresServerAcknowledgement) {
   GetGeneratedInput(&generated);
   EXPECT_EQ(generated.type(), commands::Input::CLEAR_NAGAMOCHI_HISTORY);
   EXPECT_FALSE(generated.has_config());
+}
+
+TEST_F(ClientTest, TemporaryFeedbackErasureRequiresSpecificAcknowledgement) {
+  ASSERT_TRUE(SetupConnection(123));
+  commands::Output reply;
+  reply.set_id(0);
+  SetMockOutput(reply);
+  EXPECT_FALSE(client_->ClearZenzSessionFeedback());
+  reply.set_error_code(commands::Output::SESSION_SUCCESS);
+  SetMockOutput(reply);
+  EXPECT_FALSE(client_->ClearZenzSessionFeedback());
+  reply.set_zenz_session_feedback_cleared(false);
+  SetMockOutput(reply);
+  EXPECT_FALSE(client_->ClearZenzSessionFeedback());
+  reply.set_zenz_session_feedback_cleared(true);
+  reply.set_error_code(commands::Output::SESSION_FAILURE);
+  SetMockOutput(reply);
+  EXPECT_FALSE(client_->ClearZenzSessionFeedback());
+  reply.clear_error_code();
+  SetMockOutput(reply);
+  EXPECT_FALSE(client_->ClearZenzSessionFeedback());
+  reply.set_error_code(commands::Output::SESSION_SUCCESS);
+  SetMockOutput(reply);
+  ASSERT_TRUE(client_->ClearZenzSessionFeedback());
+  commands::Input generated;
+  GetGeneratedInput(&generated);
+  EXPECT_EQ(generated.type(), commands::Input::CLEAR_ZENZ_SESSION_FEEDBACK);
+  EXPECT_FALSE(generated.has_config());
+}
+
+TEST_F(ClientTest, ProfileFeedbackErasureRequiresSpecificAcknowledgement) {
+  ASSERT_TRUE(SetupConnection(123));
+  commands::Output reply;
+  reply.set_id(0);
+  SetMockOutput(reply);
+  EXPECT_FALSE(client_->ClearLinuxProfileFeedback());
+  reply.set_error_code(commands::Output::SESSION_SUCCESS);
+  SetMockOutput(reply);
+  EXPECT_FALSE(client_->ClearLinuxProfileFeedback());
+  reply.set_linux_profile_feedback_cleared(false);
+  SetMockOutput(reply);
+  EXPECT_FALSE(client_->ClearLinuxProfileFeedback());
+  reply.set_linux_profile_feedback_cleared(true);
+  reply.set_error_code(commands::Output::SESSION_FAILURE);
+  SetMockOutput(reply);
+  EXPECT_FALSE(client_->ClearLinuxProfileFeedback());
+  reply.clear_error_code();
+  SetMockOutput(reply);
+  EXPECT_FALSE(client_->ClearLinuxProfileFeedback());
+  reply.set_error_code(commands::Output::SESSION_SUCCESS);
+  SetMockOutput(reply);
+  ASSERT_TRUE(client_->ClearLinuxProfileFeedback());
+  commands::Input generated;
+  GetGeneratedInput(&generated);
+  EXPECT_EQ(generated.type(), commands::Input::CLEAR_LINUX_PROFILE_FEEDBACK);
+  EXPECT_FALSE(generated.has_config());
+}
+
+TEST_F(ClientTest, ProfileUsageRequiresConsistentCounters) {
+  ASSERT_TRUE(SetupConnection(123));
+  commands::Output reply;
+  reply.set_id(0);
+  reply.set_error_code(commands::Output::SESSION_SUCCESS);
+  commands::LinuxProfileFeedbackStatus result;
+  result.set_used(123);
+  SetMockOutput(reply);
+  EXPECT_FALSE(client_->GetLinuxProfileFeedbackStatus(&result));
+  EXPECT_FALSE(result.has_used());
+  auto* status = reply.mutable_linux_profile_feedback_status();
+  status->set_capacity(128);
+  status->set_used(128);
+  SetMockOutput(reply);
+  EXPECT_FALSE(client_->GetLinuxProfileFeedbackStatus(&result));
+  status->set_manual_blocks(129);
+  SetMockOutput(reply);
+  EXPECT_FALSE(client_->GetLinuxProfileFeedbackStatus(&result));
+  status->set_used(129);
+  SetMockOutput(reply);
+  EXPECT_FALSE(client_->GetLinuxProfileFeedbackStatus(&result));
+  status->set_used(128);
+  status->set_manual_blocks(17);
+  SetMockOutput(reply);
+  ASSERT_TRUE(client_->GetLinuxProfileFeedbackStatus(&result));
+  EXPECT_EQ(result.used(), 128);
+  EXPECT_EQ(result.manual_blocks(), 17);
+  commands::Input generated;
+  GetGeneratedInput(&generated);
+  EXPECT_EQ(generated.type(), commands::Input::GET_LINUX_PROFILE_FEEDBACK_STATUS);
+  EXPECT_FALSE(generated.has_context());
+  reply.set_error_code(commands::Output::SESSION_FAILURE);
+  SetMockOutput(reply);
+  EXPECT_FALSE(client_->GetLinuxProfileFeedbackStatus(&result));
+  EXPECT_FALSE(result.has_used());
+}
+
+TEST_F(ClientTest, SavedObservationEraseCannotFallBackToFullErase) {
+  ASSERT_TRUE(SetupConnection(123));
+  commands::Output reply;
+  reply.set_id(0);
+  reply.set_error_code(commands::Output::SESSION_SUCCESS);
+  reply.set_linux_profile_feedback_cleared(true);
+  SetMockOutput(reply);
+  EXPECT_FALSE(client_->ClearLinuxProfileObservations());
+  reply.clear_linux_profile_feedback_cleared();
+  reply.set_linux_profile_observations_cleared(true);
+  SetMockOutput(reply);
+  EXPECT_FALSE(client_->ClearLinuxProfileFeedback());
+  SetMockOutput(reply);
+  EXPECT_TRUE(client_->ClearLinuxProfileObservations());
+  commands::Input generated;
+  GetGeneratedInput(&generated);
+  EXPECT_EQ(generated.type(), commands::Input::CLEAR_LINUX_PROFILE_OBSERVATIONS);
+  reply.set_error_code(commands::Output::SESSION_FAILURE);
+  SetMockOutput(reply);
+  EXPECT_FALSE(client_->ClearLinuxProfileObservations());
+}
+
+TEST_F(ClientTest, SelectiveFeedbackEraseRequiresItsOwnAcknowledgement) {
+  ASSERT_TRUE(SetupConnection(123));
+  commands::Output reply;
+  reply.set_id(0);
+  reply.set_error_code(commands::Output::SESSION_SUCCESS);
+  reply.set_zenz_session_feedback_cleared(true);
+  SetMockOutput(reply);
+  EXPECT_FALSE(client_->ClearZenzSessionObservations());
+  reply.clear_zenz_session_feedback_cleared();
+  reply.set_zenz_session_observations_cleared(true);
+  reply.set_error_code(commands::Output::SESSION_FAILURE);
+  SetMockOutput(reply);
+  EXPECT_FALSE(client_->ClearZenzSessionObservations());
+  reply.set_error_code(commands::Output::SESSION_SUCCESS);
+  SetMockOutput(reply);
+  ASSERT_TRUE(client_->ClearZenzSessionObservations());
+  commands::Input generated;
+  GetGeneratedInput(&generated);
+  EXPECT_EQ(generated.type(), commands::Input::CLEAR_ZENZ_SESSION_OBSERVATIONS);
+  EXPECT_FALSE(generated.has_config());
+  EXPECT_FALSE(generated.has_context());
 }
 
 TEST_F(ClientTest, CompareAndSetConfigRequiresExplicitAcknowledgement) {
@@ -1154,7 +1381,8 @@ TEST_F(ClientTest, NoInitRequestForSvsJapaneseTest) {
       commands::DecoderExperimentParams::SVS_JAPANESE);
 }
 
-#if defined(_WIN32) && !defined(GOOGLE_JAPANESE_INPUT_BUILD)
+#if defined(_WIN32) && !defined(GOOGLE_JAPANESE_INPUT_BUILD) || \
+    defined(__linux__) && !defined(__ANDROID__) && !defined(GOOGLE_JAPANESE_INPUT_BUILD)
 namespace {
 
 // Only retain observations about synthetic markers, never the log text.
@@ -1196,6 +1424,9 @@ class PlaybackFaultFactory final : public IPCClientFactoryMock {
   }
   bool fail_retry = true;
   std::string sent;
+  std::vector<commands::Input> setup;
+  bool retry_control = false;
+  std::vector<commands::Input> controls;
 
  private:
   class Connection final : public IPCClientMock {
@@ -1210,8 +1441,16 @@ class PlaybackFaultFactory final : public IPCClientFactoryMock {
       commands::Input input;
       if (!input.ParseFromString(request)) return false;
       commands::Output output;
+      if (input.type() == commands::Input::CREATE_SESSION ||
+          input.type() == commands::Input::SET_REQUEST) {
+        factory_.setup.push_back(input);
+      }
       if (input.type() == commands::Input::CREATE_SESSION) ++factory_.session_;
       output.set_id(factory_.session_);
+      if (input.type() == commands::Input::SEND_COMMAND) {
+        factory_.controls.push_back(input);
+        if (factory_.retry_control && factory_.session_ == 1) output.set_id(0);
+      }
       if (input.type() == commands::Input::SEND_KEY) {
         const auto key = static_cast<char>(input.key().key_code());
         factory_.sent.push_back(key);
@@ -1263,7 +1502,11 @@ class PlaybackPrivacyTest : public testing::TestWithTempUserProfile {
     logs.Inspect("prefix S1_CANARY_positive suffix");
     ASSERT_TRUE(logs.exposed.exchange(false));
     commands::Context context;
+    // Exercise the replay path with a replayable key. Linux separately
+    // requires private input to bypass this path altogether.
+#if !defined(__linux__) || defined(__ANDROID__) || defined(GOOGLE_JAPANESE_INPUT_BUILD)
     context.set_is_private_input(true);
+#endif
     context.set_preceding_text("S1_CANARY_context");
     context.set_following_text("S1_CANARY_following");
     commands::KeyEvent key;
@@ -1299,6 +1542,85 @@ class PlaybackPrivacyTest : public testing::TestWithTempUserProfile {
   }
 };
 
+#if defined(__linux__) && !defined(__ANDROID__) && !defined(GOOGLE_JAPANESE_INPUT_BUILD)
+TEST_F(PlaybackPrivacyTest, FieldControlsDeferPreparationEvenOnReconnect) {
+  for (auto type : {commands::SessionCommand::TURN_ON_IME,
+                    commands::SessionCommand::TURN_OFF_IME,
+                    commands::SessionCommand::RESET_CONTEXT}) {
+    PlaybackFaultFactory factory;
+    factory.retry_control = true;
+    Client client;
+    client.SetIPCClientFactory(&factory);
+    auto launcher = std::make_unique<TestServerLauncher>(&factory);
+    launcher->set_start_server_result(true);
+    client.SetServerLauncher(std::move(launcher));
+    commands::SessionCommand command;
+    command.set_type(type);
+    commands::Output out;
+    ASSERT_TRUE(client.SendCommand(command, &out));
+    ASSERT_EQ(factory.controls.size(), 2);
+    for (const auto& input : factory.controls) {
+      EXPECT_EQ(input.command().type(), type);
+      EXPECT_FALSE(input.context().has_is_private_input());
+    }
+    ASSERT_EQ(factory.setup.size(), 4);
+    commands::Context veto;
+    veto.set_is_private_input(true);
+    for (const auto& input : factory.setup) {
+      EXPECT_EQ(input.context().SerializeAsString(), veto.SerializeAsString());
+    }
+  }
+}
+
+TEST_F(PlaybackPrivacyTest, PrivateFirstKeyNeverStoredOrReplayed) {
+  for (bool password : {false, true}) {
+    PlaybackFaultFactory factory;
+    factory.fail_retry = false;
+    Client client;
+    client.SetIPCClientFactory(&factory);
+    auto launcher = std::make_unique<TestServerLauncher>(&factory);
+    launcher->set_start_server_result(true);
+    client.SetServerLauncher(std::move(launcher));
+    PlaybackLogProbe logs;
+    commands::Context context;
+    if (password) {
+      context.set_input_field_type(commands::Context::PASSWORD);
+    } else {
+      context.set_is_private_input(true);
+    }
+    // Synthetic transport markers, never a real field or password.
+    context.set_preceding_text("S1_CANARY_context");
+    context.set_following_text("S1_CANARY_following");
+    context.set_revision(9);
+    commands::KeyEvent key;
+    key.set_key_code('a');
+    key.set_key_string("S1_CANARY_reading");
+    commands::Output out;
+    ASSERT_TRUE(client.SendKeyWithContext(key, context, &out));
+    ASSERT_EQ(factory.setup.size(), 2);
+    EXPECT_EQ(factory.setup.front().type(), commands::Input::CREATE_SESSION);
+    EXPECT_EQ(factory.setup.back().type(), commands::Input::SET_REQUEST);
+    commands::Context veto;
+    veto.set_is_private_input(true);
+    for (const auto& input : factory.setup) {
+      EXPECT_EQ(input.context().SerializeAsString(), veto.SerializeAsString());
+      EXPECT_FALSE(input.has_key());
+    }
+    std::vector<commands::Input> history;
+    ClientTestPeer(client).GetHistoryInputs(&history);
+    EXPECT_TRUE(history.empty());
+    key.set_key_code('b');
+    EXPECT_FALSE(client.SendKeyWithContext(key, context, &out));
+    EXPECT_EQ(factory.sent, "ab");
+    EXPECT_EQ(factory.setup.size(), 2);
+    EXPECT_FALSE(out.has_result());
+    ClientTestPeer(client).GetHistoryInputs(&history);
+    EXPECT_TRUE(history.empty());
+    EXPECT_FALSE(logs.exposed.load());
+  }
+}
+#endif
+
 TEST_F(PlaybackPrivacyTest, SecurityS1FailedRetryDoesNotCreateSnapshot) {
   const std::string path = FileUtil::JoinPath(
       SystemUtil::GetUserProfileDirectory(), "query_of_death.log");
@@ -1325,7 +1647,205 @@ TEST_F(PlaybackPrivacyTest, SecurityS1SuccessfulRetryPreservesCommit) {
 }
 
 }  // namespace
-#endif  // Windows OSS
+#endif  // Windows and desktop Linux OSS
+
+#if defined(__linux__) && !defined(__ANDROID__) && !defined(GOOGLE_JAPANESE_INPUT_BUILD)
+namespace {
+class SelectionTransport final : public IPCClientFactoryMock {
+ public:
+  using IPCClientFactoryMock::NewClient;
+  std::unique_ptr<IPCClientInterface> NewClient(absl::string_view,
+                                                 absl::string_view) override {
+    ++connections;
+    return std::make_unique<Connection>(*this);
+  }
+  int connections = 0;
+  int selections = 0;
+  int keys = 0;
+  int deleted = 0;
+  int requests = 0;
+  uint64_t session = 0;
+  bool busy = true;
+  bool wrong_id = false;
+  bool fail_request = false;
+  bool key_timeout = false;
+  bool broken = false;
+  absl::Duration edit_limit = absl::ZeroDuration();
+  absl::Duration key_limit = absl::ZeroDuration();
+
+ private:
+  class Connection final : public IPCClientMock {
+   public:
+    explicit Connection(SelectionTransport& f) : IPCClientMock(&f), f_(f) {
+      set_connection(true);
+      set_server_protocol_version(IPC_PROTOCOL_VERSION);
+    }
+    bool WaitingForReply() const override { return f_.busy; }
+    IPCErrorType GetLastIPCError() const override { return IPC_TIMEOUT_ERROR; }
+    bool Call(absl::string_view request, std::string* response,
+              absl::Duration limit) override {
+      using Input = commands::Input;
+      Input in;
+      if (!in.ParseFromString(request)) return false;
+      if (in.type() == Input::CREATE_SESSION) ++f_.session;
+      commands::Output out;
+      out.set_id(f_.session);
+      out.set_consumed(true);
+      switch (in.type()) {
+        case Input::SET_REQUEST:
+          ++f_.requests;
+          if (f_.fail_request) return false;
+          break;
+        case Input::SEND_KEY:
+          ++f_.keys;
+          f_.key_limit = limit;
+          EXPECT_EQ(in.id(), f_.session);
+          if (f_.key_timeout) return false;
+          break;
+        case Input::DELETE_SESSION:
+          EXPECT_EQ(in.id(), f_.session);
+          ++f_.deleted;
+          break;
+        case Input::SEND_COMMAND:
+          if (in.command().type() == commands::SessionCommand::CONVERT_REVERSE) {
+            f_.edit_limit = limit;
+            ++f_.selections;
+            if (f_.broken) {
+              *response = std::string(1, '\xff');
+              return true;
+            }
+            if (f_.busy) return false;
+            if (f_.wrong_id) out.set_id(0);
+          }
+          break;
+        default:
+          break;
+      }
+      return out.SerializeToString(response);
+    }
+
+   private:
+    SelectionTransport& f_;
+  };
+};
+
+class SelectionRecoveryTest : public testing::TestWithTempUserProfile {
+ protected:
+  void SetUp() override {
+    testing::TestWithTempUserProfile::SetUp();
+    client.SetIPCClientFactory(&transport);
+    auto launcher = std::make_unique<TestServerLauncher>(&transport);
+    launcher->set_start_server_result(true);
+    client.SetServerLauncher(std::move(launcher));
+    client.set_timeout(absl::Seconds(27));
+  }
+  bool Key() {
+    commands::KeyEvent key;
+    key.set_key_code('a');
+    return client.SendKey(key, &out);
+  }
+  bool Edit() {
+    commands::SessionCommand command;
+    command.set_type(commands::SessionCommand::CONVERT_REVERSE);
+    command.set_text("仮名");
+    return client.SendCommand(command, &out);
+  }
+  size_t HistorySize() {
+    std::vector<commands::Input> history;
+    ClientTestPeer(client).GetHistoryInputs(&history);
+    return history.size();
+  }
+  SelectionTransport transport;
+  Client client;
+  commands::Output out;
+};
+
+TEST_F(SelectionRecoveryTest, DiscardLateReplyBeforeNewSessionWithoutReplay) {
+  ASSERT_TRUE(Key());
+  ASSERT_EQ(HistorySize(), 1);
+  EXPECT_FALSE(Edit());
+  EXPECT_FALSE(out.has_consumed());
+  EXPECT_EQ(transport.edit_limit, absl::Seconds(3));
+  EXPECT_EQ(HistorySize(), 0);
+  const int connections = transport.connections;
+  for (int i = 0; i < 32; ++i) {
+    EXPECT_FALSE(client.EnsureConnection());
+    EXPECT_FALSE(client.PingServer());
+    EXPECT_FALSE(Key());
+  }
+  EXPECT_EQ(transport.connections, connections);
+  transport.busy = false;
+  ASSERT_TRUE(Key());
+  EXPECT_EQ(transport.selections, 1);
+  EXPECT_EQ(transport.keys, 2);
+  EXPECT_EQ(transport.deleted, 1);
+  EXPECT_EQ(transport.session, 2);
+  EXPECT_EQ(transport.requests, 2);
+  EXPECT_EQ(transport.key_limit, absl::Seconds(27));
+  EXPECT_EQ(out.id(), 2);
+}
+
+TEST_F(SelectionRecoveryTest, IdleSelectionDoesNotEnterPlayback) {
+  transport.busy = false;
+  ASSERT_TRUE(Key());
+  const size_t before = HistorySize();
+  ASSERT_GT(before, 0);
+  // This transport returns only a consumed acknowledgement.
+  ASSERT_TRUE(Edit());
+  EXPECT_EQ(HistorySize(), before);
+}
+
+TEST_F(SelectionRecoveryTest, SmallerCallerBudgetWins) {
+  client.set_timeout(absl::Milliseconds(80));
+  EXPECT_FALSE(Edit());
+  EXPECT_EQ(transport.edit_limit, absl::Milliseconds(80));
+}
+
+TEST_F(SelectionRecoveryTest, InvalidSelectionSessionNeverRetries) {
+  transport.busy = false;
+  transport.wrong_id = true;
+  EXPECT_FALSE(Edit());
+  EXPECT_EQ(transport.selections, 1);
+  EXPECT_FALSE(out.has_consumed());
+  EXPECT_TRUE(Key());
+  EXPECT_EQ(transport.session, 2);
+  EXPECT_EQ(transport.selections, 1);
+}
+
+TEST_F(SelectionRecoveryTest, FieldBoundaryDiscardsSelectionHistory) {
+  transport.busy = false;
+  for (auto type : {commands::SessionCommand::RESET_CONTEXT,
+                    commands::SessionCommand::REVERT}) {
+    ASSERT_TRUE(Edit());
+    commands::SessionCommand reset;
+    reset.set_type(type);
+    ASSERT_TRUE(client.SendCommand(reset, &out));
+    EXPECT_EQ(HistorySize(), 0);
+  }
+}
+
+TEST_F(SelectionRecoveryTest, BrokenReplyStaysFatal) {
+  transport.broken = true;
+  ASSERT_FALSE(Edit());
+  EXPECT_FALSE(Key());
+  EXPECT_EQ(transport.keys, 0);
+}
+
+TEST_F(SelectionRecoveryTest, OrdinaryKeyTimeoutStaysFatal) {
+  transport.key_timeout = true;
+  ASSERT_FALSE(Key());
+  transport.key_timeout = false;
+  EXPECT_FALSE(Key());
+  EXPECT_EQ(transport.keys, 1);
+}
+
+TEST_F(SelectionRecoveryTest, FailedSessionRequestCannotEnableKeys) {
+  transport.fail_request = true;
+  EXPECT_FALSE(Key());
+  EXPECT_EQ(transport.keys, 0);
+}
+}  // namespace
+#endif  // Linux desktop OSS
 
 class SessionPlaybackTestServerLauncher : public ServerLauncherInterface {
  public:
@@ -1564,12 +2084,161 @@ TEST_F(SessionPlaybackTest, PushAndResetHistoryWithDirectTest) {
   EXPECT_EQ(history.size(), 0);
 }
 
+#if defined(__linux__) && !defined(__ANDROID__) && !defined(GOOGLE_JAPANESE_INPUT_BUILD)
+TEST_F(SessionPlaybackTest, PrivacyChangeForgetsKeysEvenOnLostSession) {
+  ASSERT_TRUE(SetupConnection(123));
+  commands::KeyEvent key;
+  key.set_key_code('g');
+  commands::Context context;
+  context.set_revision(11);
+  commands::Output reply;
+  reply.set_id(123);
+  reply.set_consumed(true);
+  reply.mutable_preedit()->set_cursor(0);
+  commands::SessionCommand change;
+  change.set_type(commands::SessionCommand::RESTRICT_COMPOSITION);
+  std::vector<commands::Input> history;
+  for (bool lose_session : {false, true}) {
+    SetMockOutput(reply);
+    commands::Output out;
+    ASSERT_TRUE(client_->SendKeyWithContext(key, context, &out));
+    client_peer().GetHistoryInputs(&history);
+    EXPECT_EQ(history.size(), lose_session ? 0 : 1);
+    if (lose_session) {
+      reply.set_id(456);
+      SetMockOutput(reply);
+    }
+    context.set_is_private_input(!lose_session);
+    EXPECT_EQ(client_->SendCommandWithContext(change, context, &out),
+              !lose_session);
+    EXPECT_EQ(out.has_preedit(), !lose_session);
+    client_peer().GetHistoryInputs(&history);
+    EXPECT_TRUE(history.empty());
+    commands::Input last;
+    ASSERT_TRUE(last.ParseFromString(ipc_client_factory_->GetGeneratedRequest()));
+    EXPECT_EQ(last.id(), 123);
+    EXPECT_EQ(last.command().type(),
+              commands::SessionCommand::RESTRICT_COMPOSITION);
+  }
+}
+
+TEST_F(SessionPlaybackTest, PrivateKeyRetiresHistoryUntilCompositionEnds) {
+  ASSERT_TRUE(SetupConnection(123));
+  commands::Context ctx;
+  commands::Output reply, out;
+  reply.set_id(123);
+  reply.set_consumed(true);
+  reply.mutable_preedit()->set_cursor(1);
+  SetMockOutput(reply);
+  commands::KeyEvent key;
+  key.set_key_code('g');
+  std::vector<commands::Input> history;
+  const auto send = [&](bool privacy, int count) {
+    ctx.set_is_private_input(privacy);
+    ASSERT_TRUE(client_->SendKeyWithContext(key, ctx, &out));
+    client_peer().GetHistoryInputs(&history);
+    EXPECT_EQ(history.size(), count);
+  };
+  send(false, 1);
+  send(true, 0);
+  send(false, 0);  // Still the same private preedit.
+  reply.clear_preedit();
+  reply.mutable_result()->set_type(commands::Result::STRING);
+  reply.mutable_result()->set_value("あ");
+  SetMockOutput(reply);
+  send(false, 0);
+  reply.clear_result();
+  reply.mutable_preedit()->set_cursor(1);
+  SetMockOutput(reply);
+  send(false, 1);  // New public composition can recover normally.
+}
+
+TEST_F(SessionPlaybackTest, RestrictedSuffixIsNotReplayedAfterPublicHint) {
+  ASSERT_TRUE(SetupConnection(123));
+  commands::Context ctx;
+  ctx.set_revision(12);
+  ctx.set_is_private_input(false);
+  commands::Output reply, out;
+  reply.set_id(123);
+  reply.set_consumed(true);
+  reply.mutable_preedit()->set_cursor(1);
+  SetMockOutput(reply);
+  commands::KeyEvent key;
+  key.set_key_code('g');
+  ctx.set_is_private_input(true);
+  ASSERT_TRUE(client_->SendKeyWithContext(key, ctx, &out));
+  ctx.set_is_private_input(false);
+  commands::SessionCommand change;
+  change.set_type(commands::SessionCommand::RESTRICT_COMPOSITION);
+  ASSERT_TRUE(client_->SendCommandWithContext(change, ctx, &out));
+  key.set_key_code('h');
+  ASSERT_TRUE(client_->SendKeyWithContext(key, ctx, &out));
+  std::vector<commands::Input> history;
+  client_peer().GetHistoryInputs(&history);
+  EXPECT_TRUE(history.empty());
+  reply.set_id(456);
+  SetMockOutput(reply);
+  EXPECT_FALSE(client_->SendKeyWithContext(key, ctx, &out));
+  EXPECT_FALSE(out.has_preedit());
+  client_peer().GetHistoryInputs(&history);
+  EXPECT_TRUE(history.empty());
+}
+#endif
+
+TEST_F(SessionPlaybackTest, SuppressionOnlyReplaysTheReturnToReading) {
+  using Cmd = commands::SessionCommand;
+  ASSERT_TRUE(SetupConnection(123));
+  Cmd hide;
+  hide.set_type(Cmd::SUPPRESS_CANDIDATE);
+  hide.set_id(1);
+  hide.set_text("哀願");
+  hide.set_pin_reading("あいがん");
+  hide.set_candidate_page_generation(45);
+  commands::Context context;
+  context.set_preceding_text("前文");
+  commands::Output reply;
+  reply.set_id(123);
+  reply.set_consumed(true);
+  reply.mutable_preedit()->set_cursor(0);
+  commands::Output output;
+  SetMockOutput(reply);
+  ASSERT_TRUE(client_->SendCommandWithContext(hide, context, &output));
+  std::vector<commands::Input> history;
+  client_peer().GetHistoryInputs(&history);
+  EXPECT_TRUE(history.empty());
+
+  reply.set_candidate_suppressed(true);
+  SetMockOutput(reply);
+  ASSERT_TRUE(client_->SendCommandWithContext(hide, context, &output));
+  client_peer().GetHistoryInputs(&history);
+  ASSERT_EQ(history.size(), 1);
+  const auto& recovery = history.front();
+  EXPECT_FALSE(recovery.has_context());
+  EXPECT_EQ(recovery.type(), commands::Input::SEND_COMMAND);
+  EXPECT_EQ(recovery.command().type(), Cmd::RESTORE_SUPPRESSED_READING);
+  EXPECT_EQ(recovery.command().pin_reading(), "あいがん");
+  EXPECT_FALSE(recovery.command().has_id());
+  EXPECT_FALSE(recovery.command().has_text());
+  EXPECT_FALSE(recovery.command().has_candidate_page_generation());
+
+  reply.set_id(456);  // Simulate loss of the original session.
+  SetMockOutput(reply);
+  ASSERT_TRUE(client_->SendCommandWithContext(hide, context, &output));
+  commands::Input last;
+  ASSERT_TRUE(last.ParseFromString(ipc_client_factory_->GetGeneratedRequest()));
+  EXPECT_EQ(last.type(), commands::Input::SEND_COMMAND);
+  EXPECT_EQ(last.command().type(), Cmd::NONE);
+  EXPECT_FALSE(last.command().has_text());
+  EXPECT_FALSE(last.command().has_candidate_page_generation());
+}
+
 TEST_F(SessionPlaybackTest, TypingSoundRequestNotRetriedOrReplayed) {
   ASSERT_TRUE(SetupConnection(123));
   commands::KeyEvent key;
   key.set_key_code('a');
   commands::Context context;
   context.set_request_typing_sound(true);
+  context.set_linux_session_feedback_eligible(true);
   commands::Output mock_output;
   mock_output.set_id(123);
   mock_output.set_consumed(true);
@@ -1583,11 +2252,13 @@ TEST_F(SessionPlaybackTest, TypingSoundRequestNotRetriedOrReplayed) {
   ASSERT_TRUE(last.ParseFromString(ipc_client_factory_->GetGeneratedRequest()));
   EXPECT_EQ(last.type(), commands::Input::SEND_KEY);
   EXPECT_FALSE(last.context().has_request_typing_sound());
+  EXPECT_FALSE(last.context().has_linux_session_feedback_eligible());
   std::vector<commands::Input> history;
   client_peer().GetHistoryInputs(&history);
   ASSERT_FALSE(history.empty());
   for (const auto& saved : history) {
     EXPECT_FALSE(saved.context().has_request_typing_sound());
+    EXPECT_FALSE(saved.context().has_linux_session_feedback_eligible());
   }
 }
 

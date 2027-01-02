@@ -200,6 +200,8 @@ class CandidateList final {
   bool MoveToPageIndex(size_t index);
   // Move to a row in the exact range used for the displayed shortcuts.
   bool MoveToVisibleIndex(size_t index);
+  // Resolve shortcuts using the same viewport used to render the child.
+  bool MoveToChildVisibleIndex(size_t index);
   // Select a row in the fixed page of the depth-first flattened list, as
   // exposed by FillAllCandidateWords to application-owned candidate UIs.
   bool MoveToFlattenedPageIndex(size_t index, size_t page_size);

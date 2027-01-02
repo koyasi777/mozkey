@@ -35,7 +35,8 @@ class ZenzUnixSocketClient final : public ZenzClient {
   ZenzUnixSocketClient(std::string socket_path,
                        ScorerLauncher scorer_launcher,
                        absl::Duration startup_timeout);
-  // On macOS, a non-empty |expected_peer_executable| must match the
+  // On macOS and desktop Linux, a non-empty |expected_peer_executable|
+  // must match the
   // kernel-reported image of the process serving the socket.
   ZenzUnixSocketClient(std::string socket_path,
                        ScorerLauncher scorer_launcher,
@@ -43,13 +44,23 @@ class ZenzUnixSocketClient final : public ZenzClient {
                        std::string expected_peer_executable);
   ZenzUnixSocketClient(std::string socket_path,
                        CancellableScorerLauncher scorer_launcher,
-                       absl::Duration startup_timeout);
+                       absl::Duration startup_timeout,
+                       std::string expected_peer_executable = {});
   ~ZenzUnixSocketClient() override = default;
 
   bool IsAvailable() const override;
+  void PrepareRuntime() override;
   ZenzLiveResponse Convert(const ZenzLiveRequest& request) override;
 
  private:
+#if !defined(_WIN32)
+  friend class ConnectedSocketTestPeer;
+  // Takes ownership of the already connected fd. Verifies peer identity
+  // before any write. Does not reopen or grant another request deadline.
+  ZenzLiveResponse Exchange(int fd, int cancellation_fd,
+                            absl::Duration start, absl::Duration deadline,
+                            const ZenzLiveRequest& request) const;
+#endif
   const std::string socket_path_;
   const ScorerLauncher scorer_launcher_;
   const CancellableScorerLauncher cancellable_scorer_launcher_;

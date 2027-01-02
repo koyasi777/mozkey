@@ -175,6 +175,65 @@ TEST(EnglishInputExceptionsTest, ProperSuffixesRetainConfigOrder) {
   EXPECT_TRUE(disabled.FindAutoAsciiSuffixes("xfoobar").empty());
 }
 
+TEST(EnglishInputExceptionsTest, PublishedIndicesPinOnlyTheirOwnSnapshot) {
+  config::Config cfg;
+  cfg.set_enable_english_input_exceptions(true);
+  cfg.add_english_dictionary_sources()->set_path("/example/team.tsv");
+  auto* entry = cfg.add_english_input_exceptions();
+  entry->set_input("github");
+  entry->set_preferred("GitHub");
+  auto original = std::make_shared<const config::Config>(cfg);
+  std::weak_ptr<const config::Config> weak = original;
+  auto index = EnglishInputExceptions::SharedIndex(original);
+  ASSERT_EQ(index, EnglishInputExceptions::SharedIndex(original));
+  EXPECT_EQ(index->Find("github"),
+            EnglishInputExceptions::Find(*original, "github"));
+  for (int i = 0; i < 8; ++i) {
+    entry->set_enabled(i % 2 == 0);
+    auto other = std::make_shared<const config::Config>(cfg);
+    auto next = EnglishInputExceptions::SharedIndex(other);
+    EXPECT_NE(next, index);
+    EXPECT_EQ(next->Find("github") != nullptr, entry->enabled());
+    EXPECT_EQ(EnglishInputExceptions::Find(*other, "github") != nullptr,
+              entry->enabled());
+  }
+  original.reset();
+  EXPECT_FALSE(weak.expired());
+  EXPECT_NE(index->Find("github"), nullptr);
+  index.reset();
+  EXPECT_TRUE(weak.expired());
+}
+
+TEST(EnglishInputExceptionsTest, InternalSnapshotDoesNotCacheMutableCopies) {
+  config::Config draft;
+  draft.set_enable_english_input_exceptions(true);
+  auto* entry = draft.add_english_input_exceptions();
+  entry->set_input("github");
+  entry->set_preferred("GitHub");
+  auto original = std::make_shared<const config::Config>(draft);
+  auto index = EnglishInputExceptions::SharedIndex(original);
+  ASSERT_EQ(index, EnglishInputExceptions::SharedIndex(original));
+  const auto* match = EnglishInputExceptions::Find(*original, "github");
+  ASSERT_NE(match, nullptr);
+  EXPECT_EQ(index->Find("github"), match);
+
+  ASSERT_NE(EnglishInputExceptions::Find(draft, "github"), nullptr);
+  entry->set_preferred("Git Hub");
+  ASSERT_NE(EnglishInputExceptions::Find(draft, "github"), nullptr);
+  EXPECT_EQ(EnglishInputExceptions::Find(draft, "github")->preferred(),
+            "Git Hub");
+  draft.add_english_input_exceptions()->set_input("github");
+  EXPECT_EQ(EnglishInputExceptions::Find(draft, "github"), nullptr);
+  for (int i = 0; i < 8; ++i) {
+    auto duplicate = std::make_shared<const config::Config>(draft);
+    auto other = EnglishInputExceptions::SharedIndex(duplicate);
+    EXPECT_EQ(other->Find("github"), nullptr);
+    EXPECT_EQ(EnglishInputExceptions::Find(*duplicate, "github"), nullptr);
+  }
+  EXPECT_EQ(EnglishInputExceptions::Find(*original, "github"), match);
+  EXPECT_EQ(match->preferred(), "GitHub");
+}
+
 TEST(EnglishInputExceptionsTest, IndexedLookupHandles4096AndRejects4097) {
   config::Config cfg;
   cfg.set_enable_english_input_exceptions(true);

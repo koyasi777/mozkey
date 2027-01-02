@@ -376,6 +376,37 @@ TEST_F(UsageRewriterTest, CommentFromUserDictionary) {
   EXPECT_EQ(cand1.usage_description, "アルパカコメント");
 }
 
+TEST_F(UsageRewriterTest, HomographsRetainIndependentReadingsAndLastFallback) {
+  std::unique_ptr<uint32_t[]> buf;
+  const auto strings = SerializedStringArray::SerializeToBuffer(
+      {"", "あく", "ひらく", "開く", "旧", "自動詞", "他動詞"}, &buf);
+  constexpr uint32_t suffix[] = {0, 0};
+  constexpr uint32_t index[] = {0, 1};
+  constexpr uint32_t items[] = {
+      0, 1, 3, 0, 4,  // あく (superseded)
+      1, 2, 3, 0, 6,  // ひらく
+      2, 1, 3, 0, 5,  // あく (also wins the surface-only lookup)
+  };
+  auto bytes = [](const auto& data) {
+    return absl::string_view(reinterpret_cast<const char*>(data), sizeof(data));
+  };
+  UsageRewriter rewriter(bytes(suffix), bytes(suffix), bytes(index),
+                         bytes(items), strings, user_dictionary_, pos_matcher_);
+  Segments segments;
+  Segment* segment = segments.push_back_segment();
+  segment->set_key("あく");
+  for (const absl::string_view key : {"あく", "ひらく", "", "べつ"}) {
+    AddCandidate(key, "開く", key, "開く", segment);
+  }
+  ASSERT_TRUE(rewriter.Rewrite(ConvReq(config_, request_), &segments));
+  EXPECT_EQ(segment->candidate(0).usage_id, 2);
+  EXPECT_EQ(segment->candidate(0).usage_description, "自動詞");
+  EXPECT_EQ(segment->candidate(1).usage_id, 1);
+  EXPECT_EQ(segment->candidate(1).usage_description, "他動詞");
+  EXPECT_EQ(segment->candidate(2).usage_id, 2);
+  EXPECT_TRUE(segment->candidate(3).usage_description.empty());
+}
+
 TEST_F(UsageRewriterTest, MalformedUsageDataIsIgnoredSafely) {
   std::unique_ptr<uint32_t[]> str_buf;
   const absl::string_view string_array =

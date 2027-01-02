@@ -30,16 +30,25 @@
 #include "unix/ibus/candidate_window_handler.h"
 
 #include <gio/gio.h>
+#include <glib-unix.h>
 #include <unistd.h>
 
+#include <algorithm>
+#include <cstdint>
+#include <functional>
 #include <memory>
+#include <utility>
 #include <string>
 #include <variant>
 
 #include "absl/log/check.h"
 #include "absl/log/log.h"
 #include "absl/strings/string_view.h"
+#include "base/system_util.h"
 #include "protocol/candidate_window.pb.h"
+#include "unix/common/candidate_click.h"
+#include "renderer/conversion_status_indicator.h"
+#include "unix/common/output_util.h"
 #include "protocol/commands.pb.h"
 #include "protocol/renderer_command.pb.h"
 #include "renderer/renderer_interface.h"
@@ -55,7 +64,78 @@ constexpr char kIBusPanelSchema[] = "org.freedesktop.ibus.panel";
 constexpr char kIBusPanelUseCustomFont[] = "use-custom-font";
 constexpr char kIBusPanelCustomFont[] = "custom-font";
 
+// GTK may report the same thin insertion caret in both writing modes.
+// A vertical client may also report a horizontal line. Reject empty and
+// invalid dimensions on both the initial update and later cursor movement.
+bool HasDecorationAnchor(const IbusEngineWrapper::Rectangle& caret,
+                         bool vertical) {
+  return caret.width >= 0 && caret.height >= 0 &&
+         (caret.height > 0 || (vertical && caret.width > 0));
+}
+
 }  // namespace
+
+// Dispatch on the same GLib main context as key events. Never keep an
+// engine alive for a renderer. One nonblocking read per iteration prevents
+// a busy sender from monopolizing ordinary keyboard processing.
+class ClickReceiver {
+ public:
+  using Handler = std::function<void(IbusEngineWrapper*, unix_frontend::CandidateGesture)>;
+  explicit ClickReceiver(Handler handler) : handler_(std::move(handler)) {
+    g_weak_ref_init(&engine_, nullptr);
+    if (fd_ >= 0) {
+      source_ = g_unix_fd_add_full(G_PRIORITY_DEFAULT_IDLE, fd_, G_IO_IN,
+                                   OnReady, this, nullptr);
+    }
+  }
+  ~ClickReceiver() {
+    if (source_) g_source_remove(source_);
+    if (fd_ >= 0) close(fd_);
+    g_weak_ref_clear(&engine_);
+  }
+  void Reset() {
+    ticket_.clear();
+    g_weak_ref_set(&engine_, nullptr);
+  }
+  void SetPage(IbusEngineWrapper* engine, bool visible,
+               commands::RendererCommand::ApplicationInfo* info) {
+    if (!visible || !source_) return Reset();
+    if (ticket_.empty()) {
+      ticket_ = unix_frontend::NewPageTicket();
+      if (ticket_.empty()) return;
+      g_weak_ref_set(&engine_, G_OBJECT(engine->GetEngine()));
+    }
+    info->set_linux_candidate_page(ticket_);
+  }
+ private:
+  static gboolean OnReady(gint fd, GIOCondition condition, gpointer user_data) {
+    auto* self = static_cast<ClickReceiver*>(user_data);
+    if (condition & (G_IO_NVAL | G_IO_ERR | G_IO_HUP)) {
+      self->source_ = 0;
+      self->Reset();
+      return G_SOURCE_REMOVE;
+    }
+    const auto gesture = unix_frontend::ReceiveGesture(
+        fd, self->ticket_, SystemUtil::GetRendererPath());
+    if (!gesture) return G_SOURCE_CONTINUE;
+    auto* engine = static_cast<IBusEngine*>(g_weak_ref_get(&self->engine_));
+    if (!engine) return G_SOURCE_CONTINUE;
+    self->Reset();
+    IbusEngineWrapper wrapper(engine);
+    self->handler_(&wrapper, *gesture);
+    g_object_unref(engine);
+    return G_SOURCE_CONTINUE;
+  }
+  const int fd_ = unix_frontend::OpenClickReceiver();
+  Handler handler_;
+  GWeakRef engine_;
+  guint source_ = 0;
+  std::string ticket_;
+};
+
+void CandidateWindowHandler::RegisterClickHandler(ClickReceiver::Handler on_click) {
+  clicks_ = std::make_unique<ClickReceiver>(std::move(on_click));
+}
 
 class GsettingsObserver {
  public:
@@ -111,32 +191,52 @@ bool CandidateWindowHandler::SendUpdateCommand(IbusEngineWrapper* engine,
   using commands::RendererCommand;
   RendererCommand command;
 
-  *command.mutable_output() = output;
+  // Qt gets the list and separately authorized decorations. Never forward commit
+  // results, preedit content or continuation payloads to the renderer.
+  const bool page = visibility && output.candidate_window().candidate_size() > 0;
+  if (page) {
+    *command.mutable_output()->mutable_candidate_window() =
+        output.candidate_window();
+  }
   command.set_type(RendererCommand::UPDATE);
   command.set_visible(visibility);
   RendererCommand::ApplicationInfo* appinfo =
       command.mutable_application_info();
 
-  auto* preedit_rectangle = command.mutable_preedit_rectangle();
-  const IbusEngineWrapper::Rectangle& cursor_area = engine->GetCursorArea();
-  preedit_rectangle->set_left(cursor_area.x);
-  preedit_rectangle->set_top(cursor_area.y);
-  preedit_rectangle->set_right(cursor_area.x + cursor_area.width);
-  preedit_rectangle->set_bottom(cursor_area.y + cursor_area.height);
+  if (vertical_) {
+    appinfo->mutable_composition_target()->set_vertical_writing(true);
+  }
 
-  // `cursor_area` represents the position of the cursor only, however
-  // `preedit_rectangle` should represent the whole area of the preedit.
-  // To workaround the gap, `preedit_begin_` stores the cursor position on
-  // the beginning of the preedit.
-  if (output.preedit().segment_size() == 0) {
-    preedit_begin_ = *preedit_rectangle;
-  } else if (preedit_begin_.top() == preedit_rectangle->top() &&
-             preedit_begin_.bottom() == preedit_rectangle->bottom()) {
-    // If the Y coordinates are moved, it means that the preedit is:
-    //   1. moved for some reasons, or
-    //   2. extended to multiple lines.
-    // The workaround is only applied when the Y coordinates are not moved.
-    preedit_rectangle->set_left(preedit_begin_.left());
+  auto* rect = command.mutable_preedit_rectangle();
+  const auto cursor = engine->GetCursorArea();
+  // A client supplies signed coordinates and dimensions. Keep the endpoint
+  // arithmetic defined even for an invalid rectangle at an extreme position.
+  const auto end = [](int origin, int extent) {
+    return std::min<int64_t>(INT32_MAX, static_cast<int64_t>(origin) +
+                                            std::max(0, extent));
+  };
+  rect->set_left(cursor.x);
+  rect->set_top(cursor.y);
+  rect->set_right(end(cursor.x, cursor.width));
+  rect->set_bottom(end(cursor.y, cursor.height));
+
+  // The client reports the caret, not the whole composition. Only join
+  // samples from one line (horizontal) or column (vertical). Restart on a
+  // wrap or backwards move, without inheriting the previous field's origin.
+  if (!has_preedit_) {
+    preedit_begin_.reset();
+  } else if (vertical_ && preedit_begin_ &&
+             preedit_begin_->left() == rect->left() &&
+             preedit_begin_->right() == rect->right() &&
+             preedit_begin_->top() <= rect->top()) {
+    rect->set_top(preedit_begin_->top());
+  } else if (!vertical_ && preedit_begin_ &&
+             preedit_begin_->top() == rect->top() &&
+             preedit_begin_->bottom() == rect->bottom() &&
+             preedit_begin_->left() <= rect->left()) {
+    rect->set_left(preedit_begin_->left());
+  } else {
+    preedit_begin_ = *rect;
   }
 
   // Set pid
@@ -152,25 +252,91 @@ bool CandidateWindowHandler::SendUpdateCommand(IbusEngineWrapper* engine,
   // Set InputFramework type
   appinfo->set_input_framework(RendererCommand::ApplicationInfo::IBus);
   appinfo->set_pango_font_description(GetFontDescription());
+  if (visibility && badge_ != AppInfo::BADGE_HIDDEN) {
+    appinfo->set_linux_conversion_status(badge_);
+    command.mutable_output();  // Visible UPDATE on older renderers.
+  }
+  if (visibility && HasReading()) {
+    appinfo->set_linux_live_reading(reading_);
+    command.mutable_output();
+  }
+  if (clicks_) clicks_->SetPage(engine, page, appinfo);
 
-  return renderer_->ExecCommand(command);
+  if (renderer_->ExecCommand(command)) return true;
+  reading_.clear();
+  badge_ = AppInfo::BADGE_HIDDEN;
+  return false;
+}
+
+void CandidateWindowHandler::SetVerticalWriting(bool vertical) {
+  if (vertical_ != vertical) {
+    vertical_ = vertical;
+    preedit_begin_.reset();
+  }
 }
 
 void CandidateWindowHandler::Update(IbusEngineWrapper* engine,
                                     const commands::Output& output) {
-  *last_update_output_ = output;
+  UpdateWithIndicator(engine, output, false);
+}
 
-  UpdateCursorRect(engine);
+bool CandidateWindowHandler::UpdateWithIndicator(
+    IbusEngineWrapper* engine, const commands::Output& output, bool authorized,
+    bool allow_reading) {
+  if (clicks_) clicks_->Reset();
+  last_update_output_->Clear();
+  badge_ = AppInfo::BADGE_HIDDEN;
+  const bool page = output.candidate_window().candidate_size() > 0;
+  const auto caret = engine->GetCursorArea();
+  const bool anchor = HasDecorationAnchor(caret, vertical_);
+  const bool decorate =
+      anchor && !renderer::ShouldHideConversionStatusForCandidate(output, page);
+  reading_.clear();
+  if (allow_reading && decorate && !output.has_result() &&
+      !output.has_deletion_range() && !output.candidate_window().has_focused_index()) {
+    reading_ = unix_frontend::LiveReading(output);
+  }
+  if (authorized && decorate) {
+    using Status = renderer::ConversionDisplayStatus;
+    switch (renderer::ResolveConversionDisplayStatus(output)) {
+      case Status::kReading:
+        badge_ = japanese_labels_ ? AppInfo::BADGE_READING_JA
+                                  : AppInfo::BADGE_READING;
+        break;
+      case Status::kMozc: badge_ = AppInfo::BADGE_MOZC; break;
+      case Status::kZenzPending: badge_ = AppInfo::BADGE_AI_PENDING; break;
+      case Status::kZenz: badge_ = AppInfo::BADGE_AI; break;
+      case Status::kHidden: break;
+    }
+  }
+  has_preedit_ = output.preedit().segment_size() != 0;
+  if (output.has_candidate_window()) {
+    *last_update_output_->mutable_candidate_window() =
+        unix_frontend::RendererWindow(output, japanese_labels_, show_usage_);
+  }
+
+  const bool badge = badge_ != AppInfo::BADGE_HIDDEN;
+  const bool sent = SendUpdateCommand(engine, *last_update_output_,
+                                      page || badge || HasReading());
+  return sent && badge;
 }
 
 void CandidateWindowHandler::UpdateCursorRect(IbusEngineWrapper* engine) {
   const bool has_candidates =
       last_update_output_->has_candidate_window() &&
       last_update_output_->candidate_window().candidate_size() > 0;
-  SendUpdateCommand(engine, *last_update_output_, has_candidates);
+  const auto caret = engine->GetCursorArea();
+  if (!HasDecorationAnchor(caret, vertical_)) {
+    reading_.clear();
+    badge_ = AppInfo::BADGE_HIDDEN;
+  }
+  SendUpdateCommand(engine, *last_update_output_,
+                    has_candidates || HasIndicator() || HasReading());
 }
 
 void CandidateWindowHandler::Hide(IbusEngineWrapper* engine) {
+  reading_.clear();
+  badge_ = AppInfo::BADGE_HIDDEN;
   SendUpdateCommand(engine, *last_update_output_, false);
 }
 

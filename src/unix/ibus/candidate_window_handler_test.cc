@@ -313,6 +313,258 @@ TEST(CandidateWindowHandlerTest, UpdateTest) {
   }
 }
 
+TEST(CandidateWindowHandlerTest, BadgeIsAnEnumAndCannotAuthorizeClicks) {
+  using Info = RendererCommand::ApplicationInfo;
+  IBusEngine raw = {};
+  raw.cursor_area = {10, 50, 0, 16};
+  IbusEngineWrapper engine(&raw);
+  auto renderer = std::make_unique<RendererMock>();
+  RendererMock* mock = renderer.get();
+  TestableCandidateWindowHandler handler(std::move(renderer));
+  RendererCommand last;
+  bool success = true;
+  EXPECT_CALL(*mock, ExecCommand(IsIBusMozcRendererRequest()))
+      .WillRepeatedly([&](const RendererCommand& command) {
+        last = command;
+        EXPECT_TRUE(command.output().SerializeAsString().empty());
+        EXPECT_FALSE(command.application_info().has_linux_candidate_page());
+        return success;
+      });
+  Output input;
+  input.mutable_preedit()->add_segment()->set_value("試験");
+  input.mutable_result()->set_value("確定");
+  input.mutable_callback()->mutable_session_command()->set_text("予約");
+  const auto check = [&](Info::LinuxConversionStatus expected) {
+    EXPECT_EQ(last.application_info().linux_conversion_status(), expected);
+    EXPECT_EQ(last.visible(), expected != Info::BADGE_HIDDEN);
+    EXPECT_EQ(last.application_info().has_linux_conversion_status(), last.visible());
+  };
+  handler.Update(&engine, input);
+  check(Info::BADGE_HIDDEN);
+  EXPECT_TRUE(handler.UpdateWithIndicator(&engine, input, true));
+  check(Info::BADGE_READING);
+  handler.SetJapaneseLabels(true);
+  EXPECT_TRUE(handler.UpdateWithIndicator(&engine, input, true));
+  check(Info::BADGE_READING_JA);
+  input.set_live_conversion(true);
+  EXPECT_TRUE(handler.UpdateWithIndicator(&engine, input, true));
+  check(Info::BADGE_MOZC);
+  input.set_zenz_live_correction_applied(true);
+  input.set_zenz_live_correction_pending(true);
+  EXPECT_TRUE(handler.UpdateWithIndicator(&engine, input, true));
+  check(Info::BADGE_AI_PENDING);
+  input.clear_zenz_live_correction_pending();
+  EXPECT_TRUE(handler.UpdateWithIndicator(&engine, input, true));
+  raw.cursor_area.y = 80;
+  handler.UpdateCursorRect(&engine);
+  check(Info::BADGE_AI);
+  EXPECT_FALSE(handler.UpdateWithIndicator(&engine, input, false));
+  handler.UpdateCursorRect(&engine);
+  check(Info::BADGE_HIDDEN);
+  success = false;
+  EXPECT_FALSE(handler.UpdateWithIndicator(&engine, input, true));
+  success = true;
+  handler.UpdateCursorRect(&engine);
+  check(Info::BADGE_HIDDEN);
+  EXPECT_TRUE(handler.UpdateWithIndicator(&engine, input, true));
+  handler.Hide(&engine);
+  handler.UpdateCursorRect(&engine);
+  check(Info::BADGE_HIDDEN);
+}
+
+TEST(CandidateWindowHandlerTest, OnlyAuthorizedReadingSurvivesCursorUpdates) {
+  IBusEngine raw = {};
+  raw.cursor_area = {1, 2, 0, 16};
+  IbusEngineWrapper engine(&raw);
+  auto renderer = std::make_unique<RendererMock>();
+  RendererMock* mock = renderer.get();
+  TestableCandidateWindowHandler handler(std::move(renderer));
+  RendererCommand sent;
+  bool success = true;
+  EXPECT_CALL(*mock, ExecCommand(IsIBusMozcRendererRequest()))
+      .WillRepeatedly([&](const RendererCommand& command) {
+        sent = command;
+        EXPECT_EQ(sent.output().ByteSizeLong(), 0);
+        EXPECT_FALSE(sent.application_info().has_linux_candidate_page());
+        return success;
+      });
+  Output input;
+  input.set_live_conversion(true);
+  auto* part = input.mutable_preedit()->add_segment();
+  part->set_value("試験");
+  part->set_key("しけん");
+  input.mutable_callback()->mutable_session_command()->set_text("予約");
+  const auto update = [&] {
+    handler.UpdateWithIndicator(&engine, input, false, true);
+    return handler.HasReading();
+  };
+  handler.Update(&engine, input);
+  EXPECT_FALSE(sent.visible());
+  ASSERT_TRUE(update());
+  EXPECT_EQ(sent.application_info().linux_live_reading(), "しけん");
+  handler.UpdateCursorRect(&engine);
+  EXPECT_EQ(sent.application_info().linux_live_reading(), "しけん");
+  raw.cursor_area.height = 0;
+  handler.UpdateCursorRect(&engine);
+  EXPECT_FALSE(sent.visible());
+  raw.cursor_area.height = 16;
+  handler.UpdateCursorRect(&engine);
+  EXPECT_FALSE(sent.application_info().has_linux_live_reading());
+  input.mutable_result()->set_value("確定");
+  EXPECT_FALSE(update());
+  EXPECT_FALSE(sent.application_info().has_linux_live_reading());
+  input.clear_result();
+  part->set_key("し\nけん");
+  EXPECT_FALSE(update());
+  part->set_key("しけん");
+  success = false;
+  EXPECT_FALSE(update());
+  success = true;
+  handler.UpdateCursorRect(&engine);
+  EXPECT_FALSE(sent.visible());
+  ASSERT_TRUE(update());
+  handler.Hide(&engine);
+  handler.Show(&engine);
+  EXPECT_FALSE(sent.application_info().has_linux_live_reading());
+}
+
+TEST(CandidateWindowHandlerTest, VerticalDecorationAcceptsThinCarets) {
+  IBusEngine raw = {};
+  IbusEngineWrapper engine(&raw);
+  auto renderer = std::make_unique<RendererMock>();
+  RendererMock* mock = renderer.get();
+  TestableCandidateWindowHandler handler(std::move(renderer));
+  handler.SetVerticalWriting(true);
+  RendererCommand sent;
+  EXPECT_CALL(*mock, ExecCommand(IsIBusMozcRendererRequest()))
+      .WillRepeatedly([&](const RendererCommand& command) {
+        sent = command;
+        EXPECT_EQ(sent.output().ByteSizeLong(), 0);
+        return true;
+      });
+  Output input;
+  input.set_live_conversion(true);
+  auto* part = input.mutable_preedit()->add_segment();
+  part->set_value("仮名");
+  part->set_key("かな");
+  for (const auto& [width, height] :
+       {std::pair{0, 19}, {18, 0}, {18, 19}, {0, 0}, {-1, 18}, {18, -1}}) {
+    raw.cursor_area = {10, 20, width, height};
+    const bool valid = width >= 0 && height >= 0 && (width || height);
+    handler.UpdateWithIndicator(&engine, input, false, true);
+    EXPECT_EQ(handler.HasReading(), valid);
+    handler.UpdateCursorRect(&engine);
+    EXPECT_EQ(sent.visible(), valid);
+    if (valid) {
+      EXPECT_EQ(sent.application_info().linux_live_reading(), "かな");
+    }
+  }
+  raw.cursor_area = {10, 20, 0, 19};
+  handler.UpdateWithIndicator(&engine, input, false, true);
+  ASSERT_TRUE(handler.HasReading());
+  raw.cursor_area.height = 0;
+  handler.UpdateCursorRect(&engine);
+  raw.cursor_area.height = 19;
+  handler.UpdateCursorRect(&engine);
+  EXPECT_FALSE(sent.visible());
+  EXPECT_FALSE(sent.application_info().has_linux_live_reading());
+}
+
+TEST(CandidateWindowHandlerTest, OnlyVisibleListGoesToQt) {
+  IBusEngine ibus_engine = {};
+  IbusEngineWrapper engine(&ibus_engine);
+  auto renderer = std::make_unique<RendererMock>();
+  RendererMock* mock = renderer.get();
+  TestableCandidateWindowHandler handler(std::move(renderer));
+  Output input;
+  input.mutable_result()->set_value("確定文字列");
+  input.mutable_preedit()->add_segment()->set_value("未確定");
+  input.mutable_callback()->mutable_session_command()->set_text("合成");
+  auto* list = input.mutable_candidate_window();
+  list->set_position(0);
+  list->set_size(1);
+  auto* row = list->add_candidate();
+  row->set_index(0);
+  row->set_value("候補");
+  Output expected;
+  *expected.mutable_candidate_window() = *list;
+  EXPECT_CALL_EXEC_COMMAND(*mock, VisibilityEq(true),
+                           Property(&RendererCommand::output, OutputEq(expected)))
+      .WillOnce(Return(true));
+  handler.Update(&engine, input);
+  EXPECT_THAT(*handler.last_update_output_, OutputEq(expected));
+  EXPECT_CALL_EXEC_COMMAND(*mock, VisibilityEq(false),
+                           Property(&RendererCommand::has_output, false))
+      .WillOnce(Return(true));
+  handler.Hide(&engine);
+}
+
+TEST(CandidateWindowHandlerTest, CursorFollowsCurrentColumnAndDirection) {
+  IBusEngine raw = {};
+  IbusEngineWrapper engine(&raw);
+  auto renderer = std::make_unique<RendererMock>();
+  RendererMock* mock = renderer.get();
+  TestableCandidateWindowHandler handler(std::move(renderer));
+  Output input;
+  input.mutable_preedit()->add_segment()->set_value("非表示");
+  auto* list = input.mutable_candidate_window();
+  list->set_position(0);
+  list->set_size(1);
+  auto* row = list->add_candidate();
+  row->set_index(0);
+  row->set_value("候補");
+
+  RendererCommand last;
+  EXPECT_CALL(*mock, ExecCommand(IsIBusMozcRendererRequest()))
+      .Times(9)
+      .WillRepeatedly([&](const RendererCommand& command) {
+        last = command;
+        EXPECT_FALSE(command.output().has_preedit());
+        return true;
+      });
+  handler.SetVerticalWriting(true);
+  raw.cursor_area = {320, 100, 20, 1};
+  handler.Update(&engine, input);
+  EXPECT_THAT(last, PreeditRectangleEq(Rect(320, 100, 20, 1)));
+  EXPECT_TRUE(last.application_info().composition_target().vertical_writing());
+  raw.cursor_area.y = 180;
+  handler.UpdateCursorRect(&engine);
+  EXPECT_THAT(last, PreeditRectangleEq(Rect(320, 100, 20, 81)));
+  raw.cursor_area = {300, 50, 20, 1};
+  handler.UpdateCursorRect(&engine);
+  EXPECT_THAT(last, PreeditRectangleEq(Rect(300, 50, 20, 1)));
+  raw.cursor_area.y = 150;
+  handler.Update(&engine, input);
+  EXPECT_THAT(last, PreeditRectangleEq(Rect(300, 50, 20, 101)));
+  handler.SetVerticalWriting(false);
+  handler.UpdateCursorRect(&engine);
+  EXPECT_FALSE(last.application_info().has_composition_target());
+  EXPECT_THAT(last, PreeditRectangleEq(Rect(300, 150, 20, 1)));
+  raw.cursor_area.x = 410;
+  handler.UpdateCursorRect(&engine);
+  EXPECT_THAT(last, PreeditRectangleEq(Rect(300, 150, 130, 1)));
+  raw.cursor_area.x = 100;
+  handler.UpdateCursorRect(&engine);
+  EXPECT_THAT(last, PreeditRectangleEq(Rect(100, 150, 20, 1)));
+  handler.Update(&engine, Output());
+  raw.cursor_area.x = 200;
+  handler.Update(&engine, input);
+  EXPECT_THAT(last, PreeditRectangleEq(Rect(200, 150, 20, 1)));
+}
+
+TEST(CandidateWindowHandlerTest, InvalidExtentCannotInvertRectangle) {
+  IBusEngine raw = {};
+  IbusEngineWrapper engine(&raw);
+  auto renderer = std::make_unique<RendererMock>();
+  RendererMock* mock = renderer.get();
+  TestableCandidateWindowHandler handler(std::move(renderer));
+  raw.cursor_area = {INT32_MAX - 2, -100, 45, -10};
+  EXPECT_CALL_EXEC_COMMAND(*mock, VisibilityEq(false),
+                           PreeditRectangleEq(Rect(INT32_MAX - 2, -100, 2, 0)))
+      .WillOnce(Return(true));
+  handler.Update(&engine, Output());
+}
+
 TEST(CandidateWindowHandlerTest, HideTest) {
   const Rect kExpectedCursorArea(10, 20, 200, 100);
 

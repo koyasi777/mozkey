@@ -1,0 +1,6 @@
+{
+  global:
+    fcitx_addon_factory_instance_mozkey;
+    fcitx_addon_factory_instance;
+  local: *;
+};

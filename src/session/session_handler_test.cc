@@ -55,6 +55,7 @@
 #include "engine/engine_interface.h"
 #include "engine/engine_mock.h"
 #include "engine/mock_data_engine_factory.h"
+#include "mitsume/worker.h"
 #include "protocol/commands.pb.h"
 #include "protocol/config.pb.h"
 #include "protocol/engine_builder.pb.h"
@@ -63,6 +64,7 @@
 #include "session/session.h"
 #include "session/session_handler.h"
 #include "session/session_handler_test_util.h"
+#include "session/zenz_feedback_store.h"
 #include "testing/gmock.h"
 #include "testing/gunit.h"
 #include "testing/mozctest.h"
@@ -96,6 +98,15 @@ class SessionHistoryTestPeer {
   static NagamochiHistory& History(Session& session) {
     return session.nagamochi_history_;
   }
+
+  static ZenzFeedbackStore& Feedback(Session& session) {
+    return session.zenz_feedback_store_;
+  }
+
+  static void SetPendingTicket(Session& session,
+                               mitsume::Worker::Ticket ticket) {
+    session.pending_mitsume_.emplace().ticket = ticket;
+  }
 };
 }  // namespace session
 
@@ -113,6 +124,7 @@ class KeyMapManagerAccessorTestPeer : public testing::TestPeer<SessionHandler> {
       : testing::TestPeer<SessionHandler>(handler) {}
 
   PEER_VARIABLE(key_map_manager_);
+  PEER_VARIABLE(mitsume_worker_);
   PEER_VARIABLE(session_map_);
   PEER_METHOD(MaybeUpdateConfig);
 };
@@ -121,6 +133,34 @@ namespace {
 
 using ::mozc::session::testing::SessionHandlerTestBase;
 using ::testing::Return;
+
+// Observe the handler's synchronous Reset requests independently of any
+// installed model, child process or worker thread.
+class HandlerMitsumeWorker : public mitsume::Worker {
+ public:
+  MOCK_METHOD(Ticket, Submit, (mitsume::Query), (override));
+  MOCK_METHOD(std::shared_ptr<const mitsume::Evidence>, Take,
+              (Ticket, Deadline), (override));
+  MOCK_METHOD(void, Discard, (Ticket), (override));
+  MOCK_METHOD(void, Expedite, (Ticket, Deadline, Deadline), (override));
+  MOCK_METHOD(bool, Settled, (Ticket), (override));
+  void PrepareFirstClient(mitsume::Model model) override {
+    ++first_clients;
+    last = model;
+  }
+  void Reset() override { ++resets; }
+  int first_clients = 0;
+  void ResetAndPrepare(mitsume::Model model) override {
+    Reset();
+    ++prepared;
+    last = model;
+  }
+  bool IsModelAvailable(mitsume::Model) const override { return available; }
+  bool available = true;
+  int resets = 0;
+  int prepared = 0;
+  mitsume::Model last = mitsume::Model::kNano;
+};
 
 EngineReloadResponse::Status SendMockEngineReloadRequest(
     SessionHandler& handler, const EngineReloadRequest& request) {
@@ -452,6 +492,354 @@ TEST_F(SessionHandlerTest, ShutdownTest) {
   }
 }
 
+TEST_F(SessionHandlerTest, LinuxClientReconnectKeepsModelLoaded) {
+  absl::SetFlag(&FLAGS_create_session_min_interval, 0);
+  auto cfg = config::ConfigHandler::GetCopiedConfig();
+  cfg.set_use_mitsume_unified_ranking(true);
+  cfg.set_mitsume_model(config::Config::MITSUME_MEDIUM);
+  ASSERT_TRUE(config::ConfigHandler::SetConfig(cfg));
+  SessionHandler handler(CreateMockDataEngine());
+  KeyMapManagerAccessorTestPeer peer(handler);
+  auto worker = std::make_shared<::testing::StrictMock<HandlerMitsumeWorker>>();
+  peer.mitsume_worker_() = worker;
+
+  // Client::EnsureSession resends the same nonempty request on reconnect.
+  // Only Linux keeps the worker warm during unchanged initialization.
+  commands::Request request;
+  request.add_additional_renderable_character_groups(
+      commands::Request::EMOJI_14_0);
+  constexpr int kInitializationResets = port::IsLinux() ? 0 : 1;
+  int expected = 0;
+  for (const bool reconnect : {false, true}) {
+    SCOPED_TRACE(reconnect);
+    uint64_t id = 0;
+    ASSERT_TRUE(CreateSession(handler, &id));
+    ASSERT_NE(id, 0);
+    expected += kInitializationResets;
+    EXPECT_EQ(worker->resets, expected);
+    auto* slot = peer.session_map_()->MutableLookup(id);
+    ASSERT_NE(slot, nullptr);
+    ASSERT_NE(slot->get(), nullptr);
+    const auto& context = (*slot)->context();
+    EXPECT_TRUE(context.GetConfig().use_mitsume_unified_ranking());
+    EXPECT_EQ(context.GetConfig().mitsume_model(),
+              config::Config::MITSUME_MEDIUM);
+    EXPECT_EQ(&context.GetKeyMapManager(), peer.key_map_manager_().get());
+    if (reconnect) {
+      EXPECT_EQ(context.GetRequest().SerializeAsString(),
+                request.SerializeAsString());
+      // Reusing the process must never preserve an obsolete input ticket.
+      constexpr mitsume::Worker::Ticket kTicket = 7;
+      session::SessionHistoryTestPeer::SetPendingTicket(**slot, kTicket);
+      EXPECT_CALL(*worker, Discard(kTicket)).Times(1);
+    }
+
+    commands::Command set;
+    set.mutable_input()->set_id(id);
+    set.mutable_input()->set_type(commands::Input::SET_REQUEST);
+    *set.mutable_input()->mutable_request() = request;
+    ASSERT_TRUE(handler.EvalCommand(&set));
+    ASSERT_EQ(set.output().error_code(), commands::Output::SESSION_SUCCESS);
+    expected += reconnect ? kInitializationResets : 1;
+    EXPECT_EQ(worker->resets, expected);
+    EXPECT_EQ(worker->prepared, port::IsLinux() ? 1 : 0);
+    if (port::IsLinux()) {
+      EXPECT_EQ(worker->last, mitsume::Model::kMedium);
+    }
+    EXPECT_EQ(context.GetRequest().SerializeAsString(),
+              request.SerializeAsString());
+    ASSERT_TRUE(::testing::Mock::VerifyAndClearExpectations(worker.get()));
+    ASSERT_TRUE(DeleteSession(handler, id));
+    EXPECT_FALSE(peer.session_map_()->HasKey(id));
+    EXPECT_EQ(worker->resets, expected);
+  }
+}
+
+TEST_F(SessionHandlerTest, LinuxFirstClientPreparationHasNoQuery) {
+  absl::SetFlag(&FLAGS_create_session_min_interval, 0);
+  auto cfg = config::ConfigHandler::GetCopiedConfig();
+  cfg.set_use_mitsume_unified_ranking(true);
+  cfg.set_use_auto_conversion(false);
+  cfg.set_incognito_mode(false);
+  cfg.set_presentation_mode(false);
+  cfg.set_history_learning_level(config::Config::DEFAULT_HISTORY);
+  cfg.set_mitsume_model(config::Config::MITSUME_NANO);
+  ASSERT_TRUE(config::ConfigHandler::SetConfig(cfg));
+  SessionHandler handler(CreateMockDataEngine());
+  KeyMapManagerAccessorTestPeer peer(handler);
+  auto worker = std::make_shared<::testing::StrictMock<HandlerMitsumeWorker>>();
+  peer.mitsume_worker_() = worker;
+  auto create = [&](bool capability, bool privacy, bool incognito,
+                    commands::Context::InputFieldType field) {
+    commands::Command cmd;
+    auto* input = cmd.mutable_input();
+    input->set_type(commands::Input::CREATE_SESSION);
+    if (capability) {
+      input->mutable_capability()->set_text_deletion(
+          commands::Capability::DELETE_PRECEDING_TEXT);
+    }
+    input->mutable_context()->set_is_private_input(privacy);
+    input->mutable_context()->set_input_field_type(field);
+    input->mutable_request()->set_is_incognito_mode(incognito);
+    ASSERT_TRUE(handler.EvalCommand(&cmd));
+    ASSERT_NE(cmd.output().id(), 0);
+    ASSERT_TRUE(DeleteSession(handler, cmd.output().id()));
+  };
+  create(false, false, false, commands::Context::NORMAL);
+  create(true, true, false, commands::Context::NORMAL);
+  create(true, false, true, commands::Context::NORMAL);
+  create(true, false, false, commands::Context::PASSWORD);
+  worker->available = false;
+  create(true, false, false, commands::Context::NORMAL);
+  EXPECT_EQ(worker->first_clients, 0);
+  worker->available = true;
+  uint64_t id = 0;
+  ASSERT_TRUE(CreateSession(handler, &id));
+  ASSERT_TRUE(CreateSession(handler, &id));
+  EXPECT_EQ(worker->first_clients, port::IsLinux() ? 1 : 0);
+  EXPECT_EQ(worker->last, mitsume::Model::kNano);
+}
+
+TEST_F(SessionHandlerTest, LinuxMediumStartupHonorsBothSetupVetoes) {
+  absl::SetFlag(&FLAGS_create_session_min_interval, 0);
+  auto cfg = config::ConfigHandler::GetCopiedConfig();
+  cfg.set_use_mitsume_unified_ranking(true);
+  cfg.set_use_auto_conversion(false);
+  cfg.set_incognito_mode(false);
+  cfg.set_presentation_mode(false);
+  cfg.set_history_learning_level(config::Config::DEFAULT_HISTORY);
+  cfg.set_mitsume_model(config::Config::MITSUME_MEDIUM);
+  ASSERT_TRUE(config::ConfigHandler::SetConfig(cfg));
+  for (bool privacy : {true, false}) {
+    SessionHandler handler(CreateMockDataEngine());
+    KeyMapManagerAccessorTestPeer peer(handler);
+    auto worker = std::make_shared<::testing::StrictMock<HandlerMitsumeWorker>>();
+    peer.mitsume_worker_() = worker;
+    commands::Command cmd;
+    auto* input = cmd.mutable_input();
+    input->set_type(commands::Input::CREATE_SESSION);
+    input->mutable_capability()->set_text_deletion(
+        commands::Capability::DELETE_PRECEDING_TEXT);
+    input->mutable_context()->set_is_private_input(privacy);
+    ASSERT_TRUE(handler.EvalCommand(&cmd));
+    const uint64_t id = cmd.output().id();
+    ASSERT_NE(id, 0);
+    const int starts = port::IsLinux() && !privacy ? 1 : 0;
+    EXPECT_EQ(worker->first_clients, starts);
+    if (starts) EXPECT_EQ(worker->last, mitsume::Model::kMedium);
+    cmd.Clear();
+    input = cmd.mutable_input();
+    input->set_type(commands::Input::SET_REQUEST);
+    input->set_id(id);
+    input->mutable_context()->set_is_private_input(privacy);
+    input->mutable_request()->add_additional_renderable_character_groups(
+        commands::Request::EMOJI_13_0);
+    ASSERT_TRUE(handler.EvalCommand(&cmd));
+    EXPECT_EQ(worker->prepared, starts);
+    if (starts) EXPECT_EQ(worker->last, mitsume::Model::kMedium);
+  }
+}
+
+TEST_F(SessionHandlerTest, LinuxModelPreparationRequiresAllowedClient) {
+  auto cfg = config::ConfigHandler::GetCopiedConfig();
+  cfg.set_use_mitsume_unified_ranking(false);
+  cfg.set_use_auto_conversion(false);
+  cfg.set_incognito_mode(false);
+  cfg.set_presentation_mode(false);
+  cfg.set_history_learning_level(config::Config::DEFAULT_HISTORY);
+  cfg.set_mitsume_model(config::Config::MITSUME_NANO);
+  config::ConfigHandler::SetConfig(cfg);
+  SessionHandler handler(CreateMockDataEngine());
+  KeyMapManagerAccessorTestPeer peer(handler);
+  auto worker = std::make_shared<::testing::StrictMock<HandlerMitsumeWorker>>();
+  peer.mitsume_worker_() = worker;
+  uint64_t id = 0;
+  ASSERT_TRUE(CreateSession(handler, &id));
+
+  int expected = 0;
+  const auto save = [&](bool prepare = false) {
+    commands::Command command;
+    command.mutable_input()->set_type(commands::Input::SET_CONFIG);
+    *command.mutable_input()->mutable_config() = cfg;
+    ASSERT_TRUE(handler.EvalCommand(&command));
+    EXPECT_EQ(command.output().error_code(), commands::Output::SESSION_SUCCESS);
+    if (port::IsLinux() && prepare) ++expected;
+    EXPECT_EQ(worker->prepared, expected);
+  };
+  const auto connect = [&](bool incognito, bool prepare = false) {
+    commands::Command command;
+    command.mutable_input()->set_id(id);
+    command.mutable_input()->set_type(commands::Input::SET_REQUEST);
+    command.mutable_input()->mutable_request()->set_is_incognito_mode(incognito);
+    ASSERT_TRUE(handler.EvalCommand(&command));
+    if (port::IsLinux() && prepare) ++expected;
+    EXPECT_EQ(worker->prepared, expected);
+  };
+  connect(false);  // Feature disabled.
+  connect(true);
+  cfg.set_use_mitsume_unified_ranking(true);
+  save();  // Still in an incognito request.
+  connect(false, true);
+  EXPECT_EQ(worker->last, mitsume::Model::kNano);
+  cfg.set_mitsume_model(config::Config::MITSUME_MEDIUM);
+  save(true);
+  if (port::IsLinux()) {
+    EXPECT_EQ(worker->last, mitsume::Model::kMedium);
+  }
+  cfg.set_history_learning_level(config::Config::READ_ONLY);
+  save();
+  connect(true);
+  connect(false);
+  cfg.set_history_learning_level(config::Config::DEFAULT_HISTORY);
+  cfg.set_presentation_mode(true);
+  save();
+  connect(true);
+  connect(false);
+  cfg.set_presentation_mode(false);
+  cfg.set_incognito_mode(true);
+  save();
+  connect(true);
+  connect(false);
+  cfg.set_incognito_mode(false);
+  cfg.set_use_auto_conversion(true);
+  save();
+  connect(true);
+  connect(false);
+  cfg.set_use_auto_conversion(false);
+  save();
+  worker->available = false;
+  connect(true);
+  connect(false);
+}
+
+TEST_F(SessionHandlerTest, LinuxPublicSetupAfterVetoRestartsOnlyOnce) {
+  if (!port::IsLinux()) return;
+  auto cfg = config::ConfigHandler::GetCopiedConfig();
+  cfg.set_use_mitsume_unified_ranking(true);
+  cfg.set_use_auto_conversion(false);
+  cfg.set_incognito_mode(false);
+  cfg.set_presentation_mode(false);
+  cfg.set_history_learning_level(config::Config::DEFAULT_HISTORY);
+  ASSERT_TRUE(config::ConfigHandler::SetConfig(cfg));
+  SessionHandler handler(CreateMockDataEngine());
+  KeyMapManagerAccessorTestPeer peer(handler);
+  auto worker = std::make_shared<::testing::StrictMock<HandlerMitsumeWorker>>();
+  peer.mitsume_worker_() = worker;
+  uint64_t id = 0;
+  ASSERT_TRUE(CreateSession(handler, &id));
+  // Only Context changes. The renderer capability bytes remain identical.
+  const auto setup = [&](bool restricted, bool password) {
+    commands::Command cmd;
+    auto* input = cmd.mutable_input();
+    input->set_id(id);
+    input->set_type(commands::Input::SET_REQUEST);
+    input->mutable_request()->add_additional_renderable_character_groups(
+        commands::Request::EMOJI_14_0);
+    auto* ctx = input->mutable_context();
+    ctx->set_is_private_input(restricted && !password);
+    if (restricted && password) ctx->set_input_field_type(commands::Context::PASSWORD);
+    ASSERT_TRUE(handler.EvalCommand(&cmd));
+  };
+  for (bool password : {false, true}) {
+    const int before = worker->prepared;
+    setup(true, password);
+    setup(true, password);
+    EXPECT_EQ(worker->prepared, before);
+    setup(false, password);
+    EXPECT_EQ(worker->prepared, before + 1);
+    const int resets = worker->resets;
+    setup(false, password);
+    EXPECT_EQ(worker->resets, resets);
+    EXPECT_EQ(worker->prepared, before + 1);
+  }
+  setup(true, false);
+  cfg.set_incognito_mode(true);
+  ASSERT_TRUE(config::ConfigHandler::SetConfig(cfg));
+  const int before = worker->prepared;
+  setup(false, false);
+  EXPECT_EQ(worker->prepared, before);
+}
+
+TEST_F(SessionHandlerTest, ContextVetoRevokesIdenticalRequestPreparation) {
+  SessionHandler handler(CreateMockDataEngine());
+  KeyMapManagerAccessorTestPeer peer(handler);
+  auto worker = std::make_shared<::testing::StrictMock<HandlerMitsumeWorker>>();
+  peer.mitsume_worker_() = worker;
+  uint64_t id = 0;
+  ASSERT_TRUE(CreateSession(handler, &id));
+  commands::Command command;
+  auto* input = command.mutable_input();
+  input->set_id(id);
+  input->set_type(commands::Input::SET_REQUEST);
+  input->mutable_request()->add_additional_renderable_character_groups(
+      commands::Request::EMOJI_14_0);
+  ASSERT_TRUE(handler.EvalCommand(&command));
+  for (bool password : {false, true}) {
+    const int before = worker->resets;
+    const int prepares = worker->prepared;
+    auto* context = command.mutable_input()->mutable_context();
+    context->set_is_private_input(!password);
+    context->set_input_field_type(password ? commands::Context::PASSWORD
+                                           : commands::Context::NORMAL);
+    ASSERT_TRUE(handler.EvalCommand(&command));
+    EXPECT_EQ(worker->resets, before + 1);
+    EXPECT_EQ(worker->prepared, prepares);
+  }
+}
+
+TEST_F(SessionHandlerTest, ModelResetOnRealChangesAndExplicitClears) {
+  SessionHandler handler(CreateMockDataEngine());
+  KeyMapManagerAccessorTestPeer peer(handler);
+  auto worker = std::make_shared<::testing::StrictMock<HandlerMitsumeWorker>>();
+  peer.mitsume_worker_() = worker;
+  uint64_t id = 0;
+  ASSERT_TRUE(CreateSession(handler, &id));
+  ASSERT_NE(id, 0);
+  const auto check = [&](commands::Command& command, int resets) {
+    SCOPED_TRACE(command.input().type());
+    const int before = worker->resets;
+    EXPECT_TRUE(handler.EvalCommand(&command));
+    EXPECT_EQ(command.output().error_code(), commands::Output::SESSION_SUCCESS);
+    EXPECT_EQ(worker->resets - before, resets);
+  };
+
+  commands::Command request;
+  request.mutable_input()->set_id(id);
+  request.mutable_input()->set_type(commands::Input::SET_REQUEST);
+  request.mutable_input()->mutable_request()->set_is_incognito_mode(true);
+  check(request, 1);
+  auto* slot = peer.session_map_()->MutableLookup(id);
+  ASSERT_NE(slot, nullptr);
+  ASSERT_NE(slot->get(), nullptr);
+  EXPECT_TRUE((*slot)->context().GetRequest().is_incognito_mode());
+
+  commands::Command save;
+  save.mutable_input()->set_type(commands::Input::SET_CONFIG);
+  auto* cfg = save.mutable_input()->mutable_config();
+  *cfg = config::ConfigHandler::GetCopiedConfig();
+  const bool incognito = !cfg->incognito_mode();
+  cfg->set_incognito_mode(incognito);
+  check(save, 1);
+  ASSERT_TRUE(save.output().has_config_update_result());
+  ASSERT_EQ(save.output().config_update_result(),
+            commands::Output::CONFIG_UPDATE_SUCCESS);
+  EXPECT_EQ((*slot)->context().GetConfig().incognito_mode(), incognito);
+  commands::Command unchanged;
+  unchanged.mutable_input()->set_type(commands::Input::SET_CONFIG);
+  *unchanged.mutable_input()->mutable_config() = save.output().config();
+  check(unchanged, 0);
+
+  for (const auto type : {commands::Input::RELOAD,
+                          commands::Input::RELOAD_AND_WAIT,
+                          commands::Input::CLEAR_USER_HISTORY,
+                          commands::Input::CLEAR_USER_PREDICTION,
+                          commands::Input::CLEAR_UNUSED_USER_PREDICTION}) {
+    commands::Command command;
+    command.mutable_input()->set_type(type);
+    check(command, 1);
+  }
+}
+
 TEST_F(SessionHandlerTest, ClearNagamochiHistoryOnlyAcrossAllSessions) {
   absl::SetFlag(&FLAGS_create_session_min_interval, 0);
   auto cfg = config::ConfigHandler::GetCopiedConfig();
@@ -498,6 +886,256 @@ TEST_F(SessionHandlerTest, ClearNagamochiHistoryOnlyAcrossAllSessions) {
               "登録した文例");
   }
 }
+
+#ifdef MOZKEY_LINUX_SESSION_FEEDBACK
+TEST_F(SessionHandlerTest, LinuxFeedbackFollowsFocusNotDocumentGeneration) {
+  auto cfg = config::ConfigHandler::GetCopiedConfig();
+  cfg.set_use_linux_session_feedback(true);
+  cfg.set_use_zenz_feedback_recording(true);
+  cfg.set_use_zenz_feedback_reuse(true);
+  cfg.set_use_zenz_mozc_history_learning(false);
+  cfg.set_use_live_conversion(false);
+  cfg.set_use_auto_conversion(false);
+  cfg.set_history_learning_level(config::Config::DEFAULT_HISTORY);
+  ASSERT_TRUE(config::ConfigHandler::SetConfig(cfg));
+  SessionHandler handler(CreateMockDataEngine());
+  KeyMapManagerAccessorTestPeer peer(handler);
+  uint64_t id = 0;
+  ASSERT_TRUE(CreateSession(handler, &id));
+  auto* slot = peer.session_map_()->MutableLookup(id);
+  ASSERT_NE(slot, nullptr);
+  ASSERT_NE(slot->get(), nullptr);
+  auto& feedback = session::SessionHistoryTestPeer::Feedback(**slot);
+
+  commands::Context document;
+  document.set_revision(42);
+  document.set_preceding_text("");
+  document.set_following_text("");
+  document.set_linux_session_feedback_eligible(true);
+  auto key = [&](bool enter) {
+    commands::Command cmd;
+    auto* input = cmd.mutable_input();
+    input->set_id(id);
+    input->set_type(commands::Input::SEND_KEY);
+    *input->mutable_context() = document;
+    if (enter) {
+      input->mutable_key()->set_special_key(commands::KeyEvent::ENTER);
+    } else {
+      input->mutable_key()->set_key_code('a');
+    }
+    EXPECT_TRUE(handler.EvalCommand(&cmd));
+    EXPECT_EQ(cmd.output().error_code(), commands::Output::SESSION_SUCCESS);
+    EXPECT_TRUE(cmd.output().consumed());
+    return cmd.output().result().value();
+  };
+  ASSERT_TRUE(key(false).empty());
+  ASSERT_TRUE(feedback.RecordAccepted("あ", "empty", "亜"));
+  ASSERT_EQ(key(true), "あ");
+  // An Enter release is filtered by the frontends. A probe or status query
+  // before the new notification must not retire the prior field's memory.
+  commands::Command probe;
+  probe.mutable_input()->set_id(id);
+  probe.mutable_input()->set_type(commands::Input::TEST_SEND_KEY);
+  probe.mutable_input()->mutable_key()->set_key_code('a');
+  ASSERT_TRUE(handler.EvalCommand(&probe));
+  commands::Command status;
+  status.mutable_input()->set_id(id);
+  status.mutable_input()->set_type(commands::Input::SEND_COMMAND);
+  status.mutable_input()->mutable_context()->set_revision(42);
+  status.mutable_input()->mutable_command()->set_type(
+      commands::SessionCommand::GET_STATUS);
+  ASSERT_TRUE(handler.EvalCommand(&status));
+  document.set_preceding_text("あ");
+  ASSERT_TRUE(key(false).empty());
+  EXPECT_EQ(feedback.Decide("あ", "japanese_only", "亜").accepted_count, 1);
+  ASSERT_EQ(key(true), "あ");
+  // Without fresh surrounding data the key still works, but is not a grant.
+  document.clear_linux_session_feedback_eligible();
+  document.clear_preceding_text();
+  document.clear_following_text();
+  ASSERT_TRUE(key(false).empty());
+  EXPECT_FALSE(feedback.CanUseSessionMemory());
+  EXPECT_TRUE(feedback.ListEntries().empty());
+  EXPECT_EQ(key(true), "あ");
+  document.set_preceding_text("あああ");
+  document.set_following_text("");
+  document.set_linux_session_feedback_eligible(true);
+  ASSERT_TRUE(key(false).empty());
+  EXPECT_TRUE(feedback.CanUseSessionMemory());
+  EXPECT_TRUE(feedback.ListEntries().empty());
+}
+
+TEST_F(SessionHandlerTest, ProfileFeedbackClearInvalidatesAllReaders) {
+  absl::SetFlag(&FLAGS_create_session_min_interval, 0);
+  auto cfg = config::ConfigHandler::GetCopiedConfig();
+  cfg.set_use_linux_profile_feedback(true);
+  cfg.set_use_live_conversion(false);
+  cfg.set_history_learning_level(config::Config::DEFAULT_HISTORY);
+  ASSERT_TRUE(config::ConfigHandler::SetConfig(cfg));
+  SessionHandler handler(CreateMockDataEngine());
+  KeyMapManagerAccessorTestPeer peer(handler);
+  uint64_t ids[2] = {};
+  for (auto& id : ids) {
+    ASSERT_TRUE(CreateSession(handler, &id));
+    commands::Command key;
+    auto& input = *key.mutable_input();
+    input.set_id(id);
+    input.set_type(commands::Input::SEND_KEY);
+    input.mutable_context()->set_revision(42);
+    input.mutable_context()->set_linux_session_feedback_eligible(true);
+    input.mutable_key()->set_key_code('a');
+    ASSERT_TRUE(handler.EvalCommand(&key));
+    auto& store = session::SessionHistoryTestPeer::Feedback(
+        **peer.session_map_()->MutableLookup(id));
+    ASSERT_TRUE(store.UsingProfile());
+    ASSERT_TRUE(store.RecordAccepted("はし", "empty", "橋"));
+  }
+  for (auto type : {commands::Input::CLEAR_ZENZ_SESSION_OBSERVATIONS,
+                    commands::Input::CLEAR_ZENZ_SESSION_FEEDBACK,
+                    commands::Input::CLEAR_LINUX_PROFILE_FEEDBACK}) {
+    commands::Command clear;
+    clear.mutable_input()->set_type(type);
+    ASSERT_TRUE(handler.EvalCommand(&clear));
+    const bool erase = type == commands::Input::CLEAR_LINUX_PROFILE_FEEDBACK;
+    EXPECT_EQ(clear.output().linux_profile_feedback_cleared(), erase);
+    EXPECT_EQ(clear.output().error_code(), commands::Output::SESSION_SUCCESS);
+    for (auto id : ids) {
+      auto& store = session::SessionHistoryTestPeer::Feedback(
+          **peer.session_map_()->MutableLookup(id));
+      EXPECT_EQ(store.CanUseSessionMemory(), !erase);
+      EXPECT_EQ(store.Decide("はし", "", "橋").accepted_count, erase ? 0 : 2);
+    }
+  }
+}
+
+TEST_F(SessionHandlerTest, SavedObservationEraseRetiresReadersAndRetainsBlocks) {
+  absl::SetFlag(&FLAGS_create_session_min_interval, 0);
+  auto cfg = config::ConfigHandler::GetCopiedConfig();
+  cfg.set_use_linux_session_feedback(false);
+  cfg.set_use_linux_profile_feedback(true);
+  cfg.set_use_live_conversion(false);
+  cfg.set_history_learning_level(config::Config::DEFAULT_HISTORY);
+  ASSERT_TRUE(config::ConfigHandler::SetConfig(cfg));
+  SessionHandler handler(CreateMockDataEngine());
+  KeyMapManagerAccessorTestPeer peer(handler);
+  auto inspect = [&](int used, int blocked) {
+    commands::Command cmd;
+    cmd.mutable_input()->set_type(
+        commands::Input::GET_LINUX_PROFILE_FEEDBACK_STATUS);
+    ASSERT_TRUE(handler.EvalCommand(&cmd));
+    ASSERT_EQ(cmd.output().error_code(), commands::Output::SESSION_SUCCESS);
+    const auto& status = cmd.output().linux_profile_feedback_status();
+    EXPECT_EQ(status.used(), used);
+    EXPECT_EQ(status.capacity(), 128);
+    EXPECT_EQ(status.manual_blocks(), blocked);
+    EXPECT_FALSE(cmd.output().has_config());
+    EXPECT_FALSE(cmd.output().has_result());
+  };
+  inspect(0, 0);
+  uint64_t ids[2] = {};
+  for (auto& id : ids) {
+    ASSERT_TRUE(CreateSession(handler, &id));
+    commands::Command key;
+    auto& input = *key.mutable_input();
+    input.set_id(id);
+    input.set_type(commands::Input::SEND_KEY);
+    input.mutable_context()->set_revision(42);
+    input.mutable_context()->set_linux_session_feedback_eligible(true);
+    input.mutable_key()->set_key_code('a');
+    ASSERT_TRUE(handler.EvalCommand(&key));
+    auto& store = session::SessionHistoryTestPeer::Feedback(
+        **peer.session_map_()->MutableLookup(id));
+    ASSERT_TRUE(store.UsingProfile());
+    ASSERT_TRUE(store.RecordAccepted("はし", "empty", "橋"));
+    ASSERT_TRUE(store.RecordManualBlock("はし", "empty", "端"));
+  }
+  inspect(2, 1);
+  commands::Command cmd;
+  cmd.mutable_input()->set_type(commands::Input::CLEAR_LINUX_PROFILE_OBSERVATIONS);
+  ASSERT_TRUE(handler.EvalCommand(&cmd));
+  EXPECT_TRUE(cmd.output().linux_profile_observations_cleared());
+  EXPECT_FALSE(cmd.output().has_linux_profile_feedback_cleared());
+  inspect(1, 1);
+  for (auto id : ids) {
+    const auto& store = session::SessionHistoryTestPeer::Feedback(
+        **peer.session_map_()->MutableLookup(id));
+    EXPECT_FALSE(store.UsingProfile());
+    EXPECT_FALSE(store.CanUseSessionMemory());
+  }
+  cmd.Clear();
+  cmd.mutable_input()->set_type(commands::Input::CLEAR_LINUX_PROFILE_FEEDBACK);
+  ASSERT_TRUE(handler.EvalCommand(&cmd));
+  inspect(0, 0);
+}
+
+TEST_F(SessionHandlerTest, TemporaryFeedbackEraseIsIsolatedAcrossAllSessions) {
+  absl::SetFlag(&FLAGS_create_session_min_interval, 0);
+  auto cfg = config::ConfigHandler::GetCopiedConfig();
+  cfg.set_use_linux_session_feedback(true);
+  cfg.set_use_nagamochi_history(true);
+  cfg.set_use_live_conversion(false);
+  cfg.set_use_auto_conversion(false);
+  cfg.set_history_learning_level(config::Config::DEFAULT_HISTORY);
+  ASSERT_TRUE(config::ConfigHandler::SetConfig(cfg));
+  const auto before = config::ConfigHandler::GetSharedConfig();
+
+  for (const auto type : {commands::Input::CLEAR_ZENZ_SESSION_OBSERVATIONS,
+                          commands::Input::CLEAR_ZENZ_SESSION_FEEDBACK,
+                          commands::Input::CLEAR_NAGAMOCHI_HISTORY,
+                          commands::Input::CLEAR_USER_HISTORY,
+                          commands::Input::CLEAR_USER_PREDICTION}) {
+    SCOPED_TRACE(static_cast<int>(type));
+    SessionHandler handler(CreateMockDataEngine());
+    KeyMapManagerAccessorTestPeer peer(handler);
+    uint64_t ids[2] = {};
+    for (auto& id : ids) {
+      ASSERT_TRUE(CreateSession(handler, &id));
+      commands::Command key;
+      key.mutable_input()->set_id(id);
+      key.mutable_input()->set_type(commands::Input::SEND_KEY);
+      key.mutable_input()->mutable_context()->set_revision(42);
+      key.mutable_input()->mutable_context()->set_linux_session_feedback_eligible(true);
+      key.mutable_input()->mutable_key()->set_key_code('a');
+      ASSERT_TRUE(handler.EvalCommand(&key));
+      auto* slot = peer.session_map_()->MutableLookup(id);
+      ASSERT_NE(slot, nullptr);
+      ASSERT_NE(slot->get(), nullptr);
+      auto& feedback = session::SessionHistoryTestPeer::Feedback(**slot);
+      EXPECT_TRUE(feedback.ListEntries().empty());
+      ASSERT_TRUE(feedback.RecordAccepted("はし", "empty", "橋"));
+      ASSERT_TRUE(feedback.RecordManualBlock("はし", "empty", "端"));
+      auto& history = session::SessionHistoryTestPeer::History(**slot);
+      ASSERT_NE(history.Record("前の確定"), 0);
+    }
+    ASSERT_NE(ids[0], ids[1]);
+    commands::Command clear;
+    clear.mutable_input()->set_type(type);
+    ASSERT_TRUE(handler.EvalCommand(&clear));
+    EXPECT_EQ(clear.output().error_code(), commands::Output::SESSION_SUCCESS);
+    const bool feedback_only = type == commands::Input::CLEAR_ZENZ_SESSION_FEEDBACK;
+    EXPECT_EQ(clear.output().zenz_session_feedback_cleared(), feedback_only);
+    const bool selective =
+        type == commands::Input::CLEAR_ZENZ_SESSION_OBSERVATIONS;
+    EXPECT_EQ(clear.output().zenz_session_observations_cleared(), selective);
+    if (feedback_only || selective) {
+      EXPECT_TRUE(clear.output().has_error_code());
+    }
+    EXPECT_EQ(config::ConfigHandler::GetSharedConfig(), before);
+    for (const auto id : ids) {
+      auto* slot = peer.session_map_()->MutableLookup(id);
+      ASSERT_NE(slot, nullptr);
+      ASSERT_NE(slot->get(), nullptr);
+      const auto& feedback = session::SessionHistoryTestPeer::Feedback(**slot);
+      const bool kept = type == commands::Input::CLEAR_NAGAMOCHI_HISTORY;
+      EXPECT_EQ(feedback.ListEntries().size(), kept ? 2u : selective ? 1u : 0u);
+      EXPECT_EQ(feedback.IsManuallyBlocked("はし", "empty", "端"),
+                kept || selective);
+      EXPECT_EQ(session::SessionHistoryTestPeer::History(**slot).empty(),
+                !feedback_only && !selective);
+    }
+  }
+}
+#endif
 
 TEST_F(SessionHandlerTest, ClearHistoryTest) {
   SessionHandler handler(CreateMockDataEngine());
@@ -1594,6 +2232,8 @@ TEST_F(SessionHandlerTest, DictionaryCostDedicatedRequestRejectsOtherCommands) {
                           commands::Input::SET_CONFIG,
                           commands::Input::CREATE_SESSION,
                           commands::Input::DELETE_SESSION,
+                          commands::Input::CLEAR_ZENZ_SESSION_OBSERVATIONS,
+                          commands::Input::CLEAR_ZENZ_SESSION_FEEDBACK,
                           commands::Input::CLEAR_NAGAMOCHI_HISTORY,
                           commands::Input::CLEAR_USER_HISTORY,
                           commands::Input::IMPORT_USER_DICTIONARY,

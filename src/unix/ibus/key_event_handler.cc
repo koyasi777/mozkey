@@ -32,7 +32,6 @@
 #include <cstddef>
 
 #include "absl/log/check.h"
-#include "absl/log/log.h"
 
 namespace mozc {
 namespace ibus {
@@ -52,15 +51,64 @@ bool IsModifierToBeSentOnKeyUp(const commands::KeyEvent& key_event) {
 }
 }  // namespace
 
-KeyEventHandler::KeyEventHandler() : key_translator_(new KeyTranslator) {
+KeyEventHandler::KeyEventHandler(KeyTranslator::UnicodeLookup lookup)
+    : key_translator_(new KeyTranslator(lookup)) {
   Clear();
+}
+
+void KeyEventHandler::ConfigureInputMethod(const config::Config& config) {
+  method_ = config.preedit_method();
+  allow_switch_ = config.use_keyboard_to_change_preedit_method();
+  romaji_down_ = false;
+  romaji_code_ = 0;
+}
+
+bool KeyEventHandler::HandleRomajiKey(uint keyval, uint modifiers, bool idle,
+                                        uint code) {
+  // Require the semantic XKB symbol. Do not guess a physical keycode or
+  // intercept Hiragana/Katakana shortcuts. Some layouts retain Alt.
+  if (!allow_switch_) return false;
+  if (modifiers & IBUS_RELEASE_MASK) {
+    // Releasing Alt first can change the reported keysym on key-up.
+    // A matching code may end a press, but can never initiate a switch.
+    if (keyval == IBUS_Romaji || (code && code == romaji_code_)) {
+      romaji_down_ = false;
+      romaji_code_ = 0;
+    }
+    return false;
+  }
+  if (keyval != IBUS_Romaji) return false;
+  const bool held = romaji_down_;
+  romaji_down_ = true;
+  romaji_code_ = code;
+  Clear();
+  if (!idle ||
+      (modifiers & ~(IBUS_MOD1_MASK | IBUS_LOCK_MASK | IBUS_MOD2_MASK))) {
+    return false;
+  }
+  if (!held) {
+    method_ = method_ == config::Config::ROMAN ? config::Config::KANA
+                                               : config::Config::ROMAN;
+  }
+  return true;
 }
 
 bool KeyEventHandler::GetKeyEvent(uint keyval, uint keycode, uint modifiers,
                                   config::Config::PreeditMethod preedit_method,
-                                  bool layout_is_jp, commands::KeyEvent* key) {
+                                  bool layout_is_jp, commands::KeyEvent* key,
+                                  bool by_position,
+                                  config::Config::YenSignCharacter yen) {
   DCHECK(key);
   key->Clear();
+
+  // Only normalize the literal XKB yen symbol, never the JIS physical
+  // key. Kana still needs the original symbol and position for ー and ろ.
+  // Go through normal translation so the keymap and selection guards apply.
+  if (preedit_method == config::Config::ROMAN &&
+      yen == config::Config::BACKSLASH && keyval == IBUS_yen &&
+      !(modifiers & ~(IBUS_RELEASE_MASK | IBUS_LOCK_MASK | IBUS_MOD2_MASK))) {
+    keyval = IBUS_backslash;
+  }
 
   // Ignore key events with modifiers, except for the below;
   // - Alt (Mod1) - Mozc uses Alt for shortcuts
@@ -73,17 +121,51 @@ bool KeyEventHandler::GetKeyEvent(uint keyval, uint keycode, uint modifiers,
   // https://github.com/google/mozc/issues/1590
   constexpr uint kExtraModMask =
       IBUS_MOD4_MASK | IBUS_SUPER_MASK | IBUS_HYPER_MASK | IBUS_META_MASK;
-  if (modifiers & kExtraModMask) {
-    return false;
-  }
-
-  if (!key_translator_->Translate(keyval, keycode, modifiers, preedit_method,
-                                  layout_is_jp, key)) {
-    LOG(ERROR) << "Translate failed";
+  if ((modifiers & kExtraModMask) ||
+      !key_translator_->Translate(keyval, keycode, modifiers, preedit_method,
+                                  layout_is_jp, key, by_position)) {
+    // A shortcut delegated to the application still cancels a pending
+    // modifier tap. Otherwise e.g. Ctrl + kana can also fire Ctrl on release.
+    Clear();
     return false;
   }
 
   const bool is_key_up = ((modifiers & IBUS_RELEASE_MASK) != 0);
+  // Shift may already be part of the character. Cancel the pending tap
+  // but preserve its observed side for e.g. Shift+A followed by Shift+F6
+  // without a second Shift press. Do not retain unrelated modifiers.
+  if (key->has_key_code() && (modifiers & IBUS_SHIFT_MASK) &&
+      !IsModifierToBeSentOnKeyUp(*key)) {
+    std::erase_if(currently_pressed_modifiers_, [](uint sym) {
+      return sym != IBUS_Shift_L && sym != IBUS_Shift_R;
+    });
+    modifiers_to_be_sent_.clear();
+    is_non_modifier_key_pressed_ = !currently_pressed_modifiers_.empty();
+    return !is_key_up;
+  }
+  // XKB masks describe families. Only an observed keysym identifies a
+  // side. Keep the family for KeyEventUtil's generic binding fallback and
+  // never reintroduce Shift after translation consumed it in a character.
+  using K = commands::KeyEvent;
+  if (!is_key_up) {
+    const int count = key->modifier_keys_size();
+    const auto held = [this, keyval](uint sym) {
+      return keyval == sym || currently_pressed_modifiers_.contains(sym);
+    };
+    for (int i = 0; i < count; ++i) {
+      if (key->modifier_keys(i) == K::CTRL) {
+        if (held(IBUS_Control_L)) key->add_modifier_keys(K::LEFT_CTRL);
+        if (held(IBUS_Control_R)) key->add_modifier_keys(K::RIGHT_CTRL);
+      } else if (key->modifier_keys(i) == K::ALT) {
+        // Level3/AltGr is a layout selector, not an observed Alt key.
+        if (held(IBUS_Alt_L)) key->add_modifier_keys(K::LEFT_ALT);
+        if (held(IBUS_Alt_R)) key->add_modifier_keys(K::RIGHT_ALT);
+      } else if (key->modifier_keys(i) == K::SHIFT) {
+        if (held(IBUS_Shift_L)) key->add_modifier_keys(K::LEFT_SHIFT);
+        if (held(IBUS_Shift_R)) key->add_modifier_keys(K::RIGHT_SHIFT);
+      }
+    }
+  }
   return ProcessModifiers(is_key_up, keyval, key);
 }
 
@@ -147,11 +229,6 @@ bool KeyEventHandler::ProcessModifiers(bool is_key_up, uint keyval,
 
   // We may get only up/down key event when a user moves a focus.
   // This code handles such situation as much as possible.
-  // This code has a bug. If we send Shift + 'a', KeyTranslator removes a shift
-  // modifier and converts 'a' to 'A'. This codes does NOT consider these
-  // situation since we don't have enough data to handle it.
-  // TODO(hsumita): Moves the logic about a handling of Shift or Caps keys from
-  // KeyTranslator to MozcEngine.
   if (key_event->modifier_keys_size() == 0) {
     Clear();
   }

@@ -65,7 +65,7 @@ jobs:
       - name: Setup
         run: |
           sudo apt-get update
-          sudo apt-get install -y libibus-1.0-dev qt6-base-dev
+          sudo apt-get install -y libibus-1.0-dev qt6-base-dev libfcitx5core-dev libxkbcommon-dev
           #
           # Unset the Android NDK setting to skip the unnecessary configuration.
           echo "ANDROID_NDK_HOME=" >> $GITHUB_ENV
@@ -73,7 +73,9 @@ jobs:
       - name: bazel build
         working-directory: ./src
         run: |
-          bazelisk build package --config release_build
+          # Fcitx5 is optional and tagged manual. Build it explicitly without
+          # adding it to the existing IBus archive.
+          bazelisk build --config release_build package //unix/fcitx5:fcitx5-mozkey.so
 
       - name: Upload Artifacts
         uses: actions/upload-artifact@v6
@@ -104,7 +106,7 @@ jobs:
       - name: Setup
         run: |
           sudo apt-get update
-          sudo apt-get install -y libibus-1.0-dev qt6-base-dev
+          sudo apt-get install -y libibus-1.0-dev qt6-base-dev libfcitx5core-dev libxkbcommon-dev
           #
           # Unset the Android NDK setting to skip the unnecessary configuration.
           echo "ANDROID_NDK_HOME=" >> $GITHUB_ENV
@@ -113,6 +115,22 @@ jobs:
         working-directory: ./src
         run: |
           bazelisk test ... -c dbg --test_output=errors
+
+      # These manual tests are intentionally excluded from wildcard builds.
+      # Keep the Qt platform override local to the offscreen tests.
+      - name: Test Fcitx5 and Linux settings
+        working-directory: ./src
+        run: |
+          bazelisk test -c dbg --test_output=errors \
+            //unix/fcitx5:bridge_test //unix/fcitx5:menu_test
+          bazelisk test -c dbg --test_output=errors \
+            --test_env=QT_QPA_PLATFORM=offscreen --test_env=QT_IM_MODULE=compose \
+            --test_env=QT_ACCESSIBILITY=0 \
+            //gui/config_dialog:linux_ruby_editor_test \
+            //gui/config_dialog:english_dictionary_sources_test \
+            //gui/config_dialog:keymap_sorting_test \
+            //gui/config_dialog:character_form_editor_test \
+            //gui/config_dialog:reference_text_edit_test
 
       # Bazel testlogs is a symlink into the output base. Copy out the data
       # so it remains downloadable after a failing test run.

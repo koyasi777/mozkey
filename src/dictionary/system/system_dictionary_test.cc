@@ -37,6 +37,7 @@
 #include <memory>
 #include <set>
 #include <string>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -776,6 +777,63 @@ TEST_F(SystemDictionaryTest, LookupReverseIndex) {
       EXPECT_TOKEN_EQ(tokens1[i], tokens2[i]);
     }
   }
+}
+
+TEST_F(SystemDictionaryTest, LazyIndexPreservesOrderAndMultiplicity) {
+  std::vector<Token> input = {
+      {"なま", "生", 123, 1, 2, Token::NONE},
+      {"せい", "生", 24, 3, 4, Token::NONE},
+      {"せい", "生", 18, 3, 7, Token::NONE},
+      {"せい", "性", 32, 3, 5, Token::NONE},
+      {"いき", "生", 15, 2, 1, Token::NONE},
+      {"せいぶつ", "生物", 95, 3, 4, Token::NONE},
+      {"なまもの", "生物", 89, 5, 6, Token::NONE},
+      {"いきもの", "生物", 77, 7, 8, Token::NONE},
+      {"いきもの", "イキモノ", 10, 2, 3, Token::NONE},
+      {"いきも", "生物", 2, 3, 4, Token::SPELLING_CORRECTION},
+  };
+  auto scan = BuildSystemDictionary(MakeTokenPointers(&input));
+  auto indexed = SystemDictionary::Builder(dic_fn_)
+                     .SetOptions(SystemDictionary::LAZY_REVERSE_LOOKUP_INDEX)
+                     .Build().value();
+  auto compare = [&](const std::string& value) {
+    CollectTokenCallback expected, actual;
+    scan->LookupReverse(value, &expected);
+    indexed->LookupReverse(value, &actual);
+    ASSERT_EQ(expected.tokens().size(), actual.tokens().size());
+    for (size_t i = 0; i < expected.tokens().size(); ++i) {
+      EXPECT_TOKEN_EQ(expected.tokens()[i], actual.tokens()[i]);
+    }
+  };
+  // Direct callers need not have populated the per-request cache.
+  compare("生物学");
+  for (const auto& value : {"性", "生", "未知", "イキモノ", "生物"}) {
+    indexed->PopulateReverseLookupCache(value);
+    compare(value);
+    indexed->ClearReverseLookupCache();
+  }
+}
+
+TEST_F(SystemDictionaryTest, LazyIndexSharedAcrossConcurrentFirstUse) {
+  std::vector<Token> input = {{"かな", "仮名", 1, 2, 3, Token::NONE},
+                              {"かいはつ", "開発", 2, 3, 4, Token::NONE}};
+  BuildAndWriteSystemDictionary(MakeTokenPointers(&input), input.size(), dic_fn_);
+  auto indexed = SystemDictionary::Builder(dic_fn_)
+                     .SetOptions(SystemDictionary::LAZY_REVERSE_LOOKUP_INDEX)
+                     .Build().value();
+  auto read = [&](const Token& token) {
+    for (int i = 0; i < 32; ++i) {
+      if (i % 2 == 0) indexed->PopulateReverseLookupCache(token.value);
+      CollectTokenCallback callback;
+      indexed->LookupReverse(token.value, &callback);
+      ASSERT_EQ(callback.tokens().size(), 1);
+      EXPECT_EQ(callback.tokens()[0].value, token.key);
+      indexed->ClearReverseLookupCache();
+    }
+  };
+  std::thread first([&] { read(input[0]); });
+  read(input[1]);
+  first.join();
 }
 
 TEST_F(SystemDictionaryTest, LookupReverseWithCache) {

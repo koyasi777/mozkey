@@ -79,6 +79,7 @@ class UserHistoryPredictor : public PredictorInterface {
 
   // Revert last Finish operation.
   void Revert(uint32_t revert_id) override;
+  void RevertCommit(uint32_t revert_id) override;
 
   // Discard rollback metadata after the caller confirms the commit.
   void DiscardRevert(uint32_t revert_id) override;
@@ -509,6 +510,8 @@ class UserHistoryPredictor : public PredictorInterface {
   // previous behavior.
   static int GuessRevertedValueOffset(absl::string_view reverted_value,
                                       absl::string_view left_context);
+
+  void RevertInternal(uint32_t revert_id, bool allow_partial_restore);
 
   // Re-commits the reverted entries using the left context information.
   // Users may use the backspace key just to remove the last few characters.

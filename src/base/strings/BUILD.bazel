@@ -144,3 +144,23 @@ mozc_cc_test(
         "@com_google_absl//absl/strings",
     ],
 )
+
+mozc_cc_library(
+    name = "grapheme_boundary",
+    srcs = [
+        "grapheme_boundary.cc",
+        "grapheme_data.inc",
+    ],
+    hdrs = ["grapheme_boundary.h"],
+    deps = [":unicode"],
+)
+
+mozc_cc_test(
+    name = "grapheme_boundary_test",
+    size = "small",
+    srcs = ["grapheme_boundary_test.cc"],
+    deps = [
+        ":grapheme_boundary",
+        "//testing:gunit_main",
+    ],
+)

@@ -36,6 +36,11 @@ struct ZenzContextPrefixDecision {
 
 class ZenzOutputValidator {
  public:
+  // Text checks shared by live output and previously accepted spellings.
+  // This alone never authorizes inserting a new candidate. Callers ranking
+  // existing rows must independently verify current dictionary membership.
+  ZenzValidationResult ValidateCandidateText(
+      const ZenzValidationInput& input) const;
   ZenzValidationResult Validate(const ZenzValidationInput& input) const;
 
   // An unchanged ordered sequence of emoji graphemes is allowed, including

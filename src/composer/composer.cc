@@ -34,6 +34,7 @@
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
+#include <limits>
 #include <memory>
 #include <optional>
 #include <string>
@@ -588,6 +589,45 @@ void ComposerData::GetSubTransliterations(
   common::GetSubTransliterations(composition_, position, size, t13ns);
 }
 
+std::vector<transliteration::Transliterations>
+ComposerData::GetSegmentTransliterations(absl::Span<const size_t> lengths) const {
+  std::vector<transliteration::Transliterations> result(lengths.size());
+  if (lengths.empty()) return result;
+  std::vector<size_t> ends;
+  ends.reserve(lengths.size());
+  size_t pos = 0;
+  for (size_t length : lengths) {
+    pos += std::min(length, std::numeric_limits<size_t>::max() - pos);
+    ends.push_back(pos);
+  }
+  for (auto& row : result) row.reserve(transliteration::NUM_T13N_TYPES);
+
+  // Case variants share one base spelling. Cut the *base* first so that
+  // capitalization, pending input and kana expansion retain segment semantics.
+  auto previous = Transliterators::LOCAL;
+  std::string base;
+  std::vector<size_t> mapped;
+  for (const auto type : transliteration::TransliterationTypeArray) {
+    const auto mode = GetTransliterator(type);
+    if (mode != previous) {
+      previous = mode;
+      base = composition_.GetStringWithTransliterator(mode);
+      mapped = ends;
+      composition_.ConvertPositions(absl::MakeSpan(mapped),
+                                    Transliterators::LOCAL, mode);
+    }
+    absl::string_view suffix(base);
+    size_t start = 0;
+    for (size_t i = 0; i < mapped.size(); ++i) {
+      const auto part = Util::Utf8SubString(suffix, 0, mapped[i] - start);
+      result[i].push_back(Transliterate(type, part));
+      suffix.remove_prefix(part.size());
+      start = mapped[i];
+    }
+  }
+  return result;
+}
+
 // Composer
 
 Composer::Composer()
@@ -657,6 +697,7 @@ void Composer::Reset() {
   ResetInputMode();
   SetOutputMode(transliteration::HIRAGANA);
   source_text_.clear();
+  source_retained_in_document_ = false;
   timeout_threshold_msec_ = config_->composing_timeout_threshold_msec();
   compositions_for_handwriting_.clear();
 }
@@ -692,7 +733,7 @@ void Composer::SetConfigSnapshot(
     std::shared_ptr<const config::Config> config) {
   DCHECK(config);
   if (config != config_ || !english_exception_index_) {
-    auto index = std::make_shared<const EnglishInputExceptions::Index>(config);
+    auto index = EnglishInputExceptions::SharedIndex(config);
     config_ = std::move(config);
     english_exception_index_ = std::move(index);
   }
@@ -891,18 +932,20 @@ void Composer::InsertCommandCharacter(const InternalCommand internal_command) {
   }
 }
 
-void Composer::InsertCharacterPreedit(const absl::string_view input) {
+bool Composer::InsertCharacterPreedit(const absl::string_view input) {
+  if (!Util::IsValidUtf8(input)) return false;
   size_t begin = 0;
   const size_t end = input.size();
   while (begin < end) {
     const size_t mblen = OneCharLen(input[begin]);
     const absl::string_view character(input.substr(begin, mblen));
     if (!InsertCharacterKeyAndPreedit(character, character)) {
-      return;
+      return false;
     }
     begin += mblen;
   }
   DCHECK_EQ(begin, end);
+  return true;
 }
 
 // Note: This method is only for test.
@@ -1896,7 +1939,9 @@ bool Composer::IsToggleable() const {
   return !is_new_input_ && composition_.IsToggleable(position_);
 }
 
-void Composer::set_source_text(const absl::string_view source_text) {
+void Composer::set_source_text(const absl::string_view source_text,
+                               bool retained_in_document) {
+  source_retained_in_document_ = retained_in_document;
   strings::Assign(source_text_, source_text);
 }
 

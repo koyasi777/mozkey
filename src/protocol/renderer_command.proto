@@ -172,6 +172,25 @@ message RendererCommand {
 
     // used in Windows:
     optional IndicatorInfo indicator_info = 14;
+
+    // IBus only. One random 16-byte ticket per visible candidate page.
+    // Never log, persist, or echo this value in general command diagnostics.
+    optional bytes linux_candidate_page = 1001;
+
+    // IBus projects the authorized display state, never the composition.
+    // No field means hidden.  A badge alone does not authorize clicks.
+    enum LinuxConversionStatus {
+      BADGE_HIDDEN = 0;
+      BADGE_READING = 1;
+      BADGE_MOZC = 2;
+      BADGE_AI_PENDING = 3;
+      BADGE_AI = 4;
+      BADGE_READING_JA = 5;
+    }
+    optional LinuxConversionStatus linux_conversion_status = 1002;
+    // Only for an explicitly enabled IBus reading window. Plain text,
+    // bounded and validated separately from preedit and candidate data.
+    optional string linux_live_reading = 1003;
   }
 
   optional ApplicationInfo application_info = 5;

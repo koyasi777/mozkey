@@ -148,6 +148,11 @@ class ComposerData {
   void GetSubTransliterations(size_t position, size_t size,
                               transliteration::Transliterations* t13ns) const;
 
+  // As GetSubTransliterations for contiguous segments starting at zero.
+  // Lengths use local display characters, not UTF-8 bytes or raw key counts.
+  std::vector<transliteration::Transliterations> GetSegmentTransliterations(
+      absl::Span<const size_t> lengths) const;
+
   absl::string_view source_text() const { return source_text_; }
 
  private:
@@ -339,14 +344,16 @@ class Composer final {
 
   void InsertCharacter(std::string key);
 
-  // Set preedit text to composer.
+  // Append preedit characters. Return false on invalid UTF-8 or if the
+  // composer stopped accepting input. On capacity failure the accepted
+  // prefix remains. Stage on a copy when the operation must be atomic.
   //
   // If you want to set preedit text for testing
   // (to convert from HIRAGANA string rather than key input),
   // you should use SetPreeditTextForTestOnly().
   // With the current implementation, prediction queries can be transliterated
   // and you will not be able to get right candidates.
-  void InsertCharacterPreedit(absl::string_view input);
+  bool InsertCharacterPreedit(absl::string_view input);
 
   // TEST ONLY: Set preedit text to composer.
   //
@@ -468,7 +475,11 @@ class Composer final {
   }
   absl::string_view source_text() const { return source_text_; }
   std::string* mutable_source_text() { return &source_text_; }
-  void set_source_text(absl::string_view source_text);
+  void set_source_text(absl::string_view source_text,
+                       bool retained_in_document = false);
+  bool source_retained_in_document() const {
+    return source_retained_in_document_;
+  }
   size_t max_length() const { return max_length_; }
   void set_max_length(size_t length) { max_length_ = length; }
 
@@ -522,6 +533,8 @@ class Composer final {
 
   // The original text for the composition.  The value is usually
   // empty, and used for reverse conversion.
+  // Part of the active edit only, never sent to conversion or prediction.
+  bool source_retained_in_document_ = false;
   std::string source_text_;
 
   size_t max_length_;

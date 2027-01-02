@@ -10,8 +10,8 @@
 #include <string>
 #include <string_view>
 #include <utility>
-#include <vector>
 
+#include "base/strings/grapheme_boundary.h"
 #include "base/util.h"
 #include "session/zenz_prompt_builder.h"
 #include "session/zenz_text_privacy_analyzer.h"
@@ -56,32 +56,18 @@ std::string Normalize(std::string_view text) {
   return normalized;
 }
 
-// The composer already groups kana combining marks, variation selectors and
-// emoji. Guard additional continuations only at the cut in a long record.
-bool IsTailContinuation(char32_t c) {
-  return c == 0xFF9E || c == 0xFF9F ||  // Halfwidth voiced/semi-voiced marks.
-         (0x1160 <= c && c <= 0x11FF) ||  // Hangul vowel and trailing jamo.
-         (0x0300 <= c && c <= 0x036F) ||  // Combining diacritical marks.
-         (0x1AB0 <= c && c <= 0x1AFF) ||
-         (0x1DC0 <= c && c <= 0x1DFF) ||
-         (0x20D0 <= c && c <= 0x20FF) ||
-         (0xFE20 <= c && c <= 0xFE2F);
-}
-
 std::string SurfaceTail(std::string text) {
   constexpr size_t kBudget = nagamochi::kMaxRecordBytes - 1;  // EOS
-  if (text.size() <= kBudget) return text;
-  std::vector<std::string> units;
-  Util::SplitStringToUtf8Graphemes(text, &units);
-  size_t start = 0;
-  for (const auto& unit : units) {
-    if (text.size() - start <= kBudget &&
-        !IsTailContinuation(Util::Utf8ToCodepoint(unit))) {
-      break;
-    }
-    start += unit.size();
+  auto tail = strings::CompleteSuffix(text, kBudget);
+  // Preserve the history policy for isolated Hangul medial/final jamo,
+  // including those not attached to a valid L/V/T sequence in the source.
+  while (!tail.empty() && tail.size() < text.size()) {
+    const char32_t first = Util::Utf8ToCodepoint(tail);
+    if (first < 0x1160 || first > 0x11FF) break;
+    tail = strings::CompleteSuffix(text, tail.size() - 1);
   }
-  return text.substr(start);
+  text.erase(0, text.size() - tail.size());
+  return text;
 }
 
 bool ContainsProxy(std::string_view text) {
@@ -131,14 +117,26 @@ std::string NagamochiHistory::Query(std::string_view reading,
                                     std::string_view right) {
   if (reading.empty() || !Safe(reading)) return {};
   std::string query;
+  // The model has a second, independent 40-codepoint budget per side.
+  // Check both original fields before shortening. Never emit a context
+  // marker by itself if the available part contains no complete unit.
   if (!left.empty() && Safe(left)) {
     const size_t n = Util::CharsLen(left);
-    query += "\uEE02";
-    query += Normalize(Util::Utf8SubString(left, n > kMaxContext ? n - kMaxContext : 0));
+    const auto selected =
+        Util::Utf8SubString(left, n > kMaxContext ? n - kMaxContext : 0);
+    const auto whole = strings::CompleteSuffix(left, selected.size());
+    if (!whole.empty()) {
+      query += "\uEE02";
+      query += Normalize(whole);
+    }
   }
   if (!right.empty() && Safe(right)) {
-    query += "\uEE07";
-    query += Normalize(Util::Utf8SubString(right, 0, kMaxContext));
+    const auto selected = Util::Utf8SubString(right, 0, kMaxContext);
+    const auto whole = strings::CompletePrefix(right, selected.size());
+    if (!whole.empty()) {
+      query += "\uEE07";
+      query += Normalize(whole);
+    }
   }
   query += kReading;
   query += ZenzPromptBuilder().HiraganaToKatakana(Normalize(reading));

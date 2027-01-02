@@ -1,10 +1,69 @@
 #include "session/zenz_context_assembler.h"
 
+#include <string>
+
 #include "testing/gunit.h"
 
 namespace mozc {
 namespace session {
 namespace {
+
+TEST(ZenzContextAssemblerTest, IncompleteContextUnitsAreOmittedOnBothSides) {
+  const std::string inner = "日本語の文脈";
+  for (const std::string unit : {"か\u3099", "は\u309A", "ｶﾞ", "ﾊﾟ",
+                                 "神\U000E0100", "葛\uFE00", "👩‍💻", "🇯🇵"}) {
+    SCOPED_TRACE(unit);
+    const std::string left = "先" + unit + inner;
+    const std::string right = inner + unit + "後";
+    const auto assembled = ZenzContextAssembler().Assemble(
+        {.preceding_text = left, .following_text = right,
+         .left_max_chars = 7, .right_max_chars = 7});
+    EXPECT_EQ(assembled.left.prompt_context, inner);
+    EXPECT_EQ(assembled.right.prompt_context, inner);
+    EXPECT_FALSE(assembled.left.allowed_for_learning);
+    EXPECT_FALSE(assembled.right.allowed_for_learning);
+  }
+}
+
+TEST(ZenzContextAssemblerTest, KeepsWholeUnitsAtTheExactBudget) {
+  const auto assembled = ZenzContextAssembler().Assemble(
+      {.preceding_text = "先か\u3099日本語", .following_text = "日本語神\U000E0100後",
+       .left_max_chars = 5, .right_max_chars = 5});
+  EXPECT_EQ(assembled.left.prompt_context, "か\u3099日本語");
+  EXPECT_EQ(assembled.right.prompt_context, "日本語神\U000E0100");
+}
+
+TEST(ZenzContextAssemblerTest, PartialUnitCannotChangePrivacyDecision) {
+  // The last character of the privacy marker is inside the budget. Removing
+  // its incomplete cluster before screening would change the selected word.
+  const auto assembled = ZenzContextAssembler().Assemble(
+      {.preceding_text = "有効な前文", .following_text = "日本語のパスワード\u3099続き",
+       .left_max_chars = 5, .right_max_chars = 9});
+  EXPECT_EQ(assembled.left.prompt_context, "有効な前文");
+  EXPECT_FALSE(assembled.right.allowed_for_prompt);
+  EXPECT_TRUE(assembled.right.prompt_context.empty());
+  EXPECT_EQ(assembled.right.reason, "sensitive_context_rejected");
+}
+
+TEST(ZenzContextAssemblerTest, EmptyAfterClippingIsNotAnAuthorization) {
+  const auto assembled = ZenzContextAssembler().Assemble(
+      {.preceding_text = "か\u3099", .following_text = "は\u309A",
+       .left_max_chars = 1, .right_max_chars = 1});
+  for (const auto* side : {&assembled.left, &assembled.right}) {
+    EXPECT_FALSE(side->allowed_for_prompt);
+    EXPECT_TRUE(side->prompt_context.empty());
+    EXPECT_EQ(side->context_class, "empty");
+  }
+}
+
+TEST(ZenzContextAssemblerTest, RejectsMalformedOnlyOnTheAffectedSide) {
+  const auto assembled = ZenzContextAssembler().Assemble(
+      {.preceding_text = "\xff日本語", .following_text = "右の文脈",
+       .left_max_chars = 3, .right_max_chars = 4});
+  EXPECT_FALSE(assembled.left.allowed_for_prompt);
+  EXPECT_TRUE(assembled.left.prompt_context.empty());
+  EXPECT_EQ(assembled.right.prompt_context, "右の文脈");
+}
 
 TEST(ZenzContextAssemblerTest,
      PreservesDirectionalCharacterBudgets) {

@@ -151,6 +151,19 @@ bool SessionServer::Process(absl::string_view request, std::string* response) {
     return true;
   }
 
+#if defined(__linux__) && !defined(__ANDROID__) && !defined(OS_CHROMEOS) && \
+    !defined(GOOGLE_JAPANESE_INPUT_BUILD)
+  // Use the strict read-only handler on the authenticated session endpoint.
+  // Do this before consuming markers or running normal session bookkeeping.
+  if (command.input().type() ==
+      commands::Input::LOOKUP_DICTIONARY_COST_ENTRIES) {
+    if (!session_handler_->ProcessDictionaryCostRequest(request, response)) {
+      response->clear();
+    }
+    return true;
+  }
+#endif
+
   // Strip the one-shot marker before conversion or logging. Only a boolean
   // reaches the worker; the key path never reads settings or calls XAudio2.
   [[maybe_unused]] const bool typing_sound_requested =

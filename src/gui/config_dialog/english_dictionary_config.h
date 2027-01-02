@@ -3,6 +3,10 @@
 #ifndef MOZC_GUI_CONFIG_DIALOG_ENGLISH_DICTIONARY_CONFIG_H_
 #define MOZC_GUI_CONFIG_DIALOG_ENGLISH_DICTIONARY_CONFIG_H_
 
+#include <set>
+#include <string>
+#include <vector>
+
 #include "config/config_handler.h"
 #include "protocol/commands.pb.h"
 #include "protocol/config.pb.h"
@@ -13,6 +17,24 @@ using Config = config::Config;
 using Output = commands::Output;
 enum class Editor { kDictionary, kPreferences };
 
+// Edits made in subdialogs are discarded if the main editor is cancelled.
+// Recompute missing keys from the original rows even when the table has
+// been sorted or replaced via import.
+struct DictionaryChanges {
+  explicit DictionaryChanges(const Config& initial)
+      : sources(initial.english_dictionary_sources().begin(),
+                initial.english_dictionary_sources().end()) {}
+
+  std::vector<Config::EnglishDictionarySource> sources;
+  std::set<std::string> restored_inputs;
+  bool reset_presets = false;
+  bool reset_all = false;
+};
+
+Config BuildDraft(const Config& initial,
+                  std::vector<Config::EnglishInputException> entries,
+                  bool auto_update, const DictionaryChanges& changes);
+
 // The master switch belongs to Preferences. Keep the catalog, tombstones
 // and synchronization policy together, including proto2 field presence.
 inline void CopyDictionary(const Config& source, Config* target) {
@@ -20,6 +42,10 @@ inline void CopyDictionary(const Config& source, Config* target) {
       source.english_input_exceptions());
   target->mutable_suppressed_english_preset_ids()->CopyFrom(
       source.suppressed_english_preset_ids());
+  target->mutable_english_dictionary_sources()->CopyFrom(
+      source.english_dictionary_sources());
+  target->mutable_suppressed_english_inputs()->CopyFrom(
+      source.suppressed_english_inputs());
   if (source.has_auto_update_english_presets()) {
     target->set_auto_update_english_presets(source.auto_update_english_presets());
   } else {

@@ -30,6 +30,10 @@
 // Qt component of configure dialog for Mozc
 #include "gui/config_dialog/config_dialog.h"
 
+#if defined(__linux__) && !defined(__ANDROID__)
+#include "gui/config_dialog/linux_ruby_editor.h"
+#endif
+
 #if defined(_WIN32) || defined(__APPLE__)
 #include "gui/config_dialog/typing_sound_settings.h"
 #endif  // _WIN32 || __APPLE__
@@ -132,6 +136,7 @@
 #include "base/hash.h"
 #include "client/client.h"
 #include "gui/config_dialog/english_dictionary_config.h"
+#include "config/linux_preedit.h"
 #include "config/config_handler.h"
 #include "config/local_lexicon_config.h"
 #include "config/external_dictionary_config.h"
@@ -149,9 +154,14 @@
 #include "renderer/candidate_selection_layout.h"
 #include "renderer/candidate_window_chrome_layout.h"
 #include "renderer/table_layout.h"
-#include "session/nagamochi_history.h"
 #endif  // _WIN32 || __APPLE__
+#if defined(_WIN32) || (defined(__APPLE__) && TARGET_OS_OSX) || \
+    defined(MOZKEY_LINUX_NAGAMOCHI)
+#define MOZKEY_NAGAMOCHI_SETTINGS
+#include "session/nagamochi_history.h"
+#endif
 #include "renderer/conversion_status_indicator.h"
+#include "renderer/qt/qt_conversion_badge.h"
 #include "renderer/candidate_color_presets.h"
 #include "renderer/renderer_color_theme.h"
 #include "renderer/renderer_style_handler.h"
@@ -180,6 +190,9 @@
 #include "base/mac/mac_util.h"
 #include "mitsume/mac_runtime.h"
 #endif  // __APPLE__
+#if defined(__linux__) && !defined(__ANDROID__)
+#include "mitsume/linux_runtime.h"
+#endif
 
 namespace {
 template <typename T>
@@ -345,11 +358,64 @@ namespace mozc {
 namespace gui {
 
 namespace {
+QString StatusUiText(const char* english, const char* japanese);
+
+#ifdef MOZKEY_LINUX_SESSION_FEEDBACK
+// Only an explicit settings action requests counts. Never open the profile
+// here or expose saved text to the settings process.
+void ShowLinuxFeedbackUsage(QWidget* parent, client::ClientInterface& client) {
+  commands::LinuxProfileFeedbackStatus status;
+  if (!client.CheckVersionOrRestartServer() ||
+      !client.GetLinuxProfileFeedbackStatus(&status)) {
+    QMessageBox::warning(
+        parent, parent->windowTitle(),
+        StatusUiText("Could not check saved AI feedback. Nothing was deleted.",
+                     "AI 補正の保存状況を確認できませんでした。消去は行っていません。"));
+    return;
+  }
+  auto text = StatusUiText(
+      "%1 of %2 slots used, including %3 manual blocks.",
+      "%2 組のうち %1 組を使用中です。うち %3 組は手動ブロックです。")
+      .arg(status.used()).arg(status.capacity()).arg(status.manual_blocks());
+  if (status.used() == status.capacity()) {
+    text += StatusUiText(
+        "\nStorage is full. New combinations cannot be saved.",
+        "\n保存上限に達しています。新しい組み合わせは記録できません。");
+  }
+  QMessageBox box(QMessageBox::Information, parent->windowTitle(), text,
+                  QMessageBox::Close, parent);
+  box.setDefaultButton(QMessageBox::Close);
+  box.setEscapeButton(QMessageBox::Close);
+  auto* clear = box.addButton(
+      StatusUiText("Clear automatic records…", "自動記録だけを消去…"),
+      QMessageBox::ActionRole);
+  clear->setObjectName(QStringLiteral("clearLinuxProfileObservationsButton"));
+  clear->setEnabled(status.used() != 0);
+  box.exec();
+  if (box.clickedButton() != clear) return;
+  if (QMessageBox::question(
+          parent, parent->windowTitle(),
+          StatusUiText("Clear all saved acceptance and rejection counts? "
+                       "Manual blocks, field memory and Mozc history will remain.",
+                       "保存した補正の採用・却下の自動記録をすべて消去しますか？ "
+                       "手動ブロック、入力欄の一時記憶、Mozc の履歴は残ります。"),
+          QMessageBox::Ok | QMessageBox::Cancel,
+          QMessageBox::Cancel) != QMessageBox::Ok) return;
+  if (!client.CheckVersionOrRestartServer() ||
+      !client.ClearLinuxProfileObservations()) {
+    QMessageBox::critical(
+        parent, parent->windowTitle(),
+        StatusUiText("Could not confirm deletion of automatic records.",
+                     "自動記録の消去を確認できませんでした。"));
+  }
+}
+#endif
+
 #ifdef _WIN32
 void NotifyDisplayAttributeUpdate();
 #endif  // _WIN32
 
-#if defined(_WIN32) || (defined(__APPLE__) && TARGET_OS_OSX)
+#ifdef MOZKEY_NAGAMOCHI_SETTINGS
 constexpr uint32_t kMaxRightContextLength = 40;
 
 // Soft wrapping is visual. Keep the model input on one logical line and count
@@ -544,7 +610,7 @@ ConfigDialog::ConfigDialog()
   zenzLiveCorrectionMinKeyLengthSpinBox->setSingleStep(1);
   zenzLiveCorrectionMinKeyLengthSpinBox->setSuffix(tr(" characters"));
 
-#if defined(_WIN32) || (defined(__APPLE__) && TARGET_OS_OSX)
+#ifdef MOZKEY_NAGAMOCHI_SETTINGS
   // These four conditions are specific to the legacy Linux model. Keep
   // them out of both the widget state and the nagamochi prompt.
   zenzLiveCorrectionSectionLabel->setText(
@@ -722,22 +788,92 @@ ConfigDialog::ConfigDialog()
 #endif  // _WIN32
 
 #ifndef __APPLE__
-  // On Windows/Linux, yenSignCombBox can be hidden.
+#if !defined(__linux__) || defined(__ANDROID__)
   yenSignLabel->hide();
   yenSignComboBox->hide();
+#endif
   // On Windows/Linux, useJapaneseLayout checkbox should be invisible.
   useJapaneseLayout->hide();
 #endif  // !__APPLE__
+
+#if defined(__linux__) && !defined(__ANDROID__)
+  // Keep the kana layout next to the other layout controls.
+  gridLayout->removeWidget(yenSignLabel);
+  gridLayout->removeWidget(yenSignComboBox);
+  linux_kana_layout_ = new QComboBox(basicsGroup);
+  linux_kana_layout_->setObjectName(QStringLiteral("linuxKanaLayoutComboBox"));
+  linux_kana_layout_->addItem(StatusUiText("Automatic", "自動"),
+                              config::Config::LINUX_KANA_AUTO);
+  linux_kana_layout_->addItem(StatusUiText("Japanese (JIS)", "日本語（JIS）"),
+                              config::Config::LINUX_KANA_JP);
+  linux_kana_layout_->addItem(StatusUiText("US", "英語（US）"),
+                              config::Config::LINUX_KANA_US);
+  linux_kana_layout_->addItem(
+      StatusUiText("JIS by key position", "日本語（JIS・キー位置優先）"),
+      config::Config::LINUX_KANA_POSITION_JP);
+  linux_kana_layout_->addItem(
+      StatusUiText("US by key position", "英語（US・キー位置優先）"),
+      config::Config::LINUX_KANA_POSITION_US);
+  linux_kana_layout_->setToolTip(StatusUiText(
+      "Use the layout reported by IBus or Fcitx 5. If none is reported, "
+      "Automatic uses JIS. Position modes use physical keys for ASCII "
+      "input when available, even with a remapped layout. "
+      "Applies on the next focus without changing the system layout.",
+      "自動では IBus・Fcitx 5 の配列情報を使い、不明な場合は JIS として扱います。"
+      "キー位置優先では、位置情報がある英数・記号キーは配列変更後も物理位置で"
+      "読み取ります。位置が不明なときは文字に従います。"
+      "次のフォーカスから反映し、システムの配列は変更しません。"));
+  auto* kana_label = new QLabel(
+      StatusUiText("Kana layout", "かな入力の配列"), basicsGroup);
+  kana_label->setBuddy(linux_kana_layout_);
+  gridLayout->addWidget(kana_label, 3, 0);
+  gridLayout->addWidget(linux_kana_layout_, 3, 1);
+  linux_romaji_key_ = new QCheckBox(StatusUiText(
+      "Switch with the Romaji key", "「ローマ字」キーで入力方式を切り替える"),
+      basicsGroup);
+  linux_romaji_key_->setObjectName(QStringLiteral("linuxRomajiKey"));
+  linux_romaji_key_->setToolTip(StatusUiText(
+      "When idle, switch between romaji and kana for this input field. "
+      "Requires the XKB Romaji key. The saved romanization table is unchanged.",
+      "入力開始前にローマ字入力とかな入力を一時的に切り替えます。"
+      "XKB の Romaji キーが必要です。入力欄を移ると設定に戻ります。"
+      "保存済みのローマ字テーブルは切り替わりません。"));
+  gridLayout->addWidget(linux_romaji_key_, gridLayout->rowCount(), 0, 1, 2);
+  connect(linux_romaji_key_, &QCheckBox::toggled, this, [this] {
+    SelectInputModeSetting(inputModeComboBox->currentIndex());
+    EnableApplyButton();
+  });
+  const int yen_row = gridLayout->rowCount();
+  gridLayout->addWidget(yenSignLabel, yen_row, 0);
+  gridLayout->addWidget(yenSignComboBox, yen_row, 1);
+  yenSignLabel->setText(StatusUiText("Yen key (romaji)", "円記号（ローマ字入力）"));
+  yenSignLabel->setBuddy(yenSignComboBox);
+  yenSignComboBox->setItemText(0, StatusUiText("As typed", "配列どおり"));
+  yenSignComboBox->setItemText(1, StatusUiText("Backslash", "バックスラッシュ"));
+  yenSignComboBox->setToolTip(StatusUiText(
+      "With the IME on, treat an unmodified ¥ as a backslash key. "
+      "Kana and application shortcuts are unchanged.",
+      "IME がオンのとき、修飾キーなしの ¥ をバックスラッシュキーとして扱います。"
+      "かな入力やショートカットは変更しません。"));
+  connect(yenSignComboBox, QOverload<int>::of(&QComboBox::currentIndexChanged),
+          this, [this] { EnableApplyButton(); });
+  QWidget::setTabOrder(symbolsSettingComboBox, linux_kana_layout_);
+  QWidget::setTabOrder(linux_kana_layout_, spaceCharacterFormComboBox);
+  connect(linux_kana_layout_, QOverload<int>::of(&QComboBox::currentIndexChanged),
+          this, [this] { EnableApplyButton(); });
+#endif
 
   InitializeWindowsImeIconStyleControls();
   InitializeRendererAppearanceControls();
 
 #ifndef _WIN32
-  // Mode indicator is available only on Windows.
+  // Linux reuses the general mode preference on the panel settings page.
+#if !defined(__linux__) || defined(__ANDROID__)
   useModeIndicator->hide();
+#endif
   modeIndicatorThemeComboBox->hide();
 
-  // Preedit display color customization is available only on Windows TSF.
+  // Linux reuses the supported color controls on its IBus tab.
   preeditDisplayColorGroupBox->hide();
 #endif  // !_WIN32
 #if !defined(_WIN32) && !defined(__APPLE__)
@@ -746,7 +882,9 @@ ConfigDialog::ConfigDialog()
   useDarkModeCandidateWindow->hide();
   candidateRubyFontLabel->hide();
   candidateRubyFontComboBox->hide();
+#if !defined(__linux__) || defined(__ANDROID__)
   showLiveConversionRubyWindow->hide();
+#endif
 #endif  // !defined(_WIN32) && !defined(__APPLE__)
 
   // Reset texts explicitly for translations.
@@ -777,6 +915,112 @@ ConfigDialog::ConfigDialog()
                    SLOT(ClearUserPrediction()));
   QObject::connect(clearUnusedUserPredictionButton, SIGNAL(clicked()), this,
                    SLOT(ClearUnusedUserPrediction()));
+#if defined(__linux__) && !defined(__ANDROID__)
+  incognitoModeMessage->setText(StatusUiText(
+      "Disable personalization, history suggestions and the user dictionary. "
+      "On the next input session, withhold surrounding text from conversion and local AI.",
+      "個人設定を使った変換、履歴からの予測、ユーザー辞書を無効にします。"
+      "次の入力セッションから変換やローカル AI に周辺文を渡しません。"));
+  const auto incognito_help = StatusUiText(
+      "Some input modules do not report private fields. Enable this mode "
+      "before typing and switch input methods away and back. Selection "
+      "reconversion and context-dependent undo will be unavailable. Local AI can still process the reading.",
+      "入力欄の非公開指定を伝えないモジュールがあります。入力前に有効にし、"
+      "別の入力方式に切り替えてから戻してください。選択再変換と周辺文を"
+      "使う取り消しは利用できません。ローカル AI は読みを処理できます。");
+  incognitoModeCheckBox->setToolTip(incognito_help);
+  incognitoModeMessage->setToolTip(incognito_help);
+#endif
+#ifdef MOZKEY_LINUX_SESSION_FEEDBACK
+  // This process cannot inspect another session's records. The server can
+  // erase the temporary records of all clients without exporting their text.
+  linux_session_feedback_ = new QCheckBox(
+      StatusUiText("Remember AI corrections and manual blocks in this input field",
+                   "この入力欄でのみ AI 補正と手動ブロックを記憶する"),
+      zenzFeedbackLearningSubsectionWidget);
+  linux_session_feedback_->setObjectName(QStringLiteral("linuxSessionFeedbackCheckBox"));
+  zenzFeedbackLearningSubsectionLabel->hide();
+  auto* scopes = new QVBoxLayout();
+  scopes->setContentsMargins(0, 0, 0, 0);
+  scopes->addWidget(linux_session_feedback_);
+  linux_profile_feedback_ = new QCheckBox(
+      StatusUiText("Save AI corrections and manual blocks across apps",
+                   "AI 補正と手動ブロックを保存してアプリ間で共有する"),
+      zenzFeedbackLearningSubsectionWidget);
+  linux_profile_feedback_->setObjectName(QStringLiteral("linuxProfileFeedbackCheckBox"));
+  scopes->addWidget(linux_profile_feedback_);
+  auto* usage = new QPushButton(
+      StatusUiText("Check saved feedback…", "AI 補正の保存状況を確認…"),
+      zenzFeedbackLearningSubsectionWidget);
+  usage->setObjectName(QStringLiteral("linuxProfileFeedbackUsageButton"));
+  connect(usage, &QPushButton::clicked, this,
+          [this] { ShowLinuxFeedbackUsage(this, *client_); });
+  scopes->addWidget(usage, 0, Qt::AlignLeft);
+  auto* erase = new QPushButton(
+      StatusUiText("Clear saved feedback…", "保存した補正と手動ブロックを消去…"),
+      zenzFeedbackLearningSubsectionWidget);
+  erase->setObjectName(QStringLiteral("clearLinuxProfileFeedbackButton"));
+  scopes->addWidget(erase, 0, Qt::AlignLeft);
+  horizontalLayout_zenzFeedbackLearningSubsection->insertLayout(0, scopes);
+  QWidget::setTabOrder(zenzMozcHistoryLearningCheckBox, linux_session_feedback_);
+  QWidget::setTabOrder(linux_session_feedback_, linux_profile_feedback_);
+  QWidget::setTabOrder(linux_profile_feedback_, usage);
+  QWidget::setTabOrder(usage, erase);
+  QWidget::setTabOrder(erase, zenzFeedbackRecordingCheckBox);
+  connect(erase, &QPushButton::clicked, this, [this] {
+    if (QMessageBox::question(
+            this, windowTitle(),
+            StatusUiText("Delete all saved corrections and manual blocks? "
+                         "Temporary feedback and Mozc history are separate.",
+                         "保存した補正と手動ブロックをすべて消去しますか？ "
+                         "入力欄の一時記憶と Mozc の履歴は残ります。"),
+            QMessageBox::Ok | QMessageBox::Cancel,
+            QMessageBox::Cancel) != QMessageBox::Ok) return;
+    if (!client_->CheckVersionOrRestartServer() ||
+        !client_->ClearLinuxProfileFeedback()) {
+      QMessageBox::critical(
+          this, windowTitle(),
+          StatusUiText("Could not confirm deletion of saved AI feedback.",
+                       "保存した補正と手動ブロックの消去を確認できませんでした。"));
+    }
+  });
+  zenzLearningIndependenceNoticeLabel->setText(StatusUiText(
+      "Manage AI correction learning and storage under Advanced.",
+      "AI 補正の学習と保存は詳細設定で変更できます。"));
+  zenzFeedbackRecordingCheckBox->setText(StatusUiText(
+      "Record accepted and rejected corrections", "補正の採用・却下を記録する"));
+  zenzFeedbackRecordingCheckBox->setToolTip(StatusUiText(
+      "Manual blocks work even when automatic recording is off. When all "
+      "128 slots are in use, AI corrections and promotion are limited to "
+      "readings, contexts and spellings already recorded together.",
+      "自動記録がオフでも手動ブロックを利用できます。記録が128組に達すると、"
+      "AI 補正と候補の優先表示は、記録済みの読み・文脈の種類・表記の組に限ります。"));
+  zenzFeedbackUseLabel->setWordWrap(true);
+  zenzFeedbackUseLabel->setText(StatusUiText(
+      "Field memory is erased on focus change, private input or disabling. "
+      "Saving shares readings, corrections, context categories and counts "
+      "as plain text in your local profile (128 pairs). Turning saving off "
+      "keeps the file. Clear it separately. Mozc history is independent.",
+      "入力欄のみの場合、欄の移動・機密入力・設定オフで消去します。"
+      "共有する場合、読み・補正結果・文脈の分類・集計値を端末内のプロファイルに"
+      "平文で保存します（128組まで）。オフにしてもファイルは残るため、"
+      "不要な場合は消去してください。Mozc の変換履歴とは別です。"));
+  zenzFeedbackDataLabel->setText(StatusUiText(
+      "All input sessions", "すべての入力セッション"));
+  editZenzFeedbackButton->setText(StatusUiText(
+      "Clear temporary feedback…", "補正の一時記憶を消去…"));
+  editZenzFeedbackButton->setToolTip(StatusUiText(
+      "Clear accepted and rejected corrections and manual blocks.",
+      "補正の採用・却下と手動ブロックを消去します。"));
+  connect(linux_session_feedback_, &QCheckBox::toggled, this, [this](bool on) {
+    if (on) linux_profile_feedback_->setChecked(false);
+    UpdateZenzFeedbackControls();
+  });
+  connect(linux_profile_feedback_, &QCheckBox::toggled, this, [this](bool on) {
+    if (on) linux_session_feedback_->setChecked(false);
+    UpdateZenzFeedbackControls();
+  });
+#endif
   QObject::connect(editZenzFeedbackButton, SIGNAL(clicked()), this,
                    SLOT(EditZenzFeedback()));
   QObject::connect(editUserDictionaryButton, SIGNAL(clicked()), this,
@@ -839,7 +1083,9 @@ ConfigDialog::ConfigDialog()
   });
   QObject::connect(inspectDictionaryCostButton, SIGNAL(clicked()), this,
                    SLOT(InspectDictionaryCosts()));
-#if !defined(_WIN32) && !(defined(__APPLE__) && TARGET_OS_OSX)
+#if !defined(_WIN32) && !(defined(__APPLE__) && TARGET_OS_OSX) && \
+    !(defined(__linux__) && !defined(__ANDROID__) && \
+    !defined(OS_CHROMEOS) && !defined(GOOGLE_JAPANESE_INPUT_BUILD))
   // Hide the inspector on platforms without a dedicated query transport.
   inspectDictionaryCostButton->setVisible(false);
   dictionaryCostHeader->setVisible(false);
@@ -1215,7 +1461,7 @@ bool ConfigDialog::Update() {
 
   config::Config config;
   ConvertToProto(&config);
-#if defined(_WIN32) || (defined(__APPLE__) && TARGET_OS_OSX)
+#ifdef MOZKEY_NAGAMOCHI_SETTINGS
   if (!session::NagamochiHistory::IsValidReferenceText(
           config.nagamochi_reference_text())) {
     configDialogTabWidget->setCurrentWidget(inputsupport_tab);
@@ -1529,15 +1775,17 @@ constexpr uint32_t kMaxZenzAutoBlockMinimumRejectPercentage = 100;
 
 constexpr uint32_t kDefaultInputPreeditTextColor = 0xff5000;
 constexpr uint32_t kDefaultInputPreeditBackgroundColor = 0xffffcc;
-constexpr uint32_t kDefaultInputPreeditUnderlineColor = 0x30dcc8;
 
 constexpr uint32_t kDefaultTargetPreeditTextColor = 0x000000;
 constexpr uint32_t kDefaultTargetPreeditBackgroundColor = 0xddeeff;
-constexpr uint32_t kDefaultTargetPreeditUnderlineColor = 0xc1a5ab;
 
 constexpr uint32_t kDefaultZenzPreeditTextColor = 0x000000;
 constexpr uint32_t kDefaultZenzPreeditBackgroundColor = 0xddeeff;
+#if !defined(__linux__) || defined(__ANDROID__)
+constexpr uint32_t kDefaultInputPreeditUnderlineColor = 0x30dcc8;
+constexpr uint32_t kDefaultTargetPreeditUnderlineColor = 0xc1a5ab;
 constexpr uint32_t kDefaultZenzPreeditUnderlineColor = 0xc4dc6c;
+#endif
 
 const config::Config::WindowsModeIndicatorCustomStyle&
 GetDefaultModeIndicatorCustomStyle() {
@@ -1637,7 +1885,6 @@ QComboBox* FindComboBox(const QObject* parent, const char* name) {
 QSpinBox* FindSpinBox(const QObject* parent, const char* name) {
   return parent->findChild<QSpinBox*>(QString::fromLatin1(name));
 }
-QString StatusUiText(const char* english, const char* japanese);
 
 QString TrConfigDialog(const char* source) {
   return QCoreApplication::translate("ConfigDialog", source);
@@ -3158,7 +3405,14 @@ void SetComboboxForPreeditMethod(const config::Config &config,
 
 void GetComboboxForPreeditMethod(const QComboBox *combobox,
                                  config::Config *config) {
-  int index = combobox->currentIndex();
+  const int index = combobox->currentIndex();
+#if defined(__linux__) && !defined(__ANDROID__)
+  // The Romaji key is an independent preference on Linux.
+  if (config::Config::PreeditMethod_IsValid(index) &&
+      index != config->preedit_method()) {
+    config->set_preedit_method(static_cast<config::Config_PreeditMethod>(index));
+  }
+#else
   if (index >= kPreeditMethodSize) {
     // |use_keyboard_to_change_preedit_method| should be true and
     // |index| should be adjusted to smaller than kPreeditMethodSize.
@@ -3170,6 +3424,7 @@ void GetComboboxForPreeditMethod(const QComboBox *combobox,
         static_cast<config::Config_PreeditMethod>(index));
     config->set_use_keyboard_to_change_preedit_method(false);
   }
+#endif
 }
 #ifdef _WIN32
 
@@ -4103,34 +4358,11 @@ class ConversionStatusPreviewWidget final : public QWidget {
         StatusUiText("Reading", "入力中"), QStringLiteral("Mozc"),
         StatusUiText("AI processing", "AI 処理中"),
         StatusUiText("AI applied", "AI 適用済み")};
-    const char* words[4] = {"入力中", "Mozc", "AI…", "AI"};
-    const char* symbols[4] = {"あ", "M", "…", "A"};
     using DisplayStatus = renderer::ConversionDisplayStatus;
     constexpr DisplayStatus statuses[4] = {
         DisplayStatus::kReading, DisplayStatus::kMozc,
         DisplayStatus::kZenzPending, DisplayStatus::kZenz};
-    const auto shape = style_.shape();
-    const auto mode = shape == config::Config::CONVERSION_STATUS_CIRCLE &&
-                              style_.label() == config::Config::CONVERSION_STATUS_FULL_LABEL
-                          ? config::Config::CONVERSION_STATUS_SYMBOL : style_.label();
-    QFont label_font = font();
-    if (!style_.font_family().empty()) {
-      label_font.setFamily(QString::fromStdString(style_.font_family()));
-    }
-    label_font.setPointSize(std::clamp(static_cast<int>(style_.font_size()), 8, 24));
-    label_font.setWeight(QFont::Medium);
-    const QFontMetrics metrics(label_font);
-    const int h = std::clamp(static_cast<int>(style_.height()), 12, 100);
-    const int stroke = std::clamp(static_cast<int>(style_.border_width()), 0, 5);
-    const int rgb_text = static_cast<int>(style_.text_color());
-    const QColor foreground((rgb_text >> 16) & 255, (rgb_text >> 8) & 255,
-                            rgb_text & 255);
-    const int shadow_size = std::clamp(static_cast<int>(style_.shadow_size()), 0, 15);
-    const int shadow_alpha = std::clamp(static_cast<int>(style_.shadow_opacity_percent()), 0, 100);
-    const double angle = style_.shadow_angle_degrees() * 3.141592653589793 / 180.0;
-    const double distance = style_.shadow_distance();
-    const QPointF shadow_shift(std::cos(angle) * distance,
-                               std::sin(angle) * distance);
+    const bool japanese = QLocale::system().language() == QLocale::Japanese;
     for (int state = 0; state < 4; ++state) {
       const int col = state % columns;
       const int row = state / columns;
@@ -4144,71 +4376,16 @@ class ConversionStatusPreviewWidget final : public QWidget {
       p.setPen(palette().color(QPalette::Text));
       p.drawText(QRectF(cell.left() + 3, cell.top() + 2, cell.width() - 6, 18),
                  Qt::AlignHCenter | Qt::AlignVCenter, labels[state]);
-      const QString title = mode == config::Config::CONVERSION_STATUS_COLOR_ONLY
-          ? QString() : QString::fromUtf8(
-                mode == config::Config::CONVERSION_STATUS_SYMBOL ? symbols[state] : words[state]);
-      int w = std::clamp(renderer::ConversionStatusHorizontalMinimumWidth(
-                             statuses[state], style_), 12, 240);
-      if (shape == config::Config::CONVERSION_STATUS_CIRCLE) {
-        w = h;
-      } else if (!title.isEmpty()) {
-        w = std::max(w, metrics.horizontalAdvance(title) + 28);
-      }
-      // Scale only when a user-selected chip exceeds its cell.  This keeps
-      // four large custom labels visible instead of clipping them.
-      const double zoom = std::min({1.0,
-          (cell.width() - 14) / (w + shadow_size + std::abs(shadow_shift.x()) + 2.0),
-          (cell.height() - 30) / (h + shadow_size + std::abs(shadow_shift.y()) + 2.0)});
-      p.translate(cell.center().x(), cell.top() + cell.height() / 2 + 10);
-      p.scale(std::max(0.1, zoom), std::max(0.1, zoom));
-      QRectF chip(-w / 2.0, -h / 2.0, w, h);
-      const int radius = shape == config::Config::CONVERSION_STATUS_CIRCLE ||
-                                 shape == config::Config::CONVERSION_STATUS_PILL
-          ? h / 2 : std::clamp(static_cast<int>(style_.corner_radius()), 0, h / 2);
-      if (shadow_size > 0 && shadow_alpha > 0) {
-        for (int i = shadow_size; i > 0; --i) {
-          QColor shadow(0, 0, 0,
-              std::clamp(shadow_alpha * (shadow_size - i + 1) /
-                        (shadow_size * 2), 0, 80));
-          p.setPen(Qt::NoPen);
-          p.setBrush(shadow);
-          p.drawRoundedRect(chip.adjusted(-i / 2.0, -i / 2.0,
-                                          i / 2.0, i / 2.0).translated(shadow_shift),
-                            radius + i / 2.0, radius + i / 2.0);
-        }
-      }
-      p.save();
-      p.setOpacity(std::clamp(style_.opacity_percent(), 20u, 100u) / 100.0);
-      const uint32_t rgb = renderer::ConversionStatusColor(statuses[state], style_);
-      const QColor base((rgb >> 16) & 255, (rgb >> 8) & 255, rgb & 255);
-      QLinearGradient gradient(chip.topLeft(), chip.bottomLeft());
-      gradient.setColorAt(0, base.lighter(113));
-      gradient.setColorAt(1, base);
-      p.setBrush(gradient);
-      if (stroke > 0) {
-        const uint32_t border = style_.border_color();
-        p.setPen(QPen(QColor((border >> 16) & 255, (border >> 8) & 255,
-                             border & 255), stroke));
-      } else {
-        p.setPen(Qt::NoPen);
-      }
-      p.drawRoundedRect(chip, radius, radius);
-      if (!title.isEmpty()) {
-        QRectF label_rect = chip;
-        if (shape != config::Config::CONVERSION_STATUS_CIRCLE &&
-            mode == config::Config::CONVERSION_STATUS_FULL_LABEL) {
-          p.setPen(Qt::NoPen);
-          QColor dot = foreground;
-          dot.setAlpha(215);
-          p.setBrush(dot);
-          p.drawEllipse(QPointF(chip.left() + 12, chip.center().y()), 2.5, 2.5);
-          label_rect.adjust(17, 0, -3, 0);
-        }
-        p.setPen(foreground);
-        p.setFont(label_font);
-        p.drawText(label_rect, Qt::AlignCenter, title);
-      }
-      p.restore();
+      const renderer::QtConversionBadge badge(style_, statuses[state], font(),
+                                               false, japanese);
+      const QRect ink = badge.bounds();
+      const double zoom = std::clamp(std::min((cell.width() - 14) / ink.width(),
+                                               (cell.height() - 30) / ink.height()),
+                                     0.1, 1.0);
+      p.translate(cell.center().x(), cell.center().y() + 10);
+      p.scale(zoom, zoom);
+      p.translate(-QRectF(ink).center());
+      badge.Draw(p);
       p.restore();
     }
   }
@@ -5010,7 +5187,7 @@ class RendererWindowAppearancePreview final : public QWidget {
 void ConfigDialog::UpdateConversionStatusPreview() {
   if (!conversion_status_preview_) return;
   config::Config config;
-  ConvertRendererAppearanceToProto(&config);
+  ReadConversionStatus(&config);
   const auto& style = config.conversion_status_indicator_style();
   auto* preview = static_cast<ConversionStatusPreviewWidget*>(conversion_status_preview_);
   preview->Configure(style);
@@ -5031,6 +5208,484 @@ void ConfigDialog::UpdateConversionStatusPreview() {
   }
 }
 
+QWidget* ConfigDialog::CreateConversionStatusEditor(QWidget* parent) {
+  // A self-contained editor: it never depends on the ruby-visibility checkbox.
+  auto* status_group = new QFrame(parent);
+  status_group->setObjectName(QStringLiteral("conversionStatusAppearanceGroupBox"));
+  status_group->setFrameShape(QFrame::NoFrame);
+  status_group->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+  auto* status_root = new QVBoxLayout(status_group);
+  status_root->setContentsMargins(0, 18, 0, 9);
+  status_root->setSpacing(9);
+
+  // Match the existing Input mode indicator section, including its header
+  // baseline and horizontal separator instead of a one-off bold heading.
+  auto* header_widget = new QWidget(status_group);
+  auto* header = new QHBoxLayout(header_widget);
+  header->setContentsMargins(9, 9, 9, 9);
+  header->setSpacing(0);
+  auto* status_heading = new QLabel(
+      StatusUiText("Conversion status indicator", "変換状態インジケータ"),
+      header_widget);
+  status_heading->setObjectName(QStringLiteral("conversionStatusHeaderLabel"));
+  header->addWidget(status_heading, 0, Qt::AlignVCenter);
+  header->addSpacing(8);
+  auto* header_line = new QFrame(header_widget);
+  header_line->setObjectName(QStringLiteral("conversionStatusHeaderLine"));
+  header_line->setFrameShape(QFrame::HLine);
+  header_line->setFrameShadow(QFrame::Sunken);
+  header->addWidget(header_line, 1, Qt::AlignVCenter);
+  status_root->addWidget(header_widget);
+
+  auto* enabled = new QCheckBox(
+      StatusUiText("Show near composition", "未確定文字の近くに表示する"),
+      status_group);
+  enabled->setObjectName(QStringLiteral("conversionStatusEnabledCheckBox"));
+  auto* enabled_row = new QWidget(status_group);
+  auto* enabled_layout = new QHBoxLayout(enabled_row);
+  enabled_layout->setContentsMargins(24, 0, 12, 0);
+  enabled_layout->addWidget(enabled);
+  status_root->addWidget(enabled_row);
+#if defined(__linux__) && !defined(__ANDROID__)
+  auto* status_hint = new QLabel(StatusUiText(
+      "Appearance settings apply to the Mozkey window in IBus. Native IBus and "
+      "Fcitx5 panels use text and cannot display a color-only indicator.",
+      "外観設定は IBus の Mozkey ウィンドウに適用されます。IBus 標準パネルと "
+      "Fcitx5 では文字で表示し、「色のみ」の場合は表示しません。"), status_group);
+  status_hint->setWordWrap(true);
+  status_hint->setContentsMargins(24, 0, 12, 0);
+  status_root->addWidget(status_hint);
+#endif
+
+  // The preview remains visible when the production overlay is disabled,
+  // while the related appearance controls become unavailable for editing.
+  auto* preview_section = new QFrame(status_group);
+  auto* preview_layout = new QVBoxLayout(preview_section);
+  preview_layout->setContentsMargins(16, 0, 16, 0);
+  preview_layout->setSpacing(6);
+  auto* preview_title = new QLabel(
+      StatusUiText("Live preview", "プレビュー"), preview_section);
+  preview_title->setContentsMargins(8, 0, 0, 0);
+  preview_layout->addWidget(preview_title);
+  auto* preview_widget = new ConversionStatusPreviewWidget(preview_section);
+  preview_widget->setObjectName(QStringLiteral("conversionStatusLivePreview"));
+  conversion_status_preview_ = preview_widget;
+  preview_layout->addWidget(preview_widget);
+  status_root->addWidget(preview_section);
+
+  QComboBox* preset_combo = nullptr;
+  QPushButton* preset_button = nullptr;
+  auto make_section = [&](const QString& title, bool is_basic = false) -> QGridLayout* {
+    auto* section = new QFrame(status_group);
+    // The preview and visibility toggle stay usable; style edits do not.
+    // The checked state is restored from config after this UI is constructed.
+    section->setEnabled(enabled->isChecked());
+    QObject::connect(enabled, &QCheckBox::toggled,
+                     section, &QWidget::setEnabled);
+    auto* layout = new QVBoxLayout(section);
+    // Match the small gaps above the preedit color subsections.
+    // Basic follows the preview directly; subsequent subsections get 8 px
+    // more breathing room without enlarging their internal controls.
+    layout->setContentsMargins(0, is_basic ? 2 : 10, 0, 0);
+    layout->setSpacing(5);
+    auto* section_header = new QHBoxLayout;
+    section_header->setContentsMargins(24, 0, 16, 0);
+    section_header->setSpacing(9);
+    auto* name = new QLabel(title, section);
+    section_header->addWidget(name);
+    if (is_basic) {
+      preset_combo = new QComboBox(section);
+      preset_combo->setObjectName(QStringLiteral("conversionStatusPresetComboBox"));
+      preset_combo->addItem(StatusUiText("Custom", "カスタム"), -1);
+      preset_combo->addItem(StatusUiText("Standard", "標準"), 0);
+      preset_combo->addItem(StatusUiText("Minimal", "ミニマル"), 1);
+      preset_combo->addItem(StatusUiText("Detailed", "詳細"), 2);
+      preset_combo->setMinimumWidth(114);
+      preset_combo->setToolTip(StatusUiText("Select a preset, then apply it.",
+                                            "プリセットを選び、適用ボタンを押してください。"));
+      preset_button = new QPushButton(
+          StatusUiText("Apply", "適用"), section);
+      preset_button->setObjectName(QStringLiteral("conversionStatusApplyPresetButton"));
+      preset_button->setEnabled(false);
+      preset_button->setToolTip(StatusUiText("Apply only the indicator style preset.",
+                                              "変換状態インジケータの外観だけを変更します。"));
+      section_header->addWidget(
+          new QLabel(StatusUiText("Preset", "プリセット"), section));
+      section_header->addWidget(preset_combo);
+      section_header->addWidget(preset_button);
+      QObject::connect(preset_combo,
+                       QOverload<int>::of(&QComboBox::currentIndexChanged),
+                       preset_button, [preset_combo, preset_button](int) {
+                         preset_button->setEnabled(preset_combo->currentData().toInt() >= 0);
+                       });
+    }
+    section_header->addStretch();
+    layout->addLayout(section_header);
+    auto* grid = new QGridLayout;
+    grid->setContentsMargins(24, 3, 16, 3);
+    grid->setHorizontalSpacing(9);
+    grid->setVerticalSpacing(7);
+    layout->addLayout(grid);
+    status_root->addWidget(section);
+    return grid;
+  };
+  auto add_combo = [&](QGridLayout* grid, int row, int column,
+                       const QString& label, const char* id) {
+    auto* widget = new QComboBox(status_group);
+    widget->setObjectName(QString::fromLatin1(id));
+    widget->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+    grid->addWidget(new QLabel(label, status_group), row, column * 2);
+    grid->addWidget(widget, row, column * 2 + 1);
+    QObject::connect(widget, QOverload<int>::of(&QComboBox::currentIndexChanged),
+                     this, [this](int) {
+                       UpdateConversionStatusPreview();
+                       EnableApplyButton();
+                     });
+    return widget;
+  };
+  auto add_spin = [&](QGridLayout* grid, int row, int column,
+                      const QString& label, const char* id,
+                      int min, int max, int def, const QString& suffix) {
+    auto* spin = new QSpinBox(status_group);
+    spin->setObjectName(QString::fromLatin1(id));
+    spin->setRange(min, max);
+    spin->setValue(def);
+    spin->setSuffix(suffix);
+    spin->setMinimumWidth(88);
+    spin->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+    grid->addWidget(new QLabel(label, status_group), row, column * 2);
+    grid->addWidget(spin, row, column * 2 + 1);
+    QObject::connect(spin, QOverload<int>::of(&QSpinBox::valueChanged),
+                     this, [this](int) {
+                       UpdateConversionStatusPreview();
+                       EnableApplyButton();
+                     });
+    return spin;
+  };
+
+  auto* basic = make_section(StatusUiText("Basic", "基本"), true);
+  auto* shape = add_combo(basic, 0, 0, StatusUiText("Shape", "形状"),
+                          "conversionStatusShapeComboBox");
+  shape->addItem(StatusUiText("Capsule", "カプセル"),
+                 static_cast<int>(config::Config::CONVERSION_STATUS_PILL));
+  shape->addItem(StatusUiText("Circle", "円形"),
+                 static_cast<int>(config::Config::CONVERSION_STATUS_CIRCLE));
+  shape->addItem(StatusUiText("Rounded rectangle", "角丸四角形"),
+                 static_cast<int>(config::Config::CONVERSION_STATUS_ROUNDED_RECT));
+  auto* label = add_combo(basic, 0, 1, StatusUiText("Label", "ラベル"),
+                          "conversionStatusLabelComboBox");
+  label->addItem(StatusUiText("Name", "名称を表示"),
+                 static_cast<int>(config::Config::CONVERSION_STATUS_FULL_LABEL));
+  label->addItem(StatusUiText("Symbol", "記号のみ"),
+                 static_cast<int>(config::Config::CONVERSION_STATUS_SYMBOL));
+  label->addItem(StatusUiText("Color only", "色のみ"),
+                 static_cast<int>(config::Config::CONVERSION_STATUS_COLOR_ONLY));
+  auto* placement = add_combo(basic, 1, 0,
+                              StatusUiText("Position", "表示位置"),
+                              "conversionStatusPlacementComboBox");
+  placement->addItem(StatusUiText("Automatic", "自動（重なりを回避）"),
+                     static_cast<int>(config::Config::CONVERSION_STATUS_AUTO));
+#if defined(__linux__) && !defined(__ANDROID__)
+  placement->addItem(StatusUiText("Beside ruby or text", "ルビまたは未確定文字の横"),
+                     static_cast<int>(config::Config::CONVERSION_STATUS_RUBY_SIDE));
+  placement->addItem(StatusUiText("Outside ruby or text", "ルビまたは未確定文字の外側"),
+                     static_cast<int>(config::Config::CONVERSION_STATUS_RUBY_ABOVE));
+#else
+  placement->addItem(StatusUiText("Beside ruby", "ルビの横"),
+                     static_cast<int>(config::Config::CONVERSION_STATUS_RUBY_SIDE));
+  placement->addItem(StatusUiText("Above ruby", "ルビの上"),
+                     static_cast<int>(config::Config::CONVERSION_STATUS_RUBY_ABOVE));
+#endif
+  placement->addItem(StatusUiText("Above text", "未確定文字の上"),
+                     static_cast<int>(config::Config::CONVERSION_STATUS_PREEDIT_ABOVE));
+  placement->addItem(StatusUiText("Below text", "未確定文字の下"),
+                     static_cast<int>(config::Config::CONVERSION_STATUS_PREEDIT_BELOW));
+  placement->setToolTip(StatusUiText(
+      "Fixed positions stay on the selected side. If no non-overlapping "
+      "position exists, the indicator is hidden.",
+      "位置を指定した場合、別の方向には移動しません。空きがなければ非表示になります。"));
+  auto* status_font = add_combo(basic, 1, 1,
+                                StatusUiText("Font", "フォント"),
+                                "conversionStatusFontComboBox");
+  status_font->clear();
+  status_font->addItem(StatusUiText("System default", "既定（OS標準）"), QString());
+  QFontDatabase font_database;
+  for (const QString& family : font_database.families()) {
+    if (!family.startsWith(QLatin1Char('@'))) {
+      status_font->addItem(family, family);
+    }
+  }
+  status_font->setToolTip(StatusUiText("Default uses the system font.",
+                                      "既定ではOSの標準フォントを使用します。"));
+  basic->setColumnStretch(1, 1);
+  basic->setColumnStretch(3, 1);
+
+  auto* colors = make_section(StatusUiText("Status colors", "状態別の色"));
+  const struct { const char* english; const char* japanese;
+                 const char* id; uint32_t rgb; } color_items[] = {
+      {"Mozc", "Mozc", "conversionStatusMozcColorButton", 0x586b85},
+      {"AI processing", "AI 処理中", "conversionStatusPendingColorButton", 0x847438},
+      {"AI applied", "AI 適用済み", "conversionStatusZenzColorButton", 0x338d85},
+      {"Reading", "入力中", "conversionStatusReadingColorButton", 0x747d8c},
+      {"Text", "文字", "conversionStatusTextColorButton", 0xffffff},
+      {"Border", "枠線", "conversionStatusBorderColorButton", 0x354357},
+  };
+  for (int i = 0; i < 6; ++i) {
+    const int row = i / 2;
+    const int col = (i % 2) * 2;
+    auto* button = new QPushButton(status_group);
+    button->setObjectName(QString::fromLatin1(color_items[i].id));
+    button->setFixedWidth(96);
+    button->setMinimumHeight(26);
+    SetColorButton(button, color_items[i].rgb);
+    colors->addWidget(new QLabel(StatusUiText(color_items[i].english,
+                                              color_items[i].japanese),
+                                 status_group), row, col);
+    colors->addWidget(button, row, col + 1, Qt::AlignLeft);
+    QObject::connect(button, SIGNAL(clicked()), this,
+                     SLOT(SelectRendererAppearanceColor()));
+  }
+  colors->setColumnStretch(1, 1);
+  colors->setColumnStretch(3, 1);
+
+  auto* geometry = make_section(StatusUiText("Size and appearance", "サイズと外観"));
+  add_spin(geometry, 0, 0, StatusUiText("Minimum width", "最小幅"),
+           "conversionStatusWidthSpinBox", 12, 240, 58, QStringLiteral(" px"));
+  add_spin(geometry, 0, 1, StatusUiText("Height", "高さ"),
+           "conversionStatusHeightSpinBox", 12, 100, 24, QStringLiteral(" px"));
+  add_spin(geometry, 1, 0, StatusUiText("Font size", "文字サイズ"),
+           "conversionStatusFontSizeSpinBox", 8, 24, 12, QStringLiteral(" pt"));
+  add_spin(geometry, 1, 1, StatusUiText("Opacity", "透明度"),
+           "conversionStatusOpacitySpinBox", 20, 100, 93, QStringLiteral(" %"));
+  add_spin(geometry, 2, 0, StatusUiText("Corner radius", "角丸"),
+           "conversionStatusCornerSpinBox", 0, 50, 7, QStringLiteral(" px"));
+  add_spin(geometry, 2, 1, StatusUiText("Border width", "枠線の太さ"),
+           "conversionStatusBorderWidthSpinBox", 0, 5, 0, QStringLiteral(" px"));
+  geometry->setColumnStretch(1, 1);
+  geometry->setColumnStretch(3, 1);
+
+  auto* detail = make_section(StatusUiText("Shadow and placement", "影と位置の微調整"));
+  add_spin(detail, 0, 0, StatusUiText("Shadow blur", "影のぼかし"),
+           "conversionStatusShadowSizeSpinBox", 0, 24, 3, QStringLiteral(" px"));
+  add_spin(detail, 0, 1, StatusUiText("Shadow opacity", "影の濃さ"),
+           "conversionStatusShadowOpacitySpinBox", 0, 100, 12, QStringLiteral(" %"));
+  add_spin(detail, 1, 0, StatusUiText("Shadow angle", "影の方向"),
+           "conversionStatusShadowAngleSpinBox", 0, 359, 45, QStringLiteral(" °"));
+  add_spin(detail, 1, 1, StatusUiText("Shadow distance", "影の距離"),
+           "conversionStatusShadowDistanceSpinBox", 0, 24, 2, QStringLiteral(" px"));
+  add_spin(detail, 2, 0, StatusUiText("Horizontal offset", "水平方向の補正"),
+           "conversionStatusOffsetXSpinBox", -100, 100, 0, QStringLiteral(" px"));
+  add_spin(detail, 2, 1, StatusUiText("Vertical offset", "垂直方向の補正"),
+           "conversionStatusOffsetYSpinBox", -100, 100, 0, QStringLiteral(" px"));
+  add_spin(detail, 3, 0, StatusUiText("Spacing", "文字との間隔"),
+           "conversionStatusGapSpinBox", 0, 60, 5, QStringLiteral(" px"));
+  detail->setColumnStretch(1, 1);
+  detail->setColumnStretch(3, 1);
+
+  QObject::connect(enabled, &QCheckBox::toggled, this, [this](bool) {
+    UpdateConversionStatusPreview();
+    EnableApplyButton();
+  });
+  QObject::connect(preset_button, &QPushButton::clicked, this,
+                   [this, preset_combo]() {
+    const int preset = preset_combo->currentData().toInt();
+    if (preset < 0 || preset > 2) return;
+    const auto style = ConversionStatusPreset(preset);
+    auto set_spin = [this](const char* id, int value) {
+      if (QSpinBox* spin = FindSpinBox(this, id)) spin->setValue(value);
+    };
+    auto set_color = [this](const char* id, uint32_t rgb) {
+      SetColorButton(findChild<QPushButton*>(id), rgb);
+    };
+    SetComboCurrentData(FindComboBox(this, "conversionStatusShapeComboBox"),
+                        static_cast<int>(style.shape()));
+    SetComboCurrentData(FindComboBox(this, "conversionStatusLabelComboBox"),
+                        static_cast<int>(style.label()));
+    SetComboCurrentData(FindComboBox(this, "conversionStatusPlacementComboBox"),
+                        static_cast<int>(style.placement()));
+    SetComboBoxCurrentFontNameOrAdd(
+        FindComboBox(this, "conversionStatusFontComboBox"),
+        QString::fromStdString(style.font_family()));
+    set_spin("conversionStatusWidthSpinBox", style.width());
+    set_spin("conversionStatusHeightSpinBox", style.height());
+    set_spin("conversionStatusFontSizeSpinBox", style.font_size());
+    set_spin("conversionStatusCornerSpinBox", style.corner_radius());
+    set_spin("conversionStatusBorderWidthSpinBox", style.border_width());
+    set_spin("conversionStatusOpacitySpinBox", style.opacity_percent());
+    set_spin("conversionStatusShadowSizeSpinBox", style.shadow_size());
+    set_spin("conversionStatusShadowOpacitySpinBox", style.shadow_opacity_percent());
+    set_spin("conversionStatusShadowAngleSpinBox", style.shadow_angle_degrees());
+    set_spin("conversionStatusShadowDistanceSpinBox", style.shadow_distance());
+    set_spin("conversionStatusOffsetXSpinBox", style.offset_x());
+    set_spin("conversionStatusOffsetYSpinBox", style.offset_y());
+    set_spin("conversionStatusGapSpinBox", style.gap());
+    set_color("conversionStatusMozcColorButton", style.mozc_color());
+    set_color("conversionStatusPendingColorButton", style.zenz_pending_color());
+    set_color("conversionStatusZenzColorButton", style.zenz_color());
+    set_color("conversionStatusReadingColorButton", style.reading_color());
+    set_color("conversionStatusTextColorButton", style.text_color());
+    set_color("conversionStatusBorderColorButton", style.border_color());
+    UpdateConversionStatusPreview();
+    EnableApplyButton();
+  });
+  UpdateConversionStatusPreview();
+  return status_group;
+}
+
+#if defined(__linux__) && !defined(__ANDROID__)
+LinuxRubyEditor::LinuxRubyEditor(QWidget* parent, const QString& help,
+                                 const std::function<void()>& changed)
+    : QWidget(parent) {
+  using C = config::Config;
+  auto* layout = new QVBoxLayout(this);
+  layout->setContentsMargins(0, 0, 0, 0);
+  enabled_ = new QCheckBox(StatusUiText(
+      "Also show the live reading in a separate window (IBus, Mozkey Qt)",
+      "ライブ変換の読みを別窓にも表示（IBus・Mozkey Qt）"), this);
+  enabled_->setObjectName(QStringLiteral("linuxIbusRubyWindowCheckBox"));
+  enabled_->setToolTip(help);
+  layout->addWidget(enabled_);
+  auto* panel = new QWidget(this);
+  layout->addWidget(panel);
+  auto* grid = new QGridLayout(panel);
+  grid->setContentsMargins(0, 0, 0, 0);
+  fixed_ = new QCheckBox(StatusUiText(
+      "Fix the reading window on the current screen",
+      "使用中の画面内に読みを固定する"), panel);
+  fixed_->setObjectName(QStringLiteral("linuxRubyFixedCheckBox"));
+  grid->addWidget(fixed_, 0, 0, 1, 4);
+  const auto add = [grid, panel](QWidget* widget, int row, int col,
+                                  const QString& label, const char* name) {
+    widget->setObjectName(QString::fromLatin1(name));
+    auto* caption = new QLabel(label, panel);
+    caption->setBuddy(widget);
+    grid->addWidget(caption, row, col);
+    grid->addWidget(widget, row + 1, col);
+  };
+  font_ = new QComboBox(panel);
+  InitializeCandidateRubyFontComboBox(font_);
+  font_->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
+  font_->setMinimumContentsLength(8);
+  add(font_, 1, 0, StatusUiText("Font family", "フォント"), "linuxRubyFont");
+  weight_ = new QComboBox(panel);
+  InitializeRendererFontWeightComboBox(weight_);
+  add(weight_, 1, 1, StatusUiText("Font weight", "太さ"), "linuxRubyWeight");
+  for (auto* combo : {font_, weight_}) {
+    connect(combo, QOverload<int>::of(&QComboBox::currentIndexChanged),
+            this, changed);
+  }
+  auto field = [&](int row, int col, const char* name, const QString& label,
+                   int min, int max, const QString& suffix, auto get, auto set) {
+    auto* spin = new QSpinBox(panel);
+    spin->setRange(min, max);
+    spin->setSuffix(suffix);
+    add(spin, row, col, label, name);
+    fields_.push_back({spin, get, set});
+    connect(spin, &QSpinBox::valueChanged, this, changed);
+    return spin;
+  };
+  const QString pct = QStringLiteral("%");
+  const QString px = QStringLiteral(" px");
+  field(1, 2, "linuxRubySize", StatusUiText("Size", "文字サイズ"), 80, 300, pct,
+        &C::ruby_window_size_percent, &C::set_ruby_window_size_percent);
+  field(1, 3, "linuxRubyOpacity", StatusUiText("Opacity", "不透明度"), 20, 100,
+        pct, &C::ruby_window_opacity_percent, &C::set_ruby_window_opacity_percent);
+  field(3, 0, "linuxRubyHorizontalPadding", StatusUiText("Padding X", "左右余白"),
+        0, 40, px, &C::ruby_window_horizontal_padding,
+        &C::set_ruby_window_horizontal_padding);
+  field(3, 1, "linuxRubyVerticalPadding", StatusUiText("Padding Y", "上下余白"),
+        0, 24, px, &C::ruby_window_vertical_padding,
+        &C::set_ruby_window_vertical_padding);
+  field(3, 2, "linuxRubyRadius", StatusUiText("Corner radius", "角の丸み"),
+        0, 24, px, &C::ruby_window_custom_corner_radius,
+        &C::set_ruby_window_custom_corner_radius);
+  auto* gap = field(3, 3, "linuxRubyGap", StatusUiText("Preedit gap", "本文との間隔"),
+                    0, 32, px, &C::ruby_window_composition_gap,
+                    &C::set_ruby_window_composition_gap);
+  const QString spacing = StatusUiText(
+      "Spacing uses a 150% design scale and follows text size. "
+      "Vertical writing swaps the padding axes.",
+      "余白と本文との間隔は表示倍率150%基準で、文字サイズに連動します。"
+      "縦書きでは左右と上下の余白を入れ替えます。");
+  for (const Field& f : fields_) {
+    if (f.spin == gap || f.get == &C::ruby_window_horizontal_padding ||
+        f.get == &C::ruby_window_vertical_padding) f.spin->setToolTip(spacing);
+  }
+  auto* x = field(5, 0, "linuxRubyX", StatusUiText("Center X", "中心 X"), 0, 100,
+                  pct, &C::ruby_window_fixed_x_percent,
+                  &C::set_ruby_window_fixed_x_percent);
+  auto* y = field(5, 1, "linuxRubyY", StatusUiText("Center Y", "中心 Y"), 0, 100,
+                  pct, &C::ruby_window_fixed_y_percent,
+                  &C::set_ruby_window_fixed_y_percent);
+  auto* wrap = field(5, 2, "linuxRubyWrap", StatusUiText("Wrap at", "折り返し"),
+                     10, 100, pct, &C::ruby_window_fixed_wrap_width_percent,
+                     &C::set_ruby_window_fixed_wrap_width_percent);
+  wrap->setToolTip(StatusUiText(
+      "Limit the line width or vertical column height to a share of the usable screen.",
+      "画面の使用可能な領域に対して、横書きでは行の幅を、縦書きでは列の高さを指定します。"));
+  auto placement = [gap, x, y, wrap](bool fixed) {
+    gap->setEnabled(!fixed);
+    for (auto* spin : {x, y, wrap}) spin->setEnabled(fixed);
+  };
+  connect(enabled_, &QCheckBox::toggled, panel, &QWidget::setEnabled);
+  connect(fixed_, &QCheckBox::toggled, this, placement);
+  for (auto* option : {enabled_, fixed_}) {
+    connect(option, &QCheckBox::toggled, this, changed);
+  }
+  panel->setEnabled(false);
+  placement(false);
+}
+
+uint32_t LinuxRubyEditor::Field::DisplayValue(const config::Config& config) const {
+  return std::clamp((config.*get)(), static_cast<uint32_t>(spin->minimum()),
+                    static_cast<uint32_t>(spin->maximum()));
+}
+
+static QString RubyFontFamily(const config::Config& config) {
+  return QString::fromStdString(config.has_ruby_window_font_name()
+                                    ? config.ruby_window_font_name()
+                                    : config.candidate_ruby_font_name());
+}
+
+void LinuxRubyEditor::Load(const config::Config& config) {
+  enabled_->setChecked(config.linux_ibus_ruby_window());
+  fixed_->setChecked(config.ruby_window_placement_mode() ==
+                     config::Config::RUBY_WINDOW_FIXED_SCREEN);
+  SetComboBoxCurrentFontNameOrAdd(font_, RubyFontFamily(config));
+  SetComboCurrentData(weight_, NormalizeRendererFontWeight(
+                                    config.ruby_window_font_weight()));
+  for (const Field& field : fields_) {
+    field.spin->setValue(field.DisplayValue(config));
+  }
+}
+
+void LinuxRubyEditor::Save(config::Config* config) const {
+  // Compare to the projected value. Do not materialize defaults or overwrite
+  // an imported font, custom weight or out-of-range value on unrelated Apply.
+  if (enabled_->isChecked() != config->linux_ibus_ruby_window()) {
+    config->set_linux_ibus_ruby_window(enabled_->isChecked());
+  }
+  const auto mode = fixed_->isChecked()
+                        ? config::Config::RUBY_WINDOW_FIXED_SCREEN
+                        : config::Config::RUBY_WINDOW_FOLLOW_PREEDIT;
+  if (mode != config->ruby_window_placement_mode()) {
+    config->set_ruby_window_placement_mode(mode);
+  }
+  const QString family = font_->currentData().toString();
+  if (family != RubyFontFamily(*config)) {
+    config->set_ruby_window_font_name(family.toStdString());
+  }
+  const int weight = weight_->currentData().toInt();
+  if (weight != NormalizeRendererFontWeight(config->ruby_window_font_weight())) {
+    config->set_ruby_window_font_weight(weight);
+  }
+  for (const Field& field : fields_) {
+    const uint32_t value = field.spin->value();
+    if (value != field.DisplayValue(*config)) (config->*field.set)(value);
+  }
+}
+#endif
+
 void ConfigDialog::InitializeRendererAppearanceControls() {
   // The section title, reset button, and separator are shared by all
   // desktop platforms; the editor widgets below can remain renderer-specific.
@@ -5047,8 +5702,8 @@ void ConfigDialog::InitializeRendererAppearanceControls() {
     reset_button->setMinimumHeight(24);
 #if defined(__linux__)
     reset_button->setToolTip(StatusUiText(
-        "Reset candidate and suggestion appearance (ruby is unavailable)",
-        "候補とサジェストの外観を初期化します（ルビは未対応）"));
+        "Reset Linux appearance and placement options",
+        "Linux の表示と配置の設定を初期化します"));
 #else
     reset_button->setToolTip(tr(
         "Reset candidate, suggestion, and ruby window appearance to defaults"));
@@ -5074,7 +5729,6 @@ void ConfigDialog::InitializeRendererAppearanceControls() {
   // A single scroll area for the settings belongs INSIDE each platform tab.
   // Keeping the preview OUTSIDE that area makes it visible as colors/shadows
   // are edited and avoids nested scrolling with inputAppearanceScrollArea.
-  // Ruby controls are omitted until a Linux ruby renderer actually exists.
   auto* linux_group = new QWidget(inputAppearanceTab);
   linux_group->setObjectName(QStringLiteral("linuxRendererAppearanceGroupBox"));
   auto* layout = new QVBoxLayout(linux_group);
@@ -5143,26 +5797,277 @@ void ConfigDialog::InitializeRendererAppearanceControls() {
       suggestion_page, "linuxSuggestionAppearanceEditorScrollArea",
       "linuxSuggestionAppearancePreview");
   QFormLayout* candidate_layout = candidate_editor.appearance;
+#if defined(__linux__) && !defined(__ANDROID__)
+  useModeIndicator->setParent(candidate_page);
+  useModeIndicator->setText(StatusUiText(
+      "Briefly show input mode changes in the panel",
+      "入力モードを切り替えたときにパネルに短く表示"));
+  useModeIndicator->setToolTip(StatusUiText(
+      "Display the input mode for 0.8 seconds when the panel is free. "
+      "The desktop controls panel visibility. Applies on next focus.",
+      "他の表示がないとき、入力モードをパネルに0.8秒間表示します。"
+      "パネルの表示はデスクトップ環境に依存します。次のフォーカスから反映します。"));
+  candidate_layout->addRow(useModeIndicator);
+  useModeIndicator->show();
+  use_mode_indicator_on_focus_ = new QCheckBox(StatusUiText(
+      "Also show when an input field gains focus (IBus, Fcitx 5)",
+      "入力欄にフォーカスしたときも表示（IBus・Fcitx 5）"), candidate_page);
+  use_mode_indicator_on_focus_->setObjectName(
+      QStringLiteral("useModeIndicatorOnFocus"));
+  use_mode_indicator_on_focus_->setToolTip(StatusUiText(
+      "Fcitx 5 can show this on subsequent focus changes after loading your "
+      "settings. The panel must be free and the cursor position confirmed.",
+      "Fcitx 5 では設定を取得した後の再フォーカスから表示できます。"
+      "パネルが空いていて、カーソル位置を確認できた場合に表示します。"));
+  candidate_layout->addRow(use_mode_indicator_on_focus_);
+  connect(useModeIndicator, &QCheckBox::toggled,
+          use_mode_indicator_on_focus_, &QCheckBox::setEnabled);
+  for (auto* control : {useModeIndicator, use_mode_indicator_on_focus_}) {
+    connect(control, &QCheckBox::toggled, this, [this] { EnableApplyButton(); });
+  }
+  linux_candidate_groups_ = new QCheckBox(
+      StatusUiText("Group other character forms", "「そのほかの文字種」にまとめる"),
+      candidate_page);
+  linux_candidate_groups_->setObjectName(QStringLiteral("linuxCandidateGroupingCheckBox"));
+  linux_candidate_groups_->setToolTip(StatusUiText(
+      "Selecting the group opens its choices in the same panel. "
+      "Use the arrow keys to move through the group.",
+      "変換候補の一覧でグループを選ぶと、同じ欄に文字種の候補を表示します。"
+      "矢印キーでグループ内を移動できます。"));
+  candidate_layout->addRow(StatusUiText("Character forms", "文字種の候補"),
+                            linux_candidate_groups_);
+  linux_candidate_menu_ = new QComboBox(candidate_page);
+  linux_candidate_menu_->setObjectName(QStringLiteral("linuxCandidateMenuKeyComboBox"));
+  linux_candidate_menu_->addItem(QStringLiteral("Menu"),
+                                 static_cast<int>(config::Config::MENU_KEY_ONLY));
+  linux_candidate_menu_->addItem(
+      StatusUiText("Menu or Shift+F10", "Menu または Shift+F10"),
+      static_cast<int>(config::Config::MENU_KEY_OR_SHIFT_F10));
+  linux_candidate_menu_->addItem(
+      StatusUiText("Disabled", "使用しない"),
+      static_cast<int>(config::Config::NO_CANDIDATE_MENU_KEY));
+  linux_candidate_menu_->setToolTip(StatusUiText(
+      "With an actionable candidate selected in the IBus or Fcitx 5 panel, "
+      "open the menu. R shows the reading, U the usage and S the numbered "
+      "senses. Use Home or End for the first or last page. P pins or unpins, "
+      "D removes a history entry and H hides the candidate. Esc closes the "
+      "menu. Only available actions appear.",
+      "IBus・Fcitx 5 の候補欄でメニューを開くと、R で読み、U で用例、S で語義の"
+      "番号一覧を表示します。Home で先頭、End で末尾へ移動できます。P で固定・解除、"
+      "D で履歴から削除、H で候補を非表示にします。Esc で閉じます。"
+      "選択中の候補で使える操作だけを表示します。"));
+  candidate_layout->addRow(StatusUiText("Candidate menu key", "候補メニューのキー"),
+                            linux_candidate_menu_);
+  connect(linux_candidate_menu_,
+          QOverload<int>::of(&QComboBox::currentIndexChanged), this,
+          [this] { EnableApplyButton(); });
+  linux_preedit_placement_ = new QComboBox(candidate_page);
+  linux_preedit_placement_->setObjectName(
+      QStringLiteral("linuxPreeditPlacementComboBox"));
+  linux_preedit_placement_->addItem(
+      StatusUiText("Application (default)", "アプリ内（標準）"),
+      static_cast<int>(config::Config::LINUX_PREEDIT_INLINE));
+  linux_preedit_placement_->addItem(
+      StatusUiText("Panel for reported selections", "選択範囲の通知時のみパネル"),
+      static_cast<int>(config::Config::LINUX_PREEDIT_SELECTION));
+  linux_preedit_placement_->addItem(
+      StatusUiText("Panel for all ordinary typing", "通常入力は常にパネル"),
+      static_cast<int>(config::Config::LINUX_PREEDIT_PANEL));
+  linux_preedit_placement_->setToolTip(StatusUiText(
+      "Use a visible IBus or Fcitx 5 panel. For apps that omit selection "
+      "notifications, choose all ordinary typing. Excludes private fields, "
+      "reconversion and rejected commits. Applies on next focus.",
+      "パネル表示には IBus または Fcitx 5 のパネルが必要です。選択が通知されない"
+      "アプリでは「通常入力は常にパネル」を選べます。非公開欄・再変換・確定拒否は"
+      "対象外です。次のフォーカスから反映します。"));
+  candidate_layout->addRow(
+      StatusUiText("Preedit placement (experimental)", "未確定文字の表示先（試験機能）"),
+      linux_preedit_placement_);
+  connect(linux_preedit_placement_,
+          QOverload<int>::of(&QComboBox::currentIndexChanged), this,
+          [this] { EnableApplyButton(); });
+  linux_disable_reconversion_keys_ = new QCheckBox(
+      StatusUiText("Disable reconversion keys, including the shared space key",
+                   "再変換キーを無効にする（空白との兼用キーを含む）"),
+      candidate_page);
+  linux_disable_reconversion_keys_->setObjectName(
+      QStringLiteral("linuxDisableReconversionKeysCheckBox"));
+  linux_disable_reconversion_keys_->setToolTip(StatusUiText(
+      "Ignores the entire binding, including macros, even when no text is "
+      "selected. In the standard MS-IME layout Ctrl+Shift+Space inserts a "
+      "full-width space. Conversion while "
+      "composing is unaffected.",
+      "未選択時も、再変換を含むマクロごと無効にします。標準のMS-IME設定では"
+      "Ctrl+Shift+Spaceで全角空白を入力できます。入力中の変換には影響しません。"));
+  candidate_layout->addRow(linux_disable_reconversion_keys_);
+  connect(linux_disable_reconversion_keys_, &QCheckBox::toggled, this,
+          [this] { EnableApplyButton(); });
+  auto* reconversion_notice = new QLabel(candidate_page);
+  reconversion_notice->setObjectName(QStringLiteral("linuxReconversionNotice"));
+  reconversion_notice->setWordWrap(true);
+  candidate_layout->addRow(reconversion_notice);
+  linux_reconversion_bindings_ = new QLabel(candidate_page);
+  linux_reconversion_bindings_->setObjectName(
+      QStringLiteral("linuxReconversionBindings"));
+  linux_reconversion_bindings_->setTextFormat(Qt::PlainText);
+  linux_reconversion_bindings_->setWordWrap(true);
+  candidate_layout->addRow(linux_reconversion_bindings_);
+  auto* edit_bindings = new QPushButton(
+      StatusUiText("Edit keymap…", "キー設定を編集…"), candidate_page);
+  edit_bindings->setObjectName(QStringLiteral("linuxEditReconversionBindings"));
+  edit_bindings->setAutoDefault(false);
+  candidate_layout->addRow(edit_bindings);
+  connect(edit_bindings, &QPushButton::clicked, this, &ConfigDialog::EditKeymap);
+  connect(keymapSettingComboBox, &QComboBox::currentIndexChanged, this,
+          &ConfigDialog::UpdateLinuxReconversionBindings);
+  const auto update_notice = [this, reconversion_notice] {
+    const bool disabled = linux_disable_reconversion_keys_->isChecked();
+    reconversion_notice->setText(disabled ? StatusUiText(
+        "Reconversion keys are disabled, including the shared space key. "
+        "Bind a separate space key. Conversion while typing is unaffected.",
+        "空白との兼用を含め、再変換キーは無効です。空白には専用キーを"
+        "割り当ててください。入力中の変換には影響しません。") : StatusUiText(
+        "Experimental. The selection stays in the document until commit. "
+        "The shared key never inserts a space. A visible panel and selection "
+        "reports are required. If the document changes, press Esc and reselect.",
+        "試験機能です。確定まで選択文字を本文に残し、兼用キーでは空白を"
+        "入力しません。パネル表示と選択範囲を通知するアプリが必要です。"
+        "編集時は Esc で取り消し、範囲を選択し直してください。"));
+  };
+  connect(linux_disable_reconversion_keys_, &QCheckBox::toggled, this,
+          update_notice);
+  update_notice();
+  linux_candidate_paging_ = new QComboBox(candidate_page);
+  linux_candidate_paging_->setObjectName(QStringLiteral("linuxCandidatePagingComboBox"));
+  linux_candidate_paging_->addItem(
+      StatusUiText("Continuous scrolling", "連続スクロール"), false);
+  linux_candidate_paging_->addItem(
+      StatusUiText("Fixed pages", "固定ページ"), true);
+  candidate_layout->addRow(StatusUiText("Navigation", "候補の移動方式"),
+                            linux_candidate_paging_);
+  linux_candidate_margin_ = new QSpinBox(candidate_page);
+  linux_candidate_margin_->setObjectName(QStringLiteral("linuxCandidateScrollMarginSpinBox"));
+  linux_candidate_margin_->setRange(0, 4);
+  linux_candidate_margin_->setToolTip(StatusUiText(
+      "Rows to keep visible ahead of the selection. Zero scrolls at the edge.",
+      "移動する方向に先に表示する行数です。0 行では表示範囲を越えるとスクロールします。"));
+  candidate_layout->addRow(StatusUiText("Scroll margin (rows)",
+                                         "スクロールマージン（行）"),
+                            linux_candidate_margin_);
+  connect(linux_candidate_groups_, &QCheckBox::toggled, this,
+          [this] { EnableApplyButton(); });
+  connect(linux_candidate_paging_,
+          QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this] {
+            linux_candidate_margin_->setEnabled(
+                !linux_candidate_paging_->currentData().toBool());
+            EnableApplyButton();
+          });
+  connect(linux_candidate_margin_, QOverload<int>::of(&QSpinBox::valueChanged),
+          this, [this] { EnableApplyButton(); });
+#endif
   QFormLayout* suggestion_layout = suggestion_editor.appearance;
   linux_window_tabs->addTab(candidate_page,
                       StatusUiText("Candidate window", "候補ウィンドウ"));
   linux_window_tabs->addTab(suggestion_page,
                       StatusUiText("Suggestion window", "サジェストウィンドウ"));
-  // Keep the third tab discoverable, as on Windows/macOS, but never expose
-  // controls for a renderer that Linux Qt does not implement yet.
+  // The Linux frontends share the visibility preference with the desktop
+  // renderers. The framework panel owns placement and typography.
+  showLiveConversionRubyWindow->setText(StatusUiText(
+      "Show the reading during live conversion", "ライブ変換中に読みを表示"));
+  const QString reading_help = StatusUiText(
+      "Enable readings in Live conversion. IBus and Fcitx 5 normally use "
+      "panel text. The separate window sends the reading as plain text to "
+      "the local Mozkey renderer for IBus. It requires inline input and "
+      "a reported caret. In vertical writing, readings flow from top to bottom.",
+      "ライブ変換で読みを有効にしてください。通常は IBus・Fcitx 5 の補助欄を"
+      "使います。別窓では読みを平文でローカルの Mozkey 描画プロセスに渡します。"
+      "IBus のインライン入力とカーソル位置の通知が必要です。縦書き時は読みを上から下へ表示します。");
+  showLiveConversionRubyWindow->setToolTip(reading_help);
   auto* ruby_page = new QWidget(linux_window_tabs);
   ruby_page->setObjectName(QStringLiteral("rubyWindowAppearanceTab"));
   auto* ruby_layout = new QVBoxLayout(ruby_page);
-  auto* ruby_notice = new QLabel(StatusUiText(
-      "Ruby window rendering is not implemented in Linux Qt yet. "
-      "This page has no editable settings.",
-      "Linux版のQtレンダラーでは、ルビウィンドウはまだ未実装です。"
-      "この画面では設定を変更できません。"), ruby_page);
+  auto* ruby_notice = new QLabel(reading_help, ruby_page);
   ruby_notice->setWordWrap(true);
   ruby_layout->addWidget(ruby_notice);
+#if defined(__linux__) && !defined(__ANDROID__)
+  const auto option = [this, ruby_page, ruby_layout](
+                          const char* name, const QString& label) {
+    auto* box = new QCheckBox(label, ruby_page);
+    box->setObjectName(QString::fromLatin1(name));
+    ruby_layout->addWidget(box);
+    connect(box, &QCheckBox::toggled, this, [this] { EnableApplyButton(); });
+    return box;
+  };
+  linux_focused_reading_ = option(
+      "linuxFocusedReadingCheckBox",
+      StatusUiText("Show the selected clause's reading during conversion",
+                   "変換中に選択した文節の読みを自動表示"));
+  linux_usage_preview_ = option(
+      "linuxUsagePreviewCheckBox",
+      StatusUiText("Automatically show dictionary usage for the selected candidate",
+                   "選択した候補の意味・用例を自動表示"));
+  auto* details = new QLabel(StatusUiText(
+      "These choices are independent of live conversion. When an option is "
+      "off, you can still open available details from the candidate menu.",
+      "ライブ変換中の読みとは個別に設定できます。自動表示をオフにしても、"
+      "読みや用例がある候補では候補メニューから確認できます。"), ruby_page);
+  details->setWordWrap(true);
+  ruby_layout->addWidget(details);
+  linux_reading_editor_ = new LinuxRubyEditor(
+      ruby_page, reading_help, [this] { EnableApplyButton(); });
+  ruby_layout->addWidget(linux_reading_editor_);
+#endif
   ruby_layout->addStretch();
+  auto* reading_scroll = new QScrollArea(linux_window_tabs);
+  reading_scroll->setFrameShape(QFrame::NoFrame);
+  reading_scroll->setWidgetResizable(true);
+  reading_scroll->setWidget(ruby_page);
   linux_window_tabs->addTab(
-      ruby_page, StatusUiText("Ruby window", "ルビウィンドウ"));
+      reading_scroll, StatusUiText("Reading", "読みの表示"));
+#if defined(__linux__) && !defined(__ANDROID__)
+  auto* preedit = new QWidget(linux_window_tabs);
+  preedit->setObjectName(QStringLiteral("ibusPreeditAppearanceTab"));
+  auto* preedit_colors = new QGridLayout(preedit);
+  preedit_colors->setContentsMargins(16, 16, 16, 16);
+  preedit_colors->setHorizontalSpacing(12);
+  preedit_colors->setVerticalSpacing(12);
+  // Move existing controls so Apply, Cancel and the color picker all use
+  // the same bindings as the other platforms.
+  const auto add_preedit_row = [&](int row, const QString& caption, QCheckBox* text,
+                           QPushButton* fg, QCheckBox* background,
+                           QPushButton* bg) {
+    preedit_colors->addWidget(new QLabel(caption, preedit), row, 0);
+    text->setText(StatusUiText("Text", "文字色"));
+    background->setText(StatusUiText("Background", "背景色"));
+    preedit_colors->addWidget(text, row, 1);
+    preedit_colors->addWidget(fg, row, 2);
+    preedit_colors->addWidget(background, row, 3);
+    preedit_colors->addWidget(bg, row, 4);
+  };
+  add_preedit_row(0, StatusUiText("Input", "入力中"), inputPreeditTextColorCheckBox,
+          inputPreeditTextColorButton, inputPreeditBackgroundColorCheckBox,
+          inputPreeditBackgroundColorButton);
+  add_preedit_row(1, StatusUiText("Converted", "変換対象"), targetPreeditTextColorCheckBox,
+          targetPreeditTextColorButton, targetPreeditBackgroundColorCheckBox,
+          targetPreeditBackgroundColorButton);
+  add_preedit_row(2, StatusUiText("AI live correction", "AIライブ補正"),
+          zenzPreeditTextColorCheckBox, zenzPreeditTextColorButton,
+          zenzPreeditBackgroundColorCheckBox, zenzPreeditBackgroundColorButton);
+  auto* notice = new QLabel(StatusUiText(
+      "IBus applies colors on the next focus change. Applications may ignore "
+      "them. Unchecked AI colors follow the converted text. Fcitx 5 uses "
+      "bold for live corrections where supported. The application controls underline colors.",
+      "IBusでは次に入力欄を切り替えたときに反映します。アプリによっては色を"
+      "表示できません。AIライブ補正で未指定の色は変換対象の設定に従います。"
+      "Fcitx 5では対応アプリでAIライブ補正を太字で示します。"
+      "下線の色はアプリ側で決まります。"), preedit);
+  notice->setWordWrap(true);
+  preedit_colors->addWidget(notice, 3, 0, 1, 5);
+  preedit_colors->setColumnStretch(0, 1);
+  preedit_colors->setRowStretch(4, 1);
+  linux_window_tabs->addTab(
+      preedit, StatusUiText("IBus preedit", "未確定文字（IBus）"));
+#endif
   layout->addWidget(linux_window_tabs, 1);
 
   const auto add_theme = [&](const char* object_name, bool follow_candidate) {
@@ -5457,9 +6362,15 @@ void ConfigDialog::InitializeRendererAppearanceControls() {
   description->setWordWrap(true);
   description->setContentsMargins(8, 1, 8, 0);
   layout->addWidget(description, 0);
-  // The legacy appearance scroll area contains only hidden Windows TSF
-  // controls on Linux; leave it untouched but hide it, and use the tab's
-  // available space for the fixed-preview / scrolling-editor design.
+#if defined(__linux__) && !defined(__ANDROID__)
+  auto* status_page = new QScrollArea(linux_window_tabs);
+  status_page->setObjectName(QStringLiteral("linuxConversionStatusTab"));
+  status_page->setFrameShape(QFrame::NoFrame);
+  status_page->setWidgetResizable(true);
+  status_page->setWidget(CreateConversionStatusEditor(status_page));
+  linux_window_tabs->addTab(status_page, StatusUiText("Conversion status", "変換状態"));
+#endif
+  // The remaining controls in the old scroll area are Windows-specific.
   inputAppearanceScrollArea->hide();
   inputAppearanceTabLayout->addWidget(linux_group, 1);
 
@@ -5527,312 +6438,8 @@ void ConfigDialog::InitializeRendererAppearanceControls() {
   candidateRubyFontLabel->hide();
   candidateRubyFontComboBox->hide();
 
-  // A self-contained editor: it never depends on the ruby-visibility checkbox.
-  auto* status_group = new QFrame(inputAppearanceScrollAreaWidgetContents);
-  status_group->setObjectName(QStringLiteral("conversionStatusAppearanceGroupBox"));
-  status_group->setFrameShape(QFrame::NoFrame);
-  status_group->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
-  auto* status_root = new QVBoxLayout(status_group);
-  status_root->setContentsMargins(0, 18, 0, 9);
-  status_root->setSpacing(9);
-
-  // Match the existing Input mode indicator section, including its header
-  // baseline and horizontal separator instead of a one-off bold heading.
-  auto* header_widget = new QWidget(status_group);
-  auto* header = new QHBoxLayout(header_widget);
-  header->setContentsMargins(9, 9, 9, 9);
-  header->setSpacing(0);
-  auto* status_heading = new QLabel(
-      StatusUiText("Conversion status indicator", "変換状態インジケータ"),
-      header_widget);
-  status_heading->setObjectName(QStringLiteral("conversionStatusHeaderLabel"));
-  header->addWidget(status_heading, 0, Qt::AlignVCenter);
-  header->addSpacing(8);
-  auto* header_line = new QFrame(header_widget);
-  header_line->setObjectName(QStringLiteral("conversionStatusHeaderLine"));
-  header_line->setFrameShape(QFrame::HLine);
-  header_line->setFrameShadow(QFrame::Sunken);
-  header->addWidget(header_line, 1, Qt::AlignVCenter);
-  status_root->addWidget(header_widget);
-
-  auto* enabled = new QCheckBox(
-      StatusUiText("Show near composition", "未確定文字の近くに表示する"),
-      status_group);
-  enabled->setObjectName(QStringLiteral("conversionStatusEnabledCheckBox"));
-  auto* enabled_row = new QWidget(status_group);
-  auto* enabled_layout = new QHBoxLayout(enabled_row);
-  enabled_layout->setContentsMargins(24, 0, 12, 0);
-  enabled_layout->addWidget(enabled);
-  status_root->addWidget(enabled_row);
-
-  // The preview remains visible when the production overlay is disabled,
-  // while the related appearance controls become unavailable for editing.
-  auto* preview_section = new QFrame(status_group);
-  auto* preview_layout = new QVBoxLayout(preview_section);
-  preview_layout->setContentsMargins(16, 0, 16, 0);
-  preview_layout->setSpacing(6);
-  auto* preview_title = new QLabel(
-      StatusUiText("Live preview", "プレビュー"), preview_section);
-  preview_title->setContentsMargins(8, 0, 0, 0);
-  preview_layout->addWidget(preview_title);
-  auto* preview_widget = new ConversionStatusPreviewWidget(preview_section);
-  preview_widget->setObjectName(QStringLiteral("conversionStatusLivePreview"));
-  conversion_status_preview_ = preview_widget;
-  preview_layout->addWidget(preview_widget);
-  status_root->addWidget(preview_section);
-
-  QComboBox* preset_combo = nullptr;
-  QPushButton* preset_button = nullptr;
-  auto make_section = [&](const QString& title, bool is_basic = false) -> QGridLayout* {
-    auto* section = new QFrame(status_group);
-    // The preview and visibility toggle stay usable; style edits do not.
-    // The checked state is restored from config after this UI is constructed.
-    section->setEnabled(enabled->isChecked());
-    QObject::connect(enabled, &QCheckBox::toggled,
-                     section, &QWidget::setEnabled);
-    auto* layout = new QVBoxLayout(section);
-    // Match the small gaps above the preedit color subsections.
-    // Basic follows the preview directly; subsequent subsections get 8 px
-    // more breathing room without enlarging their internal controls.
-    layout->setContentsMargins(0, is_basic ? 2 : 10, 0, 0);
-    layout->setSpacing(5);
-    auto* section_header = new QHBoxLayout;
-    section_header->setContentsMargins(24, 0, 16, 0);
-    section_header->setSpacing(9);
-    auto* name = new QLabel(title, section);
-    section_header->addWidget(name);
-    if (is_basic) {
-      preset_combo = new QComboBox(section);
-      preset_combo->setObjectName(QStringLiteral("conversionStatusPresetComboBox"));
-      preset_combo->addItem(StatusUiText("Custom", "カスタム"), -1);
-      preset_combo->addItem(StatusUiText("Standard", "標準"), 0);
-      preset_combo->addItem(StatusUiText("Minimal", "ミニマル"), 1);
-      preset_combo->addItem(StatusUiText("Detailed", "詳細"), 2);
-      preset_combo->setMinimumWidth(114);
-      preset_combo->setToolTip(StatusUiText("Select a preset, then apply it.",
-                                            "プリセットを選び、適用ボタンを押してください。"));
-      preset_button = new QPushButton(
-          StatusUiText("Apply", "適用"), section);
-      preset_button->setObjectName(QStringLiteral("conversionStatusApplyPresetButton"));
-      preset_button->setEnabled(false);
-      preset_button->setToolTip(StatusUiText("Apply only the indicator style preset.",
-                                              "変換状態インジケータの外観だけを変更します。"));
-      section_header->addWidget(
-          new QLabel(StatusUiText("Preset", "プリセット"), section));
-      section_header->addWidget(preset_combo);
-      section_header->addWidget(preset_button);
-      QObject::connect(preset_combo,
-                       QOverload<int>::of(&QComboBox::currentIndexChanged),
-                       preset_button, [preset_combo, preset_button](int) {
-                         preset_button->setEnabled(preset_combo->currentData().toInt() >= 0);
-                       });
-    }
-    section_header->addStretch();
-    layout->addLayout(section_header);
-    auto* grid = new QGridLayout;
-    grid->setContentsMargins(24, 3, 16, 3);
-    grid->setHorizontalSpacing(9);
-    grid->setVerticalSpacing(7);
-    layout->addLayout(grid);
-    status_root->addWidget(section);
-    return grid;
-  };
-  auto add_combo = [&](QGridLayout* grid, int row, int column,
-                       const QString& label, const char* id) {
-    auto* widget = new QComboBox(status_group);
-    widget->setObjectName(QString::fromLatin1(id));
-    widget->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
-    grid->addWidget(new QLabel(label, status_group), row, column * 2);
-    grid->addWidget(widget, row, column * 2 + 1);
-    QObject::connect(widget, QOverload<int>::of(&QComboBox::currentIndexChanged),
-                     this, [this](int) {
-                       UpdateConversionStatusPreview();
-                       EnableApplyButton();
-                     });
-    return widget;
-  };
-  auto add_spin = [&](QGridLayout* grid, int row, int column,
-                      const QString& label, const char* id,
-                      int min, int max, int def, const QString& suffix) {
-    auto* spin = new QSpinBox(status_group);
-    spin->setObjectName(QString::fromLatin1(id));
-    spin->setRange(min, max);
-    spin->setValue(def);
-    spin->setSuffix(suffix);
-    spin->setMinimumWidth(88);
-    spin->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
-    grid->addWidget(new QLabel(label, status_group), row, column * 2);
-    grid->addWidget(spin, row, column * 2 + 1);
-    QObject::connect(spin, QOverload<int>::of(&QSpinBox::valueChanged),
-                     this, [this](int) {
-                       UpdateConversionStatusPreview();
-                       EnableApplyButton();
-                     });
-    return spin;
-  };
-
-  auto* basic = make_section(StatusUiText("Basic", "基本"), true);
-  auto* shape = add_combo(basic, 0, 0, StatusUiText("Shape", "形状"),
-                          "conversionStatusShapeComboBox");
-  shape->addItem(StatusUiText("Capsule", "カプセル"),
-                 static_cast<int>(config::Config::CONVERSION_STATUS_PILL));
-  shape->addItem(StatusUiText("Circle", "円形"),
-                 static_cast<int>(config::Config::CONVERSION_STATUS_CIRCLE));
-  shape->addItem(StatusUiText("Rounded rectangle", "角丸四角形"),
-                 static_cast<int>(config::Config::CONVERSION_STATUS_ROUNDED_RECT));
-  auto* label = add_combo(basic, 0, 1, StatusUiText("Label", "ラベル"),
-                          "conversionStatusLabelComboBox");
-  label->addItem(StatusUiText("Name", "名称を表示"),
-                 static_cast<int>(config::Config::CONVERSION_STATUS_FULL_LABEL));
-  label->addItem(StatusUiText("Symbol", "記号のみ"),
-                 static_cast<int>(config::Config::CONVERSION_STATUS_SYMBOL));
-  label->addItem(StatusUiText("Color only", "色のみ"),
-                 static_cast<int>(config::Config::CONVERSION_STATUS_COLOR_ONLY));
-  auto* placement = add_combo(basic, 1, 0,
-                              StatusUiText("Position", "表示位置"),
-                              "conversionStatusPlacementComboBox");
-  placement->addItem(StatusUiText("Automatic", "自動（重なりを回避）"),
-                     static_cast<int>(config::Config::CONVERSION_STATUS_AUTO));
-  placement->addItem(StatusUiText("Beside ruby", "ルビの横"),
-                     static_cast<int>(config::Config::CONVERSION_STATUS_RUBY_SIDE));
-  placement->addItem(StatusUiText("Above ruby", "ルビの上"),
-                     static_cast<int>(config::Config::CONVERSION_STATUS_RUBY_ABOVE));
-  placement->addItem(StatusUiText("Above text", "未確定文字の上"),
-                     static_cast<int>(config::Config::CONVERSION_STATUS_PREEDIT_ABOVE));
-  placement->addItem(StatusUiText("Below text", "未確定文字の下"),
-                     static_cast<int>(config::Config::CONVERSION_STATUS_PREEDIT_BELOW));
-  placement->setToolTip(StatusUiText(
-      "Fixed positions stay on the selected side. If no non-overlapping "
-      "position exists, the indicator is hidden.",
-      "位置を指定した場合、別の方向には移動しません。空きがなければ非表示になります。"));
-  auto* status_font = add_combo(basic, 1, 1,
-                                StatusUiText("Font", "フォント"),
-                                "conversionStatusFontComboBox");
-  status_font->clear();
-  status_font->addItem(StatusUiText("System default", "既定（OS標準）"), QString());
-  QFontDatabase font_database;
-  for (const QString& family : font_database.families()) {
-    if (!family.startsWith(QLatin1Char('@'))) {
-      status_font->addItem(family, family);
-    }
-  }
-  status_font->setToolTip(StatusUiText("Default uses the system font.",
-                                      "既定ではOSの標準フォントを使用します。"));
-  basic->setColumnStretch(1, 1);
-  basic->setColumnStretch(3, 1);
-
-  auto* colors = make_section(StatusUiText("Status colors", "状態別の色"));
-  const struct { const char* english; const char* japanese;
-                 const char* id; uint32_t rgb; } color_items[] = {
-      {"Mozc", "Mozc", "conversionStatusMozcColorButton", 0x586b85},
-      {"AI processing", "AI 処理中", "conversionStatusPendingColorButton", 0x847438},
-      {"AI applied", "AI 適用済み", "conversionStatusZenzColorButton", 0x338d85},
-      {"Reading", "入力中", "conversionStatusReadingColorButton", 0x747d8c},
-      {"Text", "文字", "conversionStatusTextColorButton", 0xffffff},
-      {"Border", "枠線", "conversionStatusBorderColorButton", 0x354357},
-  };
-  for (int i = 0; i < 6; ++i) {
-    const int row = i / 2;
-    const int col = (i % 2) * 2;
-    auto* button = new QPushButton(status_group);
-    button->setObjectName(QString::fromLatin1(color_items[i].id));
-    button->setFixedWidth(96);
-    button->setMinimumHeight(26);
-    SetColorButton(button, color_items[i].rgb);
-    colors->addWidget(new QLabel(StatusUiText(color_items[i].english,
-                                              color_items[i].japanese),
-                                 status_group), row, col);
-    colors->addWidget(button, row, col + 1, Qt::AlignLeft);
-    QObject::connect(button, SIGNAL(clicked()), this,
-                     SLOT(SelectRendererAppearanceColor()));
-  }
-  colors->setColumnStretch(1, 1);
-  colors->setColumnStretch(3, 1);
-
-  auto* geometry = make_section(StatusUiText("Size and appearance", "サイズと外観"));
-  add_spin(geometry, 0, 0, StatusUiText("Minimum width", "最小幅"),
-           "conversionStatusWidthSpinBox", 12, 240, 58, QStringLiteral(" px"));
-  add_spin(geometry, 0, 1, StatusUiText("Height", "高さ"),
-           "conversionStatusHeightSpinBox", 12, 100, 24, QStringLiteral(" px"));
-  add_spin(geometry, 1, 0, StatusUiText("Font size", "文字サイズ"),
-           "conversionStatusFontSizeSpinBox", 8, 24, 12, QStringLiteral(" pt"));
-  add_spin(geometry, 1, 1, StatusUiText("Opacity", "透明度"),
-           "conversionStatusOpacitySpinBox", 20, 100, 93, QStringLiteral(" %"));
-  add_spin(geometry, 2, 0, StatusUiText("Corner radius", "角丸"),
-           "conversionStatusCornerSpinBox", 0, 50, 7, QStringLiteral(" px"));
-  add_spin(geometry, 2, 1, StatusUiText("Border width", "枠線の太さ"),
-           "conversionStatusBorderWidthSpinBox", 0, 5, 0, QStringLiteral(" px"));
-  geometry->setColumnStretch(1, 1);
-  geometry->setColumnStretch(3, 1);
-
-  auto* detail = make_section(StatusUiText("Shadow and placement", "影と位置の微調整"));
-  add_spin(detail, 0, 0, StatusUiText("Shadow blur", "影のぼかし"),
-           "conversionStatusShadowSizeSpinBox", 0, 24, 3, QStringLiteral(" px"));
-  add_spin(detail, 0, 1, StatusUiText("Shadow opacity", "影の濃さ"),
-           "conversionStatusShadowOpacitySpinBox", 0, 100, 12, QStringLiteral(" %"));
-  add_spin(detail, 1, 0, StatusUiText("Shadow angle", "影の方向"),
-           "conversionStatusShadowAngleSpinBox", 0, 359, 45, QStringLiteral(" °"));
-  add_spin(detail, 1, 1, StatusUiText("Shadow distance", "影の距離"),
-           "conversionStatusShadowDistanceSpinBox", 0, 24, 2, QStringLiteral(" px"));
-  add_spin(detail, 2, 0, StatusUiText("Horizontal offset", "水平方向の補正"),
-           "conversionStatusOffsetXSpinBox", -100, 100, 0, QStringLiteral(" px"));
-  add_spin(detail, 2, 1, StatusUiText("Vertical offset", "垂直方向の補正"),
-           "conversionStatusOffsetYSpinBox", -100, 100, 0, QStringLiteral(" px"));
-  add_spin(detail, 3, 0, StatusUiText("Spacing", "文字との間隔"),
-           "conversionStatusGapSpinBox", 0, 60, 5, QStringLiteral(" px"));
-  detail->setColumnStretch(1, 1);
-  detail->setColumnStretch(3, 1);
-
-  inputAppearanceContentLayout->insertWidget(1, status_group);
-
-  QObject::connect(enabled, &QCheckBox::toggled, this, [this](bool) {
-    UpdateConversionStatusPreview();
-    EnableApplyButton();
-  });
-  QObject::connect(preset_button, &QPushButton::clicked, this,
-                   [this, preset_combo]() {
-    const int preset = preset_combo->currentData().toInt();
-    if (preset < 0 || preset > 2) return;
-    const auto style = ConversionStatusPreset(preset);
-    auto set_spin = [this](const char* id, int value) {
-      if (QSpinBox* spin = FindSpinBox(this, id)) spin->setValue(value);
-    };
-    auto set_color = [this](const char* id, uint32_t rgb) {
-      SetColorButton(findChild<QPushButton*>(id), rgb);
-    };
-    SetComboCurrentData(FindComboBox(this, "conversionStatusShapeComboBox"),
-                        static_cast<int>(style.shape()));
-    SetComboCurrentData(FindComboBox(this, "conversionStatusLabelComboBox"),
-                        static_cast<int>(style.label()));
-    SetComboCurrentData(FindComboBox(this, "conversionStatusPlacementComboBox"),
-                        static_cast<int>(style.placement()));
-    SetComboBoxCurrentFontNameOrAdd(
-        FindComboBox(this, "conversionStatusFontComboBox"),
-        QString::fromStdString(style.font_family()));
-    set_spin("conversionStatusWidthSpinBox", style.width());
-    set_spin("conversionStatusHeightSpinBox", style.height());
-    set_spin("conversionStatusFontSizeSpinBox", style.font_size());
-    set_spin("conversionStatusCornerSpinBox", style.corner_radius());
-    set_spin("conversionStatusBorderWidthSpinBox", style.border_width());
-    set_spin("conversionStatusOpacitySpinBox", style.opacity_percent());
-    set_spin("conversionStatusShadowSizeSpinBox", style.shadow_size());
-    set_spin("conversionStatusShadowOpacitySpinBox", style.shadow_opacity_percent());
-    set_spin("conversionStatusShadowAngleSpinBox", style.shadow_angle_degrees());
-    set_spin("conversionStatusShadowDistanceSpinBox", style.shadow_distance());
-    set_spin("conversionStatusOffsetXSpinBox", style.offset_x());
-    set_spin("conversionStatusOffsetYSpinBox", style.offset_y());
-    set_spin("conversionStatusGapSpinBox", style.gap());
-    set_color("conversionStatusMozcColorButton", style.mozc_color());
-    set_color("conversionStatusPendingColorButton", style.zenz_pending_color());
-    set_color("conversionStatusZenzColorButton", style.zenz_color());
-    set_color("conversionStatusReadingColorButton", style.reading_color());
-    set_color("conversionStatusTextColorButton", style.text_color());
-    set_color("conversionStatusBorderColorButton", style.border_color());
-    UpdateConversionStatusPreview();
-    EnableApplyButton();
-  });
-  UpdateConversionStatusPreview();
-
+  inputAppearanceContentLayout->insertWidget(
+      1, CreateConversionStatusEditor(inputAppearanceScrollAreaWidgetContents));
 
 #ifdef _WIN32
   // Keep the input-mode indicator controls together with renderer appearance.
@@ -7183,6 +7790,13 @@ void ConfigDialog::ConvertFromProto(const config::Config &config) {
   base_config_ = config;
   // tab1
   SetComboboxForPreeditMethod(config, inputModeComboBox);
+  if (linux_romaji_key_) {
+    linux_romaji_key_->setChecked(config.use_keyboard_to_change_preedit_method());
+  }
+  if (linux_kana_layout_) {
+    SetComboCurrentData(linux_kana_layout_,
+                        static_cast<int>(config.linux_kana_layout()));
+  }
   SET_COMBOBOX(punctuationsSettingComboBox, PunctuationMethod,
                punctuation_method);
   SET_COMBOBOX(symbolsSettingComboBox, SymbolMethod, symbol_method);
@@ -7262,7 +7876,8 @@ void ConfigDialog::ConvertFromProto(const config::Config &config) {
   liveBackspaceDelaySpinBox->setValue(static_cast<int>(std::min<uint32_t>(
       config.live_backspace_delay_msec(), liveBackspaceDelaySpinBox->maximum())));
 
-#if defined(_WIN32) || (defined(__APPLE__) && TARGET_OS_OSX)
+#if defined(_WIN32) || (defined(__APPLE__) && TARGET_OS_OSX) || \
+    (defined(__linux__) && !defined(__ANDROID__))
   SET_CHECKBOX(mitsumeRankingCheckBox, use_mitsume_unified_ranking);
 #ifdef _WIN32
   const QString directory = QCoreApplication::applicationDirPath();
@@ -7275,18 +7890,34 @@ void ConfigDialog::ConvertFromProto(const config::Config &config) {
   };
   const bool nano = available("nano");
   const bool medium = available("medium");
+#elif defined(__linux__)
+  const bool nano = !mitsume::InstalledLinuxRuntime().worker.empty();
+  const bool medium =
+      !mitsume::InstalledLinuxRuntime(/*medium=*/true).worker.empty();
 #else
   const bool nano = !mitsume::InstalledMacRuntime().worker.empty();
   const bool medium = !mitsume::InstalledMacRuntime(/*medium=*/true).worker.empty();
 #endif
-  // Preserve a saved choice across package changes. Show missing Medium only
-  // to let its user switch back to Nano, never select it automatically.
+  // Keep a missing selection visible but disabled. Never silently substitute
+  // another installed model for the saved choice.
   const bool selected = config.mitsume_model() == config::Config::MITSUME_MEDIUM;
+#if defined(__linux__) && !defined(__ANDROID__)
+  // A baseline package deliberately ignores optional files on disk. Preserve
+  // the saved selection through a downgrade or a missing optional package.
+  mitsumeRankingCheckBox->setVisible(nano || medium);
+  mitsumeModelComboBox->setVisible(medium || (nano && selected));
+  mitsumeModelComboBox->setItemText(
+      0, TrConfigDialog(nano ? "Nano (faster)" : "Nano (not installed)"));
+#else
   mitsumeRankingCheckBox->setVisible(nano || config.use_mitsume_unified_ranking());
   mitsumeModelComboBox->setVisible(nano && (medium || selected));
+#endif
   mitsumeModelComboBox->setItemText(
       1, TrConfigDialog(medium ? "Medium (higher accuracy)" : "Medium (not installed)"));
   if (auto* model = qobject_cast<QStandardItemModel*>(mitsumeModelComboBox->model())) {
+#if defined(__linux__) && !defined(__ANDROID__)
+    model->item(0)->setEnabled(nano);
+#endif
     model->item(1)->setEnabled(medium);
   }
   mitsumeModelComboBox->setCurrentIndex(selected ? 1 : 0);
@@ -7329,7 +7960,7 @@ void ConfigDialog::ConvertFromProto(const config::Config &config) {
                      kMinZenzLiveCorrectionMinKeyLength,
                      kMaxZenzLiveCorrectionMinKeyLength)));
 
-#if defined(_WIN32) || (defined(__APPLE__) && TARGET_OS_OSX)
+#ifdef MOZKEY_NAGAMOCHI_SETTINGS
   SET_CHECKBOX(nagamochiReferenceCheckBox, use_nagamochi_reference_text);
   nagamochiReferenceEdit->setPlainText(
       ReferenceText(ToQString(config.nagamochi_reference_text())));
@@ -7354,6 +7985,12 @@ void ConfigDialog::ConvertFromProto(const config::Config &config) {
   SelectZenzLiveCorrectionSetting(
       static_cast<int>(zenzLiveCorrectionCheckBox->isChecked()));
 
+#ifdef MOZKEY_LINUX_SESSION_FEEDBACK
+  const bool single_scope =
+      config.use_linux_session_feedback() != config.use_linux_profile_feedback();
+  linux_session_feedback_->setChecked(single_scope && config.use_linux_session_feedback());
+  linux_profile_feedback_->setChecked(single_scope && config.use_linux_profile_feedback());
+#endif
   SET_CHECKBOX(zenzFeedbackRecordingCheckBox, use_zenz_feedback_recording);
   zenzFeedbackReuseCheckBox->setChecked(ReuseAcceptedCorrections(config));
   zenzFeedbackAutoBlockCheckBox->setChecked(
@@ -7435,8 +8072,12 @@ void ConfigDialog::ConvertFromProto(const config::Config &config) {
   SET_CHECKBOX(useJapaneseLayout, use_japanese_layout);
 
   SET_CHECKBOX(useModeIndicator, use_mode_indicator);
+  if (use_mode_indicator_on_focus_) {
+    use_mode_indicator_on_focus_->setChecked(
+        (!linux_candidate_groups_ || config.has_use_mode_indicator_on_focus()) &&
+        config.use_mode_indicator_on_focus());
+  }
 #ifdef _WIN32
-  SET_CHECKBOX(use_mode_indicator_on_focus_, use_mode_indicator_on_focus);
   SetComboCurrentData(
       modeIndicatorThemeComboBox,
       static_cast<int>(config.windows_mode_indicator_theme()));
@@ -7635,6 +8276,18 @@ void ConfigDialog::ConvertToProto(config::Config *config) const {
 
   // tab1
   GetComboboxForPreeditMethod(inputModeComboBox, config);
+  if (linux_romaji_key_ && linux_romaji_key_->isChecked() !=
+                               config->use_keyboard_to_change_preedit_method()) {
+    config->set_use_keyboard_to_change_preedit_method(linux_romaji_key_->isChecked());
+  }
+  if (linux_kana_layout_ && linux_kana_layout_->currentIndex() >= 0) {
+    const int layout = linux_kana_layout_->currentData().toInt();
+    if (layout != config->linux_kana_layout() &&
+        config::Config::LinuxKanaLayout_IsValid(layout)) {
+      config->set_linux_kana_layout(
+          static_cast<config::Config::LinuxKanaLayout>(layout));
+    }
+  }
   GET_COMBOBOX(punctuationsSettingComboBox, PunctuationMethod,
                punctuation_method);
   GET_COMBOBOX(symbolsSettingComboBox, SymbolMethod, symbol_method);
@@ -7708,7 +8361,8 @@ void ConfigDialog::ConvertToProto(config::Config *config) const {
   config->set_live_backspace_delay_msec(
       static_cast<uint32_t>(liveBackspaceDelaySpinBox->value()));
 
-#if defined(_WIN32) || (defined(__APPLE__) && TARGET_OS_OSX)
+#if defined(_WIN32) || (defined(__APPLE__) && TARGET_OS_OSX) || \
+    (defined(__linux__) && !defined(__ANDROID__))
   // Off is an explicit preference. A hidden control in a normal build
   // must leave the original field (including absence) alone.
   if (!mitsumeRankingCheckBox->isHidden()) {
@@ -7735,7 +8389,7 @@ void ConfigDialog::ConvertToProto(config::Config *config) const {
   config->set_zenz_live_correction_min_key_length(
       static_cast<uint32_t>(
           zenzLiveCorrectionMinKeyLengthSpinBox->value()));
-#if defined(_WIN32) || (defined(__APPLE__) && TARGET_OS_OSX)
+#ifdef MOZKEY_NAGAMOCHI_SETTINGS
   // ConvertToProto starts from base_config_. Keep the legacy fields intact.
   GET_CHECKBOX(nagamochiReferenceCheckBox, use_nagamochi_reference_text);
   config->set_nagamochi_reference_text(
@@ -7762,6 +8416,16 @@ void ConfigDialog::ConvertToProto(config::Config *config) const {
     config->set_zenz_live_correction_right_context_length(right_context_length);
   }
 
+#ifdef MOZKEY_LINUX_SESSION_FEEDBACK
+  if (linux_session_feedback_->isChecked() != config->use_linux_session_feedback()) {
+    config->set_use_linux_session_feedback(linux_session_feedback_->isChecked());
+  }
+  if (linux_profile_feedback_->isChecked() != config->use_linux_profile_feedback()) {
+    // Record the explicit choice of scope even if session was absent.
+    config->set_use_linux_session_feedback(linux_session_feedback_->isChecked());
+    config->set_use_linux_profile_feedback(linux_profile_feedback_->isChecked());
+  }
+#endif
   GET_CHECKBOX(zenzFeedbackRecordingCheckBox, use_zenz_feedback_recording);
   const bool reuse = zenzFeedbackReuseCheckBox->isChecked();
   const bool block = zenzFeedbackAutoBlockCheckBox->isChecked();
@@ -7787,11 +8451,17 @@ void ConfigDialog::ConvertToProto(config::Config *config) const {
 
   GET_CHECKBOX(useAutoConversion, use_auto_conversion);
   GET_CHECKBOX(useDirectCommit, use_direct_commit);
+#if !defined(__linux__) || defined(__ANDROID__)
   GET_CHECKBOX(useJapaneseLayout, use_japanese_layout);
+#endif
 
   GET_CHECKBOX(useModeIndicator, use_mode_indicator);
+  if (use_mode_indicator_on_focus_ &&
+      (!linux_candidate_groups_ || config->has_use_mode_indicator_on_focus() ||
+       use_mode_indicator_on_focus_->isChecked())) {
+    GET_CHECKBOX(use_mode_indicator_on_focus_, use_mode_indicator_on_focus);
+  }
 #ifdef _WIN32
-  GET_CHECKBOX(use_mode_indicator_on_focus_, use_mode_indicator_on_focus);
   config->set_windows_mode_indicator_theme(
       static_cast<config::Config::WindowsModeIndicatorTheme>(
           GetComboCurrentData(
@@ -7957,12 +8627,6 @@ void ConfigDialog::ConvertToProto(config::Config *config) const {
       GetColorButtonRgb(inputPreeditBackgroundColorButton,
                         kDefaultInputPreeditBackgroundColor));
 
-  GET_CHECKBOX(inputPreeditUnderlineColorCheckBox,
-              use_custom_preedit_underline_color);
-  config->set_preedit_underline_color(
-      GetColorButtonRgb(inputPreeditUnderlineColorButton,
-                        kDefaultInputPreeditUnderlineColor));
-
   GET_CHECKBOX(targetPreeditTextColorCheckBox,
               use_custom_preedit_target_text_color);
   config->set_preedit_target_text_color(
@@ -7974,12 +8638,6 @@ void ConfigDialog::ConvertToProto(config::Config *config) const {
   config->set_preedit_target_background_color(
       GetColorButtonRgb(targetPreeditBackgroundColorButton,
                         kDefaultTargetPreeditBackgroundColor));
-
-  GET_CHECKBOX(targetPreeditUnderlineColorCheckBox,
-              use_custom_preedit_target_underline_color);
-  config->set_preedit_target_underline_color(
-      GetColorButtonRgb(targetPreeditUnderlineColorButton,
-                        kDefaultTargetPreeditUnderlineColor));
 
   GET_CHECKBOX(zenzPreeditTextColorCheckBox,
                 use_custom_zenz_live_correction_text_color);
@@ -7993,11 +8651,27 @@ void ConfigDialog::ConvertToProto(config::Config *config) const {
       GetColorButtonRgb(zenzPreeditBackgroundColorButton,
                         kDefaultZenzPreeditBackgroundColor));
 
+#if !defined(__linux__) || defined(__ANDROID__)
+  // Linux panels accept underline styles, not underline colors. Keep the
+  // original values and field presence from base_config_ on Linux.
+  GET_CHECKBOX(inputPreeditUnderlineColorCheckBox,
+              use_custom_preedit_underline_color);
+  config->set_preedit_underline_color(
+      GetColorButtonRgb(inputPreeditUnderlineColorButton,
+                        kDefaultInputPreeditUnderlineColor));
+
+  GET_CHECKBOX(targetPreeditUnderlineColorCheckBox,
+              use_custom_preedit_target_underline_color);
+  config->set_preedit_target_underline_color(
+      GetColorButtonRgb(targetPreeditUnderlineColorButton,
+                        kDefaultTargetPreeditUnderlineColor));
+
   GET_CHECKBOX(zenzPreeditUnderlineColorCheckBox,
                 use_custom_zenz_live_correction_underline_color);
   config->set_zenz_live_correction_underline_color(
       GetColorButtonRgb(zenzPreeditUnderlineColorButton,
                         kDefaultZenzPreeditUnderlineColor));
+#endif
 
   uint32_t auto_conversion_key = 0;
   if (kutenCheckBox->isChecked()) {
@@ -8072,7 +8746,16 @@ void ConfigDialog::ConvertToProto(config::Config *config) const {
 
   // tab6
   config->set_verbose_level(verboseLevelComboBox->currentIndex());
+#if defined(__linux__) && !defined(__ANDROID__)
+  // Do not materialize an absent field merely by saving another setting.
+  const int yen = yenSignComboBox->currentIndex();
+  if (config::Config::YenSignCharacter_IsValid(yen) &&
+      config->yen_sign_character() != yen) {
+    config->set_yen_sign_character(static_cast<config::Config::YenSignCharacter>(yen));
+  }
+#else
   GET_COMBOBOX(yenSignComboBox, YenSignCharacter, yen_sign_character);
+#endif
 
   characterFormEditor->Save(config);
 }
@@ -8085,6 +8768,78 @@ void ConfigDialog::ConvertToProto(config::Config *config) const {
 
 void ConfigDialog::ConvertRendererAppearanceFromProto(
     const config::Config &config) {
+  if (QCheckBox* check = findChild<QCheckBox*>("conversionStatusEnabledCheckBox"))
+    check->setChecked(config.show_conversion_status_indicator());
+  const auto& status = config.conversion_status_indicator_style();
+  SetComboCurrentData(FindComboBox(this, "conversionStatusShapeComboBox"),
+                      static_cast<int>(status.shape()));
+  SetComboCurrentData(FindComboBox(this, "conversionStatusLabelComboBox"),
+                      static_cast<int>(status.label()));
+  SetComboCurrentData(FindComboBox(this, "conversionStatusPlacementComboBox"),
+                      static_cast<int>(status.placement()));
+  SetComboBoxCurrentFontNameOrAdd(
+      FindComboBox(this, "conversionStatusFontComboBox"),
+      QString::fromStdString(status.font_family()));
+  if (QPushButton* button = findChild<QPushButton*>("conversionStatusMozcColorButton"))
+    SetColorButton(button, status.mozc_color());
+  if (QPushButton* button = findChild<QPushButton*>("conversionStatusPendingColorButton"))
+    SetColorButton(button, status.zenz_pending_color());
+  if (QPushButton* button = findChild<QPushButton*>("conversionStatusZenzColorButton"))
+    SetColorButton(button, status.zenz_color());
+  if (QPushButton* button = findChild<QPushButton*>("conversionStatusReadingColorButton"))
+    SetColorButton(button, status.reading_color());
+  if (QPushButton* button = findChild<QPushButton*>("conversionStatusTextColorButton"))
+    SetColorButton(button, status.text_color());
+  if (QPushButton* button = findChild<QPushButton*>("conversionStatusBorderColorButton"))
+    SetColorButton(button, status.border_color());
+  if (QSpinBox* spin = FindSpinBox(this, "conversionStatusWidthSpinBox"))
+    spin->setValue(static_cast<int>(status.width()));
+  if (QSpinBox* spin = FindSpinBox(this, "conversionStatusHeightSpinBox"))
+    spin->setValue(static_cast<int>(status.height()));
+  if (QSpinBox* spin = FindSpinBox(this, "conversionStatusFontSizeSpinBox"))
+    spin->setValue(static_cast<int>(status.font_size()));
+  if (QSpinBox* spin = FindSpinBox(this, "conversionStatusCornerSpinBox"))
+    spin->setValue(static_cast<int>(status.corner_radius()));
+  if (QSpinBox* spin = FindSpinBox(this, "conversionStatusBorderWidthSpinBox"))
+    spin->setValue(static_cast<int>(status.border_width()));
+  if (QSpinBox* spin = FindSpinBox(this, "conversionStatusOpacitySpinBox"))
+    spin->setValue(static_cast<int>(status.opacity_percent()));
+  if (QSpinBox* spin = FindSpinBox(this, "conversionStatusShadowSizeSpinBox"))
+    spin->setValue(static_cast<int>(status.shadow_size()));
+  if (QSpinBox* spin = FindSpinBox(this, "conversionStatusShadowOpacitySpinBox"))
+    spin->setValue(static_cast<int>(status.shadow_opacity_percent()));
+  if (QSpinBox* spin = FindSpinBox(this, "conversionStatusShadowAngleSpinBox"))
+    spin->setValue(static_cast<int>(status.shadow_angle_degrees()));
+  if (QSpinBox* spin = FindSpinBox(this, "conversionStatusShadowDistanceSpinBox"))
+    spin->setValue(static_cast<int>(status.shadow_distance()));
+  if (QSpinBox* spin = FindSpinBox(this, "conversionStatusOffsetXSpinBox"))
+    spin->setValue(static_cast<int>(status.offset_x()));
+  if (QSpinBox* spin = FindSpinBox(this, "conversionStatusOffsetYSpinBox"))
+    spin->setValue(static_cast<int>(status.offset_y()));
+  if (QSpinBox* spin = FindSpinBox(this, "conversionStatusGapSpinBox"))
+    spin->setValue(static_cast<int>(status.gap()));
+  UpdateConversionStatusPreview();
+
+  if (linux_candidate_groups_) {
+    linux_focused_reading_->setChecked(config.linux_show_focused_reading());
+#if defined(__linux__) && !defined(__ANDROID__)
+    linux_reading_editor_->Load(config);
+#endif
+    linux_usage_preview_->setChecked(config.linux_show_usage_preview());
+    linux_disable_reconversion_keys_->setChecked(
+        config::LinuxReconversionKeysDisabled(config));
+    UpdateLinuxReconversionBindings();
+    linux_preedit_placement_->setCurrentIndex(linux_preedit_placement_->findData(
+        static_cast<int>(config::LinuxPreeditMode(config))));
+    linux_candidate_groups_->setChecked(config.has_use_cascading_window() &&
+                                        config.use_cascading_window());
+    const auto& options = config.candidate_window_presentation();
+    SetComboCurrentData(linux_candidate_menu_,
+                        static_cast<int>(config.linux_candidate_menu_key()));
+    linux_candidate_paging_->setCurrentIndex(options.fixed_pages() ? 1 : 0);
+    linux_candidate_margin_->setValue(std::min<uint32_t>(options.scroll_margin(), 4));
+    linux_candidate_margin_->setEnabled(!options.fixed_pages());
+  }
 #if !defined(_WIN32) && !defined(__APPLE__)
   const int candidate_theme = config.has_candidate_window_color_theme()
       ? static_cast<int>(config.candidate_window_color_theme())
@@ -8163,58 +8918,6 @@ void ConfigDialog::ConvertRendererAppearanceFromProto(
   RefreshLinuxAppearancePreviews(this, config);
   return;
 #endif  // !defined(_WIN32) && !defined(__APPLE__)
-
-  if (QCheckBox* check = findChild<QCheckBox*>("conversionStatusEnabledCheckBox"))
-    check->setChecked(config.show_conversion_status_indicator());
-  const auto& status = config.conversion_status_indicator_style();
-  SetComboCurrentData(FindComboBox(this, "conversionStatusShapeComboBox"),
-                      static_cast<int>(status.shape()));
-  SetComboCurrentData(FindComboBox(this, "conversionStatusLabelComboBox"),
-                      static_cast<int>(status.label()));
-  SetComboCurrentData(FindComboBox(this, "conversionStatusPlacementComboBox"),
-                      static_cast<int>(status.placement()));
-  SetComboBoxCurrentFontNameOrAdd(
-      FindComboBox(this, "conversionStatusFontComboBox"),
-      QString::fromStdString(status.font_family()));
-  if (QPushButton* button = findChild<QPushButton*>("conversionStatusMozcColorButton"))
-    SetColorButton(button, status.mozc_color());
-  if (QPushButton* button = findChild<QPushButton*>("conversionStatusPendingColorButton"))
-    SetColorButton(button, status.zenz_pending_color());
-  if (QPushButton* button = findChild<QPushButton*>("conversionStatusZenzColorButton"))
-    SetColorButton(button, status.zenz_color());
-  if (QPushButton* button = findChild<QPushButton*>("conversionStatusReadingColorButton"))
-    SetColorButton(button, status.reading_color());
-  if (QPushButton* button = findChild<QPushButton*>("conversionStatusTextColorButton"))
-    SetColorButton(button, status.text_color());
-  if (QPushButton* button = findChild<QPushButton*>("conversionStatusBorderColorButton"))
-    SetColorButton(button, status.border_color());
-  if (QSpinBox* spin = FindSpinBox(this, "conversionStatusWidthSpinBox"))
-    spin->setValue(static_cast<int>(status.width()));
-  if (QSpinBox* spin = FindSpinBox(this, "conversionStatusHeightSpinBox"))
-    spin->setValue(static_cast<int>(status.height()));
-  if (QSpinBox* spin = FindSpinBox(this, "conversionStatusFontSizeSpinBox"))
-    spin->setValue(static_cast<int>(status.font_size()));
-  if (QSpinBox* spin = FindSpinBox(this, "conversionStatusCornerSpinBox"))
-    spin->setValue(static_cast<int>(status.corner_radius()));
-  if (QSpinBox* spin = FindSpinBox(this, "conversionStatusBorderWidthSpinBox"))
-    spin->setValue(static_cast<int>(status.border_width()));
-  if (QSpinBox* spin = FindSpinBox(this, "conversionStatusOpacitySpinBox"))
-    spin->setValue(static_cast<int>(status.opacity_percent()));
-  if (QSpinBox* spin = FindSpinBox(this, "conversionStatusShadowSizeSpinBox"))
-    spin->setValue(static_cast<int>(status.shadow_size()));
-  if (QSpinBox* spin = FindSpinBox(this, "conversionStatusShadowOpacitySpinBox"))
-    spin->setValue(static_cast<int>(status.shadow_opacity_percent()));
-  if (QSpinBox* spin = FindSpinBox(this, "conversionStatusShadowAngleSpinBox"))
-    spin->setValue(static_cast<int>(status.shadow_angle_degrees()));
-  if (QSpinBox* spin = FindSpinBox(this, "conversionStatusShadowDistanceSpinBox"))
-    spin->setValue(static_cast<int>(status.shadow_distance()));
-  if (QSpinBox* spin = FindSpinBox(this, "conversionStatusOffsetXSpinBox"))
-    spin->setValue(static_cast<int>(status.offset_x()));
-  if (QSpinBox* spin = FindSpinBox(this, "conversionStatusOffsetYSpinBox"))
-    spin->setValue(static_cast<int>(status.offset_y()));
-  if (QSpinBox* spin = FindSpinBox(this, "conversionStatusGapSpinBox"))
-    spin->setValue(static_cast<int>(status.gap()));
-  UpdateConversionStatusPreview();
 
   const int candidate_color_theme =
       config.has_candidate_window_color_theme()
@@ -8369,8 +9072,109 @@ void ConfigDialog::ConvertRendererAppearanceFromProto(
   UpdateRendererAppearanceControls();
 }
 
+void ConfigDialog::ReadConversionStatus(config::Config* config) const {
+  const auto* check = findChild<QCheckBox*>("conversionStatusEnabledCheckBox");
+  if (!check) return;
+  if (check->isChecked() != config->show_conversion_status_indicator()) {
+    config->set_show_conversion_status_indicator(check->isChecked());
+  }
+  // Applying unrelated settings must not materialize an absent style.
+  auto values = config->conversion_status_indicator_style();
+  auto* status = &values;
+  status->set_shape(static_cast<config::Config::ConversionStatusIndicatorShape>(
+      GetComboCurrentData(FindComboBox(this, "conversionStatusShapeComboBox"), 0)));
+  status->set_label(static_cast<config::Config::ConversionStatusIndicatorLabel>(
+      GetComboCurrentData(FindComboBox(this, "conversionStatusLabelComboBox"), 0)));
+  status->set_placement(static_cast<config::Config::ConversionStatusIndicatorPlacement>(
+      GetComboCurrentData(FindComboBox(this, "conversionStatusPlacementComboBox"), 0)));
+  if (const QComboBox* font = FindComboBox(this, "conversionStatusFontComboBox")) {
+    status->set_font_family(font->currentData().toString().toStdString());
+  }
+  if (QPushButton* button = findChild<QPushButton*>("conversionStatusMozcColorButton"))
+    status->set_mozc_color(GetColorButtonRgb(button, status->mozc_color()));
+  if (QPushButton* button = findChild<QPushButton*>("conversionStatusPendingColorButton"))
+    status->set_zenz_pending_color(GetColorButtonRgb(button, status->zenz_pending_color()));
+  if (QPushButton* button = findChild<QPushButton*>("conversionStatusZenzColorButton"))
+    status->set_zenz_color(GetColorButtonRgb(button, status->zenz_color()));
+  if (QPushButton* button = findChild<QPushButton*>("conversionStatusReadingColorButton"))
+    status->set_reading_color(GetColorButtonRgb(button, status->reading_color()));
+  if (QPushButton* button = findChild<QPushButton*>("conversionStatusTextColorButton"))
+    status->set_text_color(GetColorButtonRgb(button, status->text_color()));
+  if (QPushButton* button = findChild<QPushButton*>("conversionStatusBorderColorButton"))
+    status->set_border_color(GetColorButtonRgb(button, status->border_color()));
+  if (QSpinBox* spin = FindSpinBox(this, "conversionStatusWidthSpinBox"))
+    status->set_width(static_cast<uint32_t>(spin->value()));
+  if (QSpinBox* spin = FindSpinBox(this, "conversionStatusHeightSpinBox"))
+    status->set_height(static_cast<uint32_t>(spin->value()));
+  if (QSpinBox* spin = FindSpinBox(this, "conversionStatusFontSizeSpinBox"))
+    status->set_font_size(static_cast<uint32_t>(spin->value()));
+  if (QSpinBox* spin = FindSpinBox(this, "conversionStatusCornerSpinBox"))
+    status->set_corner_radius(static_cast<uint32_t>(spin->value()));
+  if (QSpinBox* spin = FindSpinBox(this, "conversionStatusBorderWidthSpinBox"))
+    status->set_border_width(static_cast<uint32_t>(spin->value()));
+  if (QSpinBox* spin = FindSpinBox(this, "conversionStatusOpacitySpinBox"))
+    status->set_opacity_percent(static_cast<uint32_t>(spin->value()));
+  if (QSpinBox* spin = FindSpinBox(this, "conversionStatusShadowSizeSpinBox"))
+    status->set_shadow_size(static_cast<uint32_t>(spin->value()));
+  if (QSpinBox* spin = FindSpinBox(this, "conversionStatusShadowOpacitySpinBox"))
+    status->set_shadow_opacity_percent(static_cast<uint32_t>(spin->value()));
+  if (QSpinBox* spin = FindSpinBox(this, "conversionStatusShadowAngleSpinBox"))
+    status->set_shadow_angle_degrees(static_cast<uint32_t>(spin->value()));
+  if (QSpinBox* spin = FindSpinBox(this, "conversionStatusShadowDistanceSpinBox"))
+    status->set_shadow_distance(static_cast<uint32_t>(spin->value()));
+  if (QSpinBox* spin = FindSpinBox(this, "conversionStatusOffsetXSpinBox"))
+    status->set_offset_x(spin->value());
+  if (QSpinBox* spin = FindSpinBox(this, "conversionStatusOffsetYSpinBox"))
+    status->set_offset_y(spin->value());
+  if (QSpinBox* spin = FindSpinBox(this, "conversionStatusGapSpinBox"))
+    status->set_gap(static_cast<uint32_t>(spin->value()));
+
+  if (!SameConversionStatusStyle(values, config->conversion_status_indicator_style())) {
+    *config->mutable_conversion_status_indicator_style() = std::move(values);
+  }
+}
+
 void ConfigDialog::ConvertRendererAppearanceToProto(
     config::Config *config) const {
+  ReadConversionStatus(config);
+  if (linux_candidate_groups_) {
+    // Keep absence, legacy values and unrelated presentation fields intact
+    // when another part of the dialog is applied.
+    const bool enabled = linux_candidate_groups_->isChecked();
+    if (enabled != (config->has_use_cascading_window() &&
+                    config->use_cascading_window())) {
+      config->set_use_cascading_window(enabled);
+    }
+#if defined(__linux__) && !defined(__ANDROID__)
+    linux_reading_editor_->Save(config);
+#endif
+    if (linux_focused_reading_->isChecked() !=
+        config->linux_show_focused_reading()) {
+      config->set_linux_show_focused_reading(linux_focused_reading_->isChecked());
+    }
+    if (linux_usage_preview_->isChecked() != config->linux_show_usage_preview()) {
+      config->set_linux_show_usage_preview(linux_usage_preview_->isChecked());
+    }
+    config::SetLinuxReconversionEnabled(
+        *config, !linux_disable_reconversion_keys_->isChecked());
+    config::SetLinuxPreeditMode(
+        *config, linux_preedit_placement_->currentData().toInt());
+    const int key = linux_candidate_menu_->currentData().toInt();
+    if (key != config->linux_candidate_menu_key() &&
+        config::Config::LinuxCandidateMenuKey_IsValid(key)) {
+      config->set_linux_candidate_menu_key(
+          static_cast<config::Config::LinuxCandidateMenuKey>(key));
+    }
+    const bool fixed = linux_candidate_paging_->currentData().toBool();
+    const uint32_t margin = linux_candidate_margin_->value();
+    const auto& options = config->candidate_window_presentation();
+    if (fixed != options.fixed_pages()) {
+      config->mutable_candidate_window_presentation()->set_fixed_pages(fixed);
+    }
+    if (margin != std::min<uint32_t>(options.scroll_margin(), 4)) {
+      config->mutable_candidate_window_presentation()->set_scroll_margin(margin);
+    }
+  }
 #if defined(_WIN32) || defined(__APPLE__)
   const auto candidate = ReadCandidatePresentation(this, QStringLiteral("candidateWindow"));
   const auto suggestion = ReadCandidatePresentation(this, QStringLiteral("suggestWindow"));
@@ -8483,57 +9287,6 @@ void ConfigDialog::ConvertRendererAppearanceToProto(
   }
   return;
 #endif  // !defined(_WIN32) && !defined(__APPLE__)
-
-  if (const QCheckBox* check = findChild<QCheckBox*>("conversionStatusEnabledCheckBox"))
-    config->set_show_conversion_status_indicator(check->isChecked());
-  auto* status = config->mutable_conversion_status_indicator_style();
-  status->set_shape(static_cast<config::Config::ConversionStatusIndicatorShape>(
-      GetComboCurrentData(FindComboBox(this, "conversionStatusShapeComboBox"), 0)));
-  status->set_label(static_cast<config::Config::ConversionStatusIndicatorLabel>(
-      GetComboCurrentData(FindComboBox(this, "conversionStatusLabelComboBox"), 0)));
-  status->set_placement(static_cast<config::Config::ConversionStatusIndicatorPlacement>(
-      GetComboCurrentData(FindComboBox(this, "conversionStatusPlacementComboBox"), 0)));
-  if (const QComboBox* font = FindComboBox(this, "conversionStatusFontComboBox")) {
-    status->set_font_family(font->currentData().toString().toStdString());
-  }
-  if (QPushButton* button = findChild<QPushButton*>("conversionStatusMozcColorButton"))
-    status->set_mozc_color(GetColorButtonRgb(button, status->mozc_color()));
-  if (QPushButton* button = findChild<QPushButton*>("conversionStatusPendingColorButton"))
-    status->set_zenz_pending_color(GetColorButtonRgb(button, status->zenz_pending_color()));
-  if (QPushButton* button = findChild<QPushButton*>("conversionStatusZenzColorButton"))
-    status->set_zenz_color(GetColorButtonRgb(button, status->zenz_color()));
-  if (QPushButton* button = findChild<QPushButton*>("conversionStatusReadingColorButton"))
-    status->set_reading_color(GetColorButtonRgb(button, status->reading_color()));
-  if (QPushButton* button = findChild<QPushButton*>("conversionStatusTextColorButton"))
-    status->set_text_color(GetColorButtonRgb(button, status->text_color()));
-  if (QPushButton* button = findChild<QPushButton*>("conversionStatusBorderColorButton"))
-    status->set_border_color(GetColorButtonRgb(button, status->border_color()));
-  if (QSpinBox* spin = FindSpinBox(this, "conversionStatusWidthSpinBox"))
-    status->set_width(static_cast<uint32_t>(spin->value()));
-  if (QSpinBox* spin = FindSpinBox(this, "conversionStatusHeightSpinBox"))
-    status->set_height(static_cast<uint32_t>(spin->value()));
-  if (QSpinBox* spin = FindSpinBox(this, "conversionStatusFontSizeSpinBox"))
-    status->set_font_size(static_cast<uint32_t>(spin->value()));
-  if (QSpinBox* spin = FindSpinBox(this, "conversionStatusCornerSpinBox"))
-    status->set_corner_radius(static_cast<uint32_t>(spin->value()));
-  if (QSpinBox* spin = FindSpinBox(this, "conversionStatusBorderWidthSpinBox"))
-    status->set_border_width(static_cast<uint32_t>(spin->value()));
-  if (QSpinBox* spin = FindSpinBox(this, "conversionStatusOpacitySpinBox"))
-    status->set_opacity_percent(static_cast<uint32_t>(spin->value()));
-  if (QSpinBox* spin = FindSpinBox(this, "conversionStatusShadowSizeSpinBox"))
-    status->set_shadow_size(static_cast<uint32_t>(spin->value()));
-  if (QSpinBox* spin = FindSpinBox(this, "conversionStatusShadowOpacitySpinBox"))
-    status->set_shadow_opacity_percent(static_cast<uint32_t>(spin->value()));
-  if (QSpinBox* spin = FindSpinBox(this, "conversionStatusShadowAngleSpinBox"))
-    status->set_shadow_angle_degrees(static_cast<uint32_t>(spin->value()));
-  if (QSpinBox* spin = FindSpinBox(this, "conversionStatusShadowDistanceSpinBox"))
-    status->set_shadow_distance(static_cast<uint32_t>(spin->value()));
-  if (QSpinBox* spin = FindSpinBox(this, "conversionStatusOffsetXSpinBox"))
-    status->set_offset_x(spin->value());
-  if (QSpinBox* spin = FindSpinBox(this, "conversionStatusOffsetYSpinBox"))
-    status->set_offset_y(spin->value());
-  if (QSpinBox* spin = FindSpinBox(this, "conversionStatusGapSpinBox"))
-    status->set_gap(static_cast<uint32_t>(spin->value()));
 
   const int candidate_color_theme = GetComboCurrentData(
       FindComboBox(this, "candidateWindowColorThemeComboBox"),
@@ -8703,6 +9456,17 @@ void ConfigDialog::ConvertRendererAppearanceToProto(
 }
 
 void ConfigDialog::ResetRendererAppearanceControls() {
+  if (linux_candidate_groups_) {
+    // Resetting appearance must not change where composition edits the
+    // document, enable fallback spaces, or remap a candidate command.
+#if defined(__linux__) && !defined(__ANDROID__)
+    linux_reading_editor_->Load(config::Config::default_instance());
+#endif
+    linux_candidate_groups_->setChecked(false);
+    linux_candidate_paging_->setCurrentIndex(0);
+    linux_candidate_margin_->setValue(
+        config::Config::CandidatePresentation::default_instance().scroll_margin());
+  }
   SetComboCurrentData(FindComboBox(this, "candidateWindowColorThemeComboBox"),
                       static_cast<int>(
                           config::Config::RENDERER_WINDOW_COLOR_AUTO));
@@ -9082,8 +9846,16 @@ void ConfigDialog::clicked(QAbstractButton *button) {
 void ConfigDialog::ClearNagamochiHistory() {
   if (QMessageBox::question(
           this, windowTitle(),
+#ifdef MOZKEY_LINUX_SESSION_FEEDBACK
+          StatusUiText(
+              "Clear recent nagamochi choices in all input sessions? "
+              "Conversion learning, feedback and reference text will be kept.",
+              "すべての入力セッションで nagamochi の直近の選択を消去しますか？ "
+              "変換学習、補正の一時記憶、参考テキストは残ります。"),
+#else
           tr("Clear temporary nagamochi history for all input sessions now? "
              "Mozc learning, saved feedback and reference text will be kept."),
+#endif
           QMessageBox::Ok | QMessageBox::Cancel, QMessageBox::Cancel) !=
       QMessageBox::Ok) {
     return;
@@ -9100,10 +9872,18 @@ void ConfigDialog::ClearUserHistory() {
   if (QMessageBox::Ok !=
       QMessageBox::question(
           this, windowTitle(),
+#ifdef MOZKEY_LINUX_SESSION_FEEDBACK
+          StatusUiText(
+              "Clear Mozc conversion learning and temporary AI history, "
+              "including feedback and manual blocks? Suggestions will be kept.",
+              "Mozc の変換学習と AI の一時記憶（採用・却下と手動ブロックを含む）を"
+              "消去しますか？ サジェスト履歴は残ります。"),
+#else
           tr("Clear Mozc conversion learning and any temporary AI history? "
              "This includes AI corrections learned by Mozc. Suggestion "
              "history and saved correction feedback are kept. Manage them "
              "under Suggestion and Advanced, respectively."),
+#endif
           QMessageBox::Ok | QMessageBox::Cancel, QMessageBox::Cancel)) {
     return;
   }
@@ -9122,8 +9902,16 @@ void ConfigDialog::ClearUserPrediction() {
   if (QMessageBox::Ok !=
       QMessageBox::question(
           this, windowTitle(),
+#ifdef MOZKEY_LINUX_SESSION_FEEDBACK
+          StatusUiText(
+              "Clear suggestion history and temporary AI history, including "
+              "feedback and manual blocks?",
+              "サジェスト履歴と AI の一時記憶（採用・却下と手動ブロックを含む）を"
+              "消去しますか？"),
+#else
           tr("Clear suggestion history and any temporary AI history? "
              "Saved correction feedback is kept."),
+#endif
           QMessageBox::Ok | QMessageBox::Cancel, QMessageBox::Cancel)) {
     return;
   }
@@ -9157,7 +9945,31 @@ void ConfigDialog::ClearUnusedUserPrediction() {
 }
 
 void ConfigDialog::EditZenzFeedback() {
-  ShowZenzFeedbackManagementDialog(this, base_config_);
+  if (!linux_session_feedback_) {
+    ShowZenzFeedbackManagementDialog(this, base_config_);
+    return;
+  }
+  QMessageBox confirm(QMessageBox::Question, windowTitle(),
+      StatusUiText(
+          "Clear temporary accepted and rejected corrections in all input sessions? "
+          "Recent choices and conversion history will be kept.",
+          "すべての入力セッションで補正の採用・却下の一時記憶を消去しますか？ "
+          "直近の選択と変換学習は残ります。"),
+      QMessageBox::Ok | QMessageBox::Cancel, this);
+  auto* blocks = new QCheckBox(
+      StatusUiText("Also clear manual blocks", "手動ブロックも消去する"),
+      &confirm);
+  confirm.setCheckBox(blocks);
+  confirm.setDefaultButton(QMessageBox::Cancel);
+  if (confirm.exec() != QMessageBox::Ok) return;
+  if (!client_->CheckVersionOrRestartServer() ||
+      !(blocks->isChecked() ? client_->ClearZenzSessionFeedback()
+                            : client_->ClearZenzSessionObservations())) {
+    QMessageBox::critical(
+        this, windowTitle(),
+        StatusUiText("Could not confirm that temporary feedback was cleared.",
+                     "補正の一時記憶が消去されたことを確認できませんでした。"));
+  }
 }
 
 void ConfigDialog::EditUserDictionary() {
@@ -9165,7 +9977,9 @@ void ConfigDialog::EditUserDictionary() {
 }
 
 void ConfigDialog::InspectDictionaryCosts() {
-#if defined(_WIN32) || (defined(__APPLE__) && TARGET_OS_OSX)
+#if defined(_WIN32) || (defined(__APPLE__) && TARGET_OS_OSX) || \
+    (defined(__linux__) && !defined(__ANDROID__) && \
+    !defined(OS_CHROMEOS) && !defined(GOOGLE_JAPANESE_INPUT_BUILD))
   // Launch only. No config mutation, server start, or dictionary write.
   // QueryRunningMozkey() runs in the tool only after explicit user search.
   if (!client_->LaunchTool("dictionary_cost_inspector", "")) {
@@ -9174,6 +9988,69 @@ void ConfigDialog::InspectDictionaryCosts() {
         tr("Could not open the dictionary cost inspector."));
   }
 #endif
+}
+
+void ConfigDialog::UpdateLinuxReconversionBindings() {
+  if (!linux_reconversion_bindings_) return;
+  // Let the same parser as the server resolve duplicate and overlay rules.
+  // Keep this a preview, including while a custom table is being edited.
+  config::Config prefs;
+  const auto it =
+      keymapname_sessionkeymap_map_.find(keymapSettingComboBox->currentText());
+  if (it == keymapname_sessionkeymap_map_.end()) {
+    prefs.set_session_keymap(config::Config::CUSTOM);
+    prefs.set_custom_keymap_table(custom_keymap_table_);
+  } else {
+    prefs.set_session_keymap(it->second);
+  }
+  *prefs.mutable_overlay_keymaps() = base_config_.overlay_keymaps();
+  const keymap::KeyMapManager manager(prefs);
+  using P = keymap::PrecompositionState;
+  const auto describe = [&](bool zero_query) {
+    auto preview = manager.InspectPrecompositionBindings(zero_query);
+    QStringList lines;
+    const auto append = [&](const auto& names, const QString& label) {
+      if (names.empty()) return;
+      QStringList keys;
+      for (const auto& name : names) {
+        if (keys.size() == 3) {
+          keys << QStringLiteral("…");
+          break;
+        }
+        keys << QString::fromStdString(name);
+      }
+      lines << label + QStringLiteral("  ") + keys.join(QStringLiteral(", "));
+    };
+    append(preview.singles[P::RECONVERT], StatusUiText("Reconvert", "再変換"));
+    append(preview.singles[P::RECONVERT_SELECTION_OR_INSERT_SPACE],
+           StatusUiText("Combined key", "兼用キー"));
+    append(preview.reconversion_macros,
+           StatusUiText("Macros containing reconversion", "再変換を含むマクロ"));
+    const auto before_spaces = lines.size();
+    append(preview.singles[P::INSERT_SPACE], StatusUiText("Space", "空白"));
+    append(preview.singles[P::INSERT_ALTERNATE_SPACE],
+           StatusUiText("Alternate width", "逆の幅の空白"));
+    append(preview.singles[P::INSERT_FULL_SPACE],
+           StatusUiText("Full-width space", "全角空白"));
+    append(preview.singles[P::INSERT_HALF_SPACE],
+           StatusUiText("Half-width space", "半角空白"));
+    if (lines.size() == before_spaces) {
+      lines << StatusUiText("No separate space key assigned.",
+                            "空白専用のキーがありません。");
+    }
+    return lines;
+  };
+  const auto idle = describe(false);
+  const auto suggesting = describe(true);
+  QStringList lines;
+  lines << StatusUiText("Before typing (IME on)", "入力前の割り当て（IMEオン）")
+        << idle;
+  if (suggesting != idle) {
+    lines << StatusUiText("While showing suggestions before typing",
+                          "入力前のサジェスト表示中の割り当て")
+          << suggesting;
+  }
+  linux_reconversion_bindings_->setText(lines.join(QLatin1Char('\n')));
 }
 
 void ConfigDialog::EditKeymap() {
@@ -9199,6 +10076,8 @@ void ConfigDialog::EditKeymap() {
     custom_keymap_table_ = output;
     // set keymapSettingComboBox to "Custom keymap"
     keymapSettingComboBox->setCurrentIndex(0);
+    // Editing an already custom table does not change the combo index.
+    UpdateLinuxReconversionBindings();
     EnableApplyButton();
   }
 }
@@ -9305,6 +10184,10 @@ void ConfigDialog::EditRomanTable() {
 void ConfigDialog::SelectInputModeSetting(int index) {
   // Enable Roman-table-specific controls only for Roman input.
   const bool roman_input = (index == 0 || index == 2);
+  if (linux_kana_layout_) {
+    linux_kana_layout_->setEnabled(!roman_input ||
+        (linux_romaji_key_ && linux_romaji_key_->isChecked()));
+  }
   editRomanTableButton->setEnabled(roman_input);
   romanTablePresetComboBox->setEnabled(roman_input);
   logicalLayoutPresetComboBox->setEnabled(roman_input);
@@ -9378,13 +10261,21 @@ void ConfigDialog::SelectZenzDeferredPresentationSetting(int state) {
 }
 
 void ConfigDialog::UpdateZenzFeedbackControls() {
-  const bool block = zenzFeedbackAutoBlockCheckBox->isChecked();
+  const bool enabled =
+      !linux_session_feedback_ || linux_session_feedback_->isChecked() ||
+      (linux_profile_feedback_ && linux_profile_feedback_->isChecked());
+  if (linux_session_feedback_) {
+    zenzFeedbackRecordingCheckBox->setEnabled(enabled);
+    zenzFeedbackReuseCheckBox->setEnabled(enabled);
+    zenzFeedbackAutoBlockCheckBox->setEnabled(enabled);
+  }
+  const bool block = enabled && zenzFeedbackAutoBlockCheckBox->isChecked();
   zenzFeedbackAutoBlockRejectThresholdLabel->setEnabled(block);
   zenzFeedbackAutoBlockRejectThresholdSpinBox->setEnabled(block);
   zenzFeedbackAutoBlockMinimumRejectPercentageLabel->setEnabled(block);
   zenzFeedbackAutoBlockMinimumRejectPercentageSpinBox->setEnabled(block);
 
-  const bool automatic = zenzFeedbackReuseCheckBox->isChecked() || block;
+  const bool automatic = enabled && (zenzFeedbackReuseCheckBox->isChecked() || block);
   zenzFeedbackMinKeyLengthCheckBox->setEnabled(automatic);
   const bool min_key = automatic && zenzFeedbackMinKeyLengthCheckBox->isChecked();
   zenzFeedbackMinKeyLengthSpinBox->setEnabled(min_key);
@@ -9602,8 +10493,10 @@ void ConfigDialog::RestorePreviousDefaultImeSetting() {
 void ConfigDialog::UpdateDependentControls() {
 #ifdef _WIN32
   modeIndicatorThemeComboBox->setEnabled(useModeIndicator->isChecked());
-  use_mode_indicator_on_focus_->setEnabled(useModeIndicator->isChecked());
 #endif  // _WIN32
+  if (use_mode_indicator_on_focus_) {
+    use_mode_indicator_on_focus_->setEnabled(useModeIndicator->isChecked());
+  }
   UpdateRendererAppearanceControls();
   SelectInputModeSetting(inputModeComboBox->currentIndex());
   SelectLiveConversionSetting(

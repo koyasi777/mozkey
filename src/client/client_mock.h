@@ -54,6 +54,7 @@ class ClientMock : public client::ClientInterface {
   MOCK_METHOD(bool, IsValidRunLevel, (), (const, override));
   MOCK_METHOD(bool, EnsureConnection, (), (override));
   MOCK_METHOD(bool, EnsureSession, (), (override));
+  MOCK_METHOD(bool, IsRetiringSession, (), (const, override));
   MOCK_METHOD(bool, CheckVersionOrRestartServer, (), (override));
   MOCK_METHOD(bool, SendKeyWithContext,
               (const commands::KeyEvent &argument,
@@ -73,6 +74,12 @@ class ClientMock : public client::ClientInterface {
   MOCK_METHOD(bool, GetConfig, (config::Config * config), (override));
   MOCK_METHOD(bool, SetConfig, (const config::Config &config), (override));
   MOCK_METHOD(bool, ClearNagamochiHistory, (), (override));
+  MOCK_METHOD(bool, ClearZenzSessionFeedback, (), (override));
+  MOCK_METHOD(bool, ClearZenzSessionObservations, (), (override));
+  MOCK_METHOD(bool, GetLinuxProfileFeedbackStatus,
+              (commands::LinuxProfileFeedbackStatus*), (override));
+  MOCK_METHOD(bool, ClearLinuxProfileObservations, (), (override));
+  MOCK_METHOD(bool, ClearLinuxProfileFeedback, (), (override));
   MOCK_METHOD(bool, ClearUserHistory, (), (override));
   MOCK_METHOD(bool, ClearUserPrediction, (), (override));
   MOCK_METHOD(bool, ClearUnusedUserPrediction, (), (override));

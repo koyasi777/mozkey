@@ -61,6 +61,7 @@
 #include "base/version.h"
 #include "config/roman_table_presets.h"
 #include "base/vlog.h"
+#include "config/english_source_config.h"
 #include "config/local_lexicon_config.h"
 #include "google/protobuf/unknown_field_set.h"
 #include "protocol/config.pb.h"
@@ -362,7 +363,11 @@ void SyncEnglishPresetCatalog(Config* config) {
   const std::set<std::string> suppressed(
       config->suppressed_english_preset_ids().begin(),
       config->suppressed_english_preset_ids().end());
-  std::set<std::string> custom_inputs;
+  // An input tombstone also covers words added in a later catalog.
+  // Do not resurrect them if an external source is subsequently removed.
+  if (config->suppressed_english_inputs_size() > kMaxEnglishSuppressions) return;
+  std::set<std::string> custom_inputs(config->suppressed_english_inputs().begin(),
+                                      config->suppressed_english_inputs().end());
   for (const auto& rule : config->english_input_exceptions()) {
     if (rule.system_preset_id().empty()) custom_inputs.insert(rule.input());
   }
@@ -396,7 +401,7 @@ void SyncEnglishPresetCatalog(Config* config) {
 // promotion. An old config without field 1073 keeps the original reuse policy,
 // even if it predates all feedback settings.
 void SetFreshFeedbackDefaults(Config* config) {
-  if constexpr (port::IsWindows() || port::IsMacos()) {
+  if constexpr (port::IsWindows() || port::IsMacos() || port::IsLinux()) {
     config->set_use_zenz_feedback_promotion(false);
   }
 }
@@ -582,7 +587,37 @@ void ClearGeneratedMetadata(Config* config) {
   }
 }
 
+// Development profiles with both scopes set were previously inert. Do
+// not turn such a conflict into profile persistence when moving the session
+// flag. Preserve field 1460 itself for Shift-ASCII, known or unknown.
+void NormalizeLegacyFeedbackScope(Config* config) {
+  if (config->has_use_linux_session_feedback() ||
+      !config->use_linux_profile_feedback()) {
+    return;
+  }
+  constexpr int kAmbiguousField = 1460;
+  const auto* field = Config::descriptor()->FindFieldByNumber(kAmbiguousField);
+  bool ambiguous =
+      field != nullptr && !field->is_repeated() &&
+      field->cpp_type() == google::protobuf::FieldDescriptor::CPPTYPE_BOOL &&
+      config->GetReflection()->GetBool(*config, field);
+  const auto& fields = config->unknown_fields();
+  for (int i = 0; i < fields.field_count(); ++i) {
+    const auto& unknown = fields.field(i);
+    if (unknown.number() == kAmbiguousField &&
+        unknown.type() == google::protobuf::UnknownField::TYPE_VARINT &&
+        unknown.varint() != 0) {
+      ambiguous = true;
+    }
+  }
+  if (ambiguous) {
+    config->clear_use_linux_profile_feedback();
+    config->set_use_linux_session_feedback(false);
+  }
+}
+
 void NormalizeConfig(Config* config) {
+  NormalizeLegacyFeedbackScope(config);
 #ifdef NDEBUG
   // Delete the optional field from the config.
   config->clear_verbose_level();
@@ -696,6 +731,7 @@ ConfigHandler::UpdateResult ConfigHandlerImpl::CompareAndSetConfig(
 
 bool ConfigHandlerImpl::SetConfigLocked(Config config,
                                         bool require_persistence) {
+  if (!ValidEnglishSources(config)) return false;
   MaybeMigrateMozkeyCustomKeymap(&config);
 
   const uint64_t config_hash = CityFingerprint(config.SerializeAsString());

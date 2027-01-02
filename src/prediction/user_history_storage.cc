@@ -214,6 +214,9 @@ bool UserHistoryStorage::Save() {
       }
       *proto.add_entries() = elm.value;
     }
+    // Mark just this snapshot clean. A mutation during serialization or file
+    // I/O must remain dirty for the next sync, even if this save succeeds.
+    needs_sync_ = false;
   }
 
   // Reverse the contents to keep the LRU order when loading.
@@ -221,6 +224,7 @@ bool UserHistoryStorage::Save() {
 
   std::string output;
   if (!proto.AppendToString(&output)) {
+    needs_sync_ = true;
     LOG(ERROR) << "AppendToString failed";
     return false;
   }
@@ -228,17 +232,19 @@ bool UserHistoryStorage::Save() {
   // Remove the storage file when proto is empty because
   // storing empty file causes an error.
   if (output.empty()) {
-    FileUtil::UnlinkIfExists(filename()).IgnoreError();
+    if (!FileUtil::UnlinkIfExists(filename()).ok()) {
+      needs_sync_ = true;
+      return false;
+    }
     return true;
   }
 
   storage::EncryptedStringStorage storage(filename());
   if (!storage.Save(output)) {
+    needs_sync_ = true;
     LOG(ERROR) << "Can't save user history data.";
     return false;
   }
-
-  needs_sync_ = false;
 
   return true;
 }

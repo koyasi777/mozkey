@@ -50,6 +50,10 @@ namespace keymap {
 
 using CommandSequence = std::vector<std::string>;
 
+// The Linux binding policy applies to the complete sequence, even if
+// reconversion is preceded by an editing action or delay.
+bool ContainsReconversion(const CommandSequence& sequence);
+
 struct DirectInputState {
   enum Commands {
     NONE = 0,
@@ -238,6 +242,13 @@ class KeyMap {
   void AppendNamedBindings(CommandsType command,
                            std::vector<NamedBinding>* bindings) const;
 
+  template <typename Visitor>
+  void VisitNamedSequences(Visitor visit) const {
+    for (const auto& [key, name] : key_name_map_) {
+      visit(key, name, keymap_.at(key), sequence_keymap_.at(key));
+    }
+  }
+
   bool HasBinding(KeyInformation key) const;
 
   void Clear();
@@ -290,6 +301,13 @@ class KeyMapManager {
 
   bool GetCommandPrediction(const commands::KeyEvent& key_event,
                             ConversionState::Commands* command) const;
+
+  // A macro can edit the document. Never present it as a separate space key.
+  struct PrecompositionBindings {
+    std::map<PrecompositionState::Commands, std::vector<std::string>> singles;
+    std::vector<std::string> reconversion_macros;
+  };
+  PrecompositionBindings InspectPrecompositionBindings(bool zero_query) const;
 
   // Returns the effective user-visible key names bound to |command|.
   // Prediction bindings include Conversion fallback rules that are not

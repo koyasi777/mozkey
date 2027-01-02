@@ -2,10 +2,15 @@
 #define MOZC_SESSION_ZENZ_FEEDBACK_STORE_H_
 
 #include <cstdint>
+#include <memory>
 #include <string>
 #include <vector>
 
 #include "absl/strings/string_view.h"
+
+#if defined(__linux__) && !defined(__ANDROID__) && !defined(OS_CHROMEOS)
+#define MOZKEY_LINUX_SESSION_FEEDBACK
+#endif
 
 namespace mozc {
 namespace session {
@@ -76,7 +81,8 @@ struct ZenzFeedbackEntry {
   std::string reason = "feedback_neutral";
 };
 
-// Persistent local feedback for Zenz live correction.
+// Local feedback for Zenz live correction. Only Windows and macOS persist
+// records. Linux instances are empty until their owning Session grants access.
 //
 // Scope is intentionally full-sequence only:
 //   key   = the complete reading submitted to Zenz
@@ -88,7 +94,49 @@ struct ZenzFeedbackEntry {
 // The context dimension is also a coarse, non-reversible class.  Raw left
 // context must never be persisted here.
 class ZenzFeedbackStore {
+#ifdef MOZKEY_LINUX_SESSION_FEEDBACK
+  struct SessionMemory;
+#endif
  public:
+#ifdef MOZKEY_LINUX_SESSION_FEEDBACK
+  ZenzFeedbackStore();
+  ~ZenzFeedbackStore();
+  ZenzFeedbackStore(const ZenzFeedbackStore&) = delete;
+  ZenzFeedbackStore& operator=(const ZenzFeedbackStore&) = delete;
+
+  // Each SessionHandler has a distinct lease. No process-global cache.
+  // The last public session releases its loaded records and directory lock.
+  class Profile {
+   public:
+    struct Usage {
+      uint32_t used;
+      uint32_t capacity;
+      uint32_t manual_blocks;
+    };
+    bool Inspect(Usage& usage) const;
+    bool Clear(bool keep_manual_blocks);
+   private:
+    friend class ZenzFeedbackStore;
+    std::weak_ptr<SessionMemory> active_;
+  };
+  bool AttachProfile(Profile& profile);
+  bool UsingProfile() const;
+
+  // The temporary scope is always private to one field and never persisted.
+  // This store is confined to its owning Session's command thread.
+  void EnableSessionMemory(bool enabled);
+  // Only an explicit management action can retain manual blocks.
+  void ClearSessionObservations();
+  // Check before queuing a comparison as well as before storing it.
+  bool CanUseSessionMemory(absl::string_view context_class = {}) const;
+  // Capacity check only. A disabled store imposes no limit and this
+  // predicate never grants permission to learn or apply a correction.
+  bool SessionBlockWouldOverflow(absl::string_view key,
+                                 absl::string_view context_class,
+                                 absl::string_view value) const;
+  // Avoid assembling context for readings that have no observations.
+  bool HasSessionFeedbackForKey(absl::string_view key) const;
+#endif
   ZenzFeedbackDecision Decide(absl::string_view key,
                               absl::string_view context_class,
                               absl::string_view value) const;
@@ -187,7 +235,7 @@ class ZenzFeedbackStore {
   bool ClearAll();
 
   // Records one accepted full-sequence Zenz correction.
-  // Returns true only when the append was validated and flushed successfully.
+  // Returns true only when the observation was successfully stored.
   // The caller may compensate this acceptance on Undo only after true.
   bool RecordAccepted(absl::string_view key,
                       absl::string_view context_class,
@@ -214,6 +262,15 @@ class ZenzFeedbackStore {
   [[nodiscard]] bool RecordManualBlock(absl::string_view key,
                                        absl::string_view context_class,
                                        absl::string_view value);
+
+ private:
+  decltype(auto) LoadCounts() const;
+  bool AppendRecord(absl::string_view action, absl::string_view key,
+                    absl::string_view context_class, absl::string_view value,
+                    absl::string_view reason);
+#ifdef MOZKEY_LINUX_SESSION_FEEDBACK
+  std::shared_ptr<SessionMemory> memory_;
+#endif
 };
 
 }  // namespace session

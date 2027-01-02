@@ -102,6 +102,28 @@ std::optional<std::string> EffectivePin(
   return pin ? pin : FilePin(key, scope);
 }
 
+bool MatchesPin(const converter::Candidate& candidate, absl::string_view key,
+                absl::string_view value) {
+  return candidate.key == key && candidate.value == value &&
+         !(candidate.attributes & converter::Attribute::COMMAND_CANDIDATE) &&
+         candidate.effective_converted_segment_count() == 1;
+}
+
+// A saved preference is actionable only for a whole, single segment.
+// Missing dictionary entries must not disable automatic correction.
+std::optional<size_t> FindApplicablePin(
+    const Segments& segments,
+    const std::shared_ptr<const LocalLexiconScope>& scope) {
+  if (segments.conversion_segments_size() != 1) return std::nullopt;
+  const Segment& segment = segments.conversion_segment(0);
+  const auto pinned = EffectivePin(segment.key(), scope);
+  if (!pinned) return std::nullopt;
+  for (size_t i = 0; i < segment.candidates_size(); ++i) {
+    if (MatchesPin(segment.candidate(i), segment.key(), *pinned)) return i;
+  }
+  return std::nullopt;
+}
+
 bool IsAsciiDigit(char c) { return c >= '0' && c <= '9'; }
 
 bool IsStandalonePostalCode(absl::string_view key) {
@@ -464,6 +486,7 @@ bool EngineConverter::Convert(const composer::Composer& composer,
   DCHECK(config_);
   ConversionRequest::Options options;
   options.enable_user_history_for_conversion = preferences.use_history;
+  options.deadline = preferences.deadline;
   SetRequestType(ConversionRequest::CONVERSION, options);
   // Keep this override request-local. Do not mutate the shared config or
   // disable native Mozc user history while bypassing Zenz feedback.
@@ -543,7 +566,9 @@ bool EngineConverter::Convert(const composer::Composer& composer,
     if (local_view_) local_scope_ = scope;
     if (!adopted &&
         !converter_->StartConversion(conversion_request, &segments_)) {
-      LOG(WARNING) << "StartConversion() failed";
+      if (!preferences.deadline.Expired()) {
+        LOG(WARNING) << "StartConversion() failed";
+      }
       ResetState();
       return false;
     }
@@ -563,22 +588,10 @@ bool EngineConverter::Convert(const composer::Composer& composer,
       PreferStandalonePostalLiteral(composer, &segments_);
     }
 
-    // Explicit user pin has higher priority than history, contextual reranking,
-    // and the normal one-segment ranking. Do not alter partial phrases or Zenz.
-    if (!effective_config->incognito_mode() &&
-        segments_.conversion_segments_size() == 1) {
-      Segment* segment = segments_.mutable_conversion_segment(0);
-      const auto pinned = EffectivePin(segment->key(), local_scope_);
-      if (pinned.has_value()) {
-        for (size_t i = 0; i < segment->candidates_size(); ++i) {
-          const converter::Candidate& candidate = segment->candidate(i);
-          if (candidate.key == segment->key() && candidate.value == *pinned &&
-              !(candidate.attributes & converter::Attribute::COMMAND_CANDIDATE) &&
-              candidate.effective_converted_segment_count() == 1) {
-            segment->move_candidate(i, 0);
-            break;
-          }
-        }
+    // An explicit preference takes priority over automatic reranking.
+    if (!conversion_request.incognito_mode()) {
+      if (const auto index = FindApplicablePin(segments_, local_scope_)) {
+        segments_.mutable_conversion_segment(0)->move_candidate(*index, 0);
       }
     }
   }
@@ -606,6 +619,13 @@ bool EngineConverter::Convert(const composer::Composer& composer,
   return true;
 }
 
+bool EngineConverter::HasApplicablePin() const {
+  return CheckState(CONVERSION) &&
+         request_type_ == ConversionRequest::CONVERSION &&
+         !config_->incognito_mode() && !request_->is_incognito_mode() &&
+         FindApplicablePin(segments_, local_scope_).has_value();
+}
+
 bool EngineConverter::HasLocalPin(absl::string_view key) const {
   return local_view_ && FilePin(key, local_scope_).has_value();
 }
@@ -620,13 +640,13 @@ bool EngineConverter::IsSuppressedPair(absl::string_view key,
 }
 
 bool EngineConverter::GetReadingText(absl::string_view source_text,
-                                     std::string* reading) {
+                                     std::string* reading,
+                                     ConversionDeadline deadline) {
   DCHECK(reading);
   reading->clear();
   Segments reverse_segments;
-  // TODO(team): Replace with StartReverseConversionForRequest()
-  // once it is implemented.
-  if (!converter_->StartReverseConversion(&reverse_segments, source_text)) {
+  if (!converter_->StartReverseConversionUntil(&reverse_segments, source_text,
+                                                deadline)) {
     return false;
   }
   if (reverse_segments.segments_size() == 0) {
@@ -1954,6 +1974,10 @@ void EngineConverter::CommitHead(size_t count,
 
 void EngineConverter::Revert() { converter_->RevertConversion(&segments_); }
 
+void EngineConverter::RevertCommit() {
+  converter_->RevertCommittedConversion(&segments_);
+}
+
 void EngineConverter::ConfirmLastCommitLearning() {
   converter_->DiscardConversionRevertState(&segments_);
 }
@@ -1979,13 +2003,14 @@ bool EngineConverter::DeleteCandidateFromHistory(std::optional<int> id) {
       segments_, segments_.history_segments_size() + segment_index_, *id);
 }
 
-bool EngineConverter::DeleteOrSuppressCandidate(std::optional<int> id) {
+bool EngineConverter::DeleteOrSuppressCandidate(std::optional<int> id,
+                                                CandidateRemoval mode) {
   if (segment_index_ >= segments_.conversion_segments_size()) {
     return false;
   }
 
   if (id == std::nullopt) {
-    if (!candidate_list_.focused()) {
+    if (mode != CandidateRemoval::kFromKeymap || !candidate_list_.focused()) {
       return false;
     }
     id = candidate_list_.focused_candidate().id();
@@ -1995,6 +2020,7 @@ bool EngineConverter::DeleteOrSuppressCandidate(std::optional<int> id) {
   switch (GetCandidateDeletionAction(segment, *id,
                                      AllowsLastCandidateSuppression())) {
     case CandidateDeletionAction::kDeleteHistory:
+      if (mode != CandidateRemoval::kFromKeymap) return false;
       return converter_->DeleteCandidateFromHistory(
           segments_, segments_.history_segments_size() + segment_index_, *id);
     case CandidateDeletionAction::kSuppress: {
@@ -2249,8 +2275,11 @@ void EngineConverter::CandidateMoveToId(const int id,
   }
   DCHECK(CheckState(PREDICTION | CONVERSION));
 
+  const bool from_child = ShowingChildPanel();
   candidate_list_.MoveToId(id);
-  candidate_list_visible_ = false;
+  // A click on the group is navigation. A second click on a leaf uses
+  // the normal candidate selection policy.
+  candidate_list_visible_ = !from_child && ShowingChildPanel();
   UpdateSelectedCandidateIndex();
   SegmentFocus();
 }
@@ -2277,12 +2306,18 @@ std::optional<size_t> EngineConverter::CandidateShortcutIndex(
   return row;
 }
 
+bool EngineConverter::ShowingChildPanel() const {
+  return list_mode_ == PanelMode::kSingle && candidate_list_.size() != 0 &&
+         candidate_list_.focused_candidate().HasSubcandidateList();
+}
+
 bool EngineConverter::CanCommitShortcutSelection(
-    size_t app_owned_page_size) const {
+    size_t app_owned_page_size, bool from_child_panel) const {
   // App-owned pages expose individual transliterations, not their parent.
   if (!CheckState(CONVERSION) || candidate_list_.size() == 0 ||
       (app_owned_page_size == 0 &&
-       candidate_list_.focused_candidate().HasSubcandidateList())) {
+       candidate_list_.focused_candidate().HasSubcandidateList() &&
+       !(from_child_panel && ShowingChildPanel()))) {
     return false;
   }
   // A command in an earlier segment must not run as a side effect either.
@@ -2298,10 +2333,14 @@ bool EngineConverter::CandidateMoveToShortcut(char shortcut,
   if (!index.has_value()) {
     return false;
   }
-  const bool moved = app_owned_page_size == 0
-                         ? candidate_list_.MoveToVisibleIndex(*index)
-                         : candidate_list_.MoveToFlattenedPageIndex(
-                               *index, app_owned_page_size);
+  bool moved;
+  if (app_owned_page_size != 0) {
+    moved = candidate_list_.MoveToFlattenedPageIndex(*index, app_owned_page_size);
+  } else if (ShowingChildPanel()) {
+    moved = candidate_list_.MoveToChildVisibleIndex(*index);
+  } else {
+    moved = candidate_list_.MoveToVisibleIndex(*index);
+  }
   if (!moved) {
     MOZC_VLOG(1) << "shortcut is out of the range.";
     return false;
@@ -2369,6 +2408,98 @@ void EngineConverter::FillPreedit(const composer::Composer& composer,
   output::FillPreedit(composer, preedit);
 }
 
+bool EngineConverter::HasExactConversionAlternative(
+    absl::string_view reading, absl::string_view value) const {
+  if (!CheckState(CONVERSION) ||
+      request_type_ != ConversionRequest::CONVERSION ||
+      segments_.conversion_segments_size() != 1 || segment_index_ != 0 ||
+      reading.empty() || value.empty()) {
+    return false;
+  }
+  const Segment& segment = segments_.conversion_segment(0);
+  if (segment.key() != reading) return false;
+  // The segment also contains meta, hidden and de-duplicated entries.
+  // Use the same rows as FillCandidateWindow, without paging to a match.
+  using A = converter::Attribute;
+  constexpr uint32_t kInexact =
+      A::COMMAND_CANDIDATE | A::PARTIALLY_KEY_CONSUMED |
+      A::AUTO_PARTIAL_SUGGESTION | A::TYPING_CORRECTION |
+      A::SPELLING_CORRECTION | A::TYPING_COMPLETION | A::POST_CORRECTION |
+      A::KEY_EXPANDED_IN_DICTIONARY | A::USER_HISTORY_PREDICTION;
+  for (const auto& row : candidate_list_.visible_candidates()) {
+    const int id = row.id();
+    if (row.HasSubcandidateList() || id < 0 ||
+        id == candidate_list_.focused_id() || !segment.is_valid_index(id)) {
+      continue;
+    }
+    const converter::Candidate& c = segment.candidate(id);
+    if (c.key == reading && c.value == value && !(c.attributes & kInexact) &&
+        c.command == converter::Candidate::DEFAULT_COMMAND &&
+        c.effective_converted_segment_count() == 1) {
+      return true;
+    }
+  }
+  return false;
+}
+
+bool EngineConverter::PreferOrdinaryAlternative(absl::string_view reading,
+                                                absl::string_view baseline,
+                                                absl::string_view value) {
+  if (baseline == value || local_view_ || config_->incognito_mode() ||
+      request_->is_incognito_mode() || config_->presentation_mode() ||
+      config_->history_learning_level() != config::Config::DEFAULT_HISTORY ||
+      !HasExactConversionAlternative(reading, value) ||
+      candidate_list_.focused_id() != 0 ||
+      EffectivePin(reading, local_scope_) || IsSuppressedPair(reading, value)) {
+    return false;
+  }
+  Segment* segment = segments_.mutable_conversion_segment(0);
+  if (segment->segment_type() != Segment::FREE ||
+      segment->candidate(0).value != baseline) {
+    return false;
+  }
+
+  // Moving a candidate to the front shifts the whole prefix. Respect native
+  // history (including runner-up placements), dictionaries and fixed spans.
+  // Reject ambiguous aliases even when the displayed row itself is ordinary.
+  using A = converter::Attribute;
+  constexpr uint32_t allowed =
+      A::BEST_CANDIDATE | A::NO_VARIANTS_EXPANSION | A::NO_EXTRA_DESCRIPTION |
+      A::CONTEXT_SENSITIVE | A::SUFFIX_DICTIONARY;
+  int target = -1;
+  for (size_t i = 0; i < segment->candidates_size(); ++i) {
+    const auto& c = segment->candidate(i);
+    if ((c.ranking_constraints & (converter::RankingConstraint::HISTORY_PLACEMENT |
+                                  converter::RankingConstraint::GENERAL_HISTORY)) ||
+        (c.attributes & (A::USER_DICTIONARY | A::USER_SEGMENT_HISTORY_REWRITER |
+                         A::RERANKED | A::USER_HISTORY_PREDICTION)) ||
+        !c.user_dictionary_spans.empty()) {
+      return false;
+    }
+    if (target >= 0 && c.value != baseline && c.value != value) continue;
+    if (c.key != reading || c.effective_converted_segment_count() != 1 ||
+        c.ranking_constraints != converter::RankingConstraint::NONE ||
+        c.category != converter::Candidate::DEFAULT_CATEGORY ||
+        c.command != converter::Candidate::DEFAULT_COMMAND ||
+        (c.attributes & ~allowed) ||
+        (i != 0 && (c.attributes & A::BEST_CANDIDATE))) {
+      return false;
+    }
+    if (c.value == value) {
+      if (target >= 0) return false;
+      target = static_cast<int>(i);
+    }
+  }
+  if (target <= 0) return false;
+
+  // No cost or attribute changes. RERANKED belongs to an actual selection
+  // and BEST_CANDIDATE is the original reference used by history learning.
+  segment->move_candidate(target, 0);
+  UpdateCandidateList();
+  InitializeSelectedCandidateIndices();
+  return true;
+}
+
 bool EngineConverter::CanPinCandidate(int candidate_id,
                                       absl::string_view reading,
                                       absl::string_view value) const {
@@ -2376,7 +2507,7 @@ bool EngineConverter::CanPinCandidate(int candidate_id,
   // write guard. Do not persist an entry the converter cannot promote.
   if (!CheckState(CONVERSION) ||
       request_type_ != ConversionRequest::CONVERSION ||
-      config_->incognito_mode() ||
+      config_->incognito_mode() || request_->is_incognito_mode() ||
       segments_.conversion_segments_size() != 1 || segment_index_ != 0 ||
       !candidate_list_visible_ || candidate_id < 0) {
     return false;
@@ -2386,11 +2517,7 @@ bool EngineConverter::CanPinCandidate(int candidate_id,
     return false;
   }
   const converter::Candidate& candidate = segment.candidate(candidate_id);
-  if (candidate.key != reading || candidate.value != value ||
-      (candidate.attributes & converter::Attribute::COMMAND_CANDIDATE) ||
-      candidate.effective_converted_segment_count() != 1) {
-    return false;
-  }
+  if (!MatchesPin(candidate, reading, value)) return false;
   // A valid segment ID need not be present in the currently displayed list
   // (e.g. de-duplicated or not yet appended candidates).
   for (size_t i = 0; i < candidate_list_.size(); ++i) {
@@ -2804,8 +2931,10 @@ EngineConverter* EngineConverter::Clone() const {
   engine_converter->external_learning_revert_segments_.clear();
 
   if (engine_converter->CheckState(SUGGESTION | PREDICTION | CONVERSION)) {
-    // UpdateCandidateList() is not simple setter and it uses some members.
-    engine_converter->UpdateCandidateList();
+    // Rebuild with the original mode. A preference change during conversion
+    // must not alter the row selected by a shortcut in the restored viewport.
+    engine_converter->candidate_list_.Clear();
+    engine_converter->AppendCandidateList(/*restore_mode=*/true);
     if (engine_converter->candidate_list_.MoveToId(candidate_list_.focused_id())) {
       engine_converter->candidate_list_.RestoreFocusedViewportFrom(
           candidate_list_);
@@ -3059,7 +3188,7 @@ int GetT13nId(const transliteration::TransliterationType type) {
 }
 }  // namespace
 
-void EngineConverter::AppendCandidateList() {
+void EngineConverter::AppendCandidateList(bool restore_mode) {
   DCHECK(CheckState(SUGGESTION | PREDICTION | CONVERSION));
 
   // Meta candidates are added iff |candidate_list_| is empty.
@@ -3070,6 +3199,15 @@ void EngineConverter::AppendCandidateList() {
   // some lists), the most appropriate location to be added new meta candidates
   // cannot be decided).
   const bool add_meta_candidates = (candidate_list_.size() == 0);
+  if (add_meta_candidates && !restore_mode) {
+    list_mode_ = panel_mode_;
+    // Passive suggestions and predictions keep their original flat identity.
+    if (list_mode_ == PanelMode::kSingle &&
+        (!CheckState(CONVERSION) ||
+         request_type_ != ConversionRequest::CONVERSION)) {
+      list_mode_ = PanelMode::kFlat;
+    }
+  }
 
   DCHECK_LT(segment_index_, segments_.conversion_segments_size());
   const Segment& segment = segments_.conversion_segment(segment_index_);
@@ -3114,8 +3252,11 @@ void EngineConverter::AppendCandidateList() {
 
   // Set transliteration candidates
   CandidateList* transliterations;
-  if (use_cascading_window_) {
+  if (list_mode_ != PanelMode::kFlat) {
     transliterations = candidate_list_.AddSubCandidateList();
+    if (list_mode_ == PanelMode::kSingle) {
+      transliterations->set_page_size(candidate_list_.page_size());
+    }
     transliterations->set_rotate(false);
     transliterations->set_focused(true);
 
@@ -3226,17 +3367,47 @@ void EngineConverter::FillCandidateWindow(
   }
 
   const Segment& segment = segments_.conversion_segment(segment_index_);
+  if (ShowingChildPanel()) {
+    // Both standard panels have one list. Expose only its active level,
+    // with the original composition anchor and the child's own indices.
+    const CandidateList& child =
+        candidate_list_.focused_candidate().subcandidate_list();
+    output::FillCandidateWindow(segment, child, position, candidate_window,
+                                /*allow_last_candidate_suppression=*/false);
+    output::FillShortcuts(GetCandidateShortcuts(selection_shortcut_),
+                          candidate_window);
+    candidate_window->set_category(commands::TRANSLITERATION);
+    candidate_window->set_display_type(commands::MAIN);
+    output::FillFooter(commands::CONVERSION, candidate_window, child.fixed_pages());
+    candidate_window->mutable_footer()->set_label(child.name());
+    return;
+  }
   output::FillCandidateWindow(segment, candidate_list_, position,
                               candidate_window,
                               AllowsLastCandidateSuppression());
+  if (list_mode_ == PanelMode::kSingle) {
+    // The parent row opens a group. Its ID must be stable even when moving
+    // back out of the first child has left the hidden cursor at the end.
+    // Number shortcuts also enter at the first row (MoveToRangeIndex).
+    for (auto& row : *candidate_window->mutable_candidate()) {
+      const auto& item = candidate_list_.candidate(row.index());
+      if (item.HasSubcandidateList()) {
+        row.set_id(item.subcandidate_list().candidate(0).id());
+      }
+    }
+  }
   // The renderer owns only presentation. The server annotates which visible
   // candidate matches the persisted pin for the exact single-segment reading.
   if (CheckState(CONVERSION) && request_type_ == ConversionRequest::CONVERSION &&
-      segments_.conversion_segments_size() == 1 && !config_->incognito_mode()) {
+      segments_.conversion_segments_size() == 1 && !config_->incognito_mode() &&
+      !request_->is_incognito_mode()) {
     candidate_window->set_pin_reading(std::string(segment.key()));
     const auto pinned = PinnedCandidateStore::Instance().Lookup(segment.key());
     for (auto& c : *candidate_window->mutable_candidate()) {
-      if (!c.has_id()) continue;
+      if (!c.has_id() ||
+          candidate_list_.candidate(c.index()).HasSubcandidateList()) {
+        continue;
+      }
       c.set_pin_eligible(CanPinCandidate(c.id(), segment.key(), c.value()));
       if (pinned.has_value()) c.set_pinned(c.value() == *pinned);
     }
@@ -3369,7 +3540,7 @@ void EngineConverter::SetConfig(std::shared_ptr<const config::Config> config) {
   config_ = std::move(config);
   updated_command_ = converter::Candidate::DEFAULT_COMMAND;
   selection_shortcut_ = config_->selection_shortcut();
-  use_cascading_window_ = config_->use_cascading_window();
+  set_use_cascading_window(config_->use_cascading_window());
   const auto& presentation = config_->candidate_window_presentation();
   candidate_list_.SetScrolling(presentation.fixed_pages(),
                                presentation.scroll_margin());

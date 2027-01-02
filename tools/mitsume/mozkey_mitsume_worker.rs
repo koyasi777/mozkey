@@ -98,6 +98,10 @@ fn run() -> Result<(), ()> {
     let mut buf = Vec::with_capacity(MAX_FRAME + 1);
     while receive(&mut input, &mut buf)? {
         let q = decode(&buf).ok_or(())?;
+        // The parsed request owns its strings. Do not keep a second copy
+        // in the reusable frame while waiting for a continuation or new job.
+        #[cfg(target_os = "linux")]
+        buf.fill(0);
         let texts: Vec<&str> = q.surfaces.iter().map(String::as_str).collect();
         let (forward, ids) = rt.forward(&q.context, &texts).map_err(|_| ())?;
         let scores = if ids.is_empty() {

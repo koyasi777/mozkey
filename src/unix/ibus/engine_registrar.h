@@ -74,6 +74,8 @@ class EngineRegistrar {
   static void SetCapabilities(IBusEngine* engine, guint capabilities);
   static void SetCursorLocation(IBusEngine* engine, gint x, gint y, gint w,
                                 gint h);
+  static void SetSurroundingText(IBusEngine* engine, IBusText* text,
+                                 guint cursor, guint anchor);
   static void SetContentType(IBusEngine* engine, guint purpose, guint hints);
 };
 

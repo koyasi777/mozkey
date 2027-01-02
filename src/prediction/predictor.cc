@@ -162,6 +162,10 @@ void Predictor::Revert(uint32_t revert_id) {
   user_history_predictor_->Revert(revert_id);
 }
 
+void Predictor::RevertCommit(uint32_t revert_id) {
+  user_history_predictor_->RevertCommit(revert_id);
+}
+
 void Predictor::DiscardRevert(uint32_t revert_id) {
   user_history_predictor_->DiscardRevert(revert_id);
 }

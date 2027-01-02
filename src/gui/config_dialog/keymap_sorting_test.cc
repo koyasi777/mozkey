@@ -2,6 +2,8 @@
 // SPDX-License-Identifier: BSD-3-Clause
 
 #include <QApplication>
+#include <QComboBox>
+#include <QLineEdit>
 #include <QDialogButtonBox>
 #include <QHeaderView>
 #include <QKeyEvent>
@@ -24,6 +26,7 @@
 #include "base/system_util.h"
 #include "composer/key_parser.h"
 #include "gui/config_dialog/command_sequence_editor_dialog.h"
+#include "gui/config_dialog/keybinding_editor.h"
 #include "gui/config_dialog/keymap_editor.h"
 #include "protocol/commands.pb.h"
 #include "protocol/config.pb.h"
@@ -302,6 +305,75 @@ int Run() {
     if (!ok) ++failures;
     std::cout << "KEYMAP544 " << name << (ok ? " PASS" : " FAIL") << std::endl;
   };
+#ifdef __linux__
+  {
+    KeyBindingEditor binding(nullptr, nullptr);
+    auto* edit = binding.findChild<QLineEdit*>("KeyBindingLineEdit");
+    auto* ctrl = binding.findChild<QComboBox*>("CtrlSideComboBox");
+    auto* shift = binding.findChild<QComboBox*>("ShiftSideComboBox");
+    check("linux_selectors", edit && ctrl && shift);
+    if (edit && ctrl && shift) {
+      auto press = [&](int key, quint32 sym, Qt::KeyboardModifiers mods) {
+        QKeyEvent event(QEvent::KeyPress, key, mods, 0, sym, 0);
+        QApplication::sendEvent(edit, &event);
+      };
+      press(Qt::Key_Control, 0xffe4, Qt::NoModifier);
+      press(Qt::Key_Shift, 0xffe1, Qt::ControlModifier);
+      press(Qt::Key_F6, 0xffc3, Qt::ControlModifier | Qt::ShiftModifier);
+      check("linux_capture_sides", binding.GetBinding() == "RightCtrl LeftShift F6"
+            && ctrl->currentIndex() == 2 && shift->currentIndex() == 1);
+      ctrl->setCurrentIndex(0);
+      shift->setCurrentIndex(2);
+      check("linux_generalize", binding.GetBinding() == "Ctrl RightShift F6");
+      const QString both = "LeftCtrl RightCtrl LeftShift RightShift F6";
+      binding.SetBinding(both);
+      check("linux_both_sides_import", binding.GetBinding() == both
+            && !ctrl->isEnabled() && !shift->isEnabled());
+      binding.SetBinding("Ctrl k");
+      check("linux_no_stale_shift", ctrl->isEnabled() && !shift->isEnabled()
+            && ctrl->currentIndex() == 0);
+    }
+  }
+#endif
+  {
+    KeyBindingEditor dialog(nullptr, nullptr);
+    auto* edit = dialog.findChild<QLineEdit*>("KeyBindingLineEdit");
+    auto* alt = dialog.findChild<QComboBox*>("AltSideComboBox");
+    auto* buttons = dialog.findChild<QDialogButtonBox*>();
+    auto* ok = buttons ? buttons->button(QDialogButtonBox::Ok) : nullptr;
+    check("linux_alt_selector", alt && edit && ok);
+    if (edit && ok) {
+      auto type = [&](QEvent::Type t, int key, quint32 native,
+                      Qt::KeyboardModifiers mods) {
+        QKeyEvent e(t, key, mods, 0, native, 0);
+        QApplication::sendEvent(edit, &e);
+      };
+      type(QEvent::KeyPress, Qt::Key_Alt, 0xffea, Qt::NoModifier);
+      check("linux_alt_not_standalone", !ok->isEnabled());
+      type(QEvent::KeyPress, Qt::Key_F6, 0xffc3, Qt::AltModifier);
+      check("linux_keep_alt", dialog.GetBinding() == "RightAlt F6" &&
+            ok->isEnabled());
+      if (alt) {
+        check("linux_right_alt", alt->isEnabled() && alt->currentIndex() == 2);
+        alt->setCurrentIndex(0);
+        check("linux_either_alt", dialog.GetBinding() == "Alt F6");
+        alt->setCurrentIndex(1);
+        check("linux_left_alt", dialog.GetBinding() == "LeftAlt F6");
+        dialog.SetBinding("LeftAlt RightAlt Ctrl k");
+        check("linux_both_alt", !alt->isEnabled() &&
+              dialog.GetBinding() == "LeftAlt RightAlt Ctrl k");
+      }
+      type(QEvent::KeyRelease, Qt::Key_F6, 0xffc3, Qt::AltModifier);
+      type(QEvent::KeyPress, Qt::Key_K, 'k', Qt::ControlModifier | Qt::AltModifier);
+      check("linux_hidden_modifiers", dialog.GetBinding() == "Ctrl Alt k");
+      type(QEvent::KeyRelease, Qt::Key_K, 'k', Qt::NoModifier);
+      type(QEvent::KeyPress, Qt::Key_F6, 0xffc3, Qt::GroupSwitchModifier);
+      check("linux_no_altgr_binding", !ok->isEnabled());
+      type(QEvent::KeyRelease, Qt::Key_F6, 0xffc3, Qt::NoModifier);
+      type(QEvent::KeyPress, Qt::Key_F6, 0xffc3, Qt::NoModifier);
+      check("linux_alt_cleared", dialog.GetBinding() == "F6" && ok->isEnabled());
+    }
+  }
   for (auto order : {Qt::AscendingOrder, Qt::DescendingOrder}) {
     const std::string suffix = order == Qt::AscendingOrder ? "asc" : "desc";
     check("edit_" + suffix, EditCase(order, false));

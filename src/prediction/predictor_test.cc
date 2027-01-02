@@ -146,6 +146,8 @@ class MockPredictor : public PredictorInterface {
  public:
   MockPredictor() = default;
   ~MockPredictor() override = default;
+  MOCK_METHOD(void, Revert, (uint32_t), (override));
+  MOCK_METHOD(void, RevertCommit, (uint32_t), (override));
   MOCK_METHOD(std::vector<Result>, Predict, (const ConversionRequest& request),
               (const, override));
   MOCK_METHOD(std::vector<Result>, Convert, (const ConversionRequest& request),
@@ -290,6 +292,18 @@ class PredictorTest : public ::testing::Test {
   commands::Context context_;
   Result history_result_;
 };
+
+TEST_F(PredictorTest, WholeCommitUndoOnlyReachesHistory) {
+  auto dictionary = std::make_unique<MockPredictor>();
+  auto history = std::make_unique<MockPredictor>();
+  EXPECT_CALL(*dictionary, RevertCommit(_)).Times(0);
+  EXPECT_CALL(*dictionary, Revert(_)).Times(0);
+  EXPECT_CALL(*history, RevertCommit(17));
+  EXPECT_CALL(*history, Revert(18));
+  Predictor predictor(*modules_, std::move(dictionary), std::move(history));
+  predictor.RevertCommit(17);
+  predictor.Revert(18);
+}
 
 TEST_F(PredictorTest, AllPredictorsReturnTrue) {
   auto predictor = std::make_unique<Predictor>(

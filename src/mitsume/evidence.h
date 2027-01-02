@@ -24,6 +24,9 @@ bool ValidReading(std::string_view text, const Literals& literals = {});
 // Exact spelling, including width, case and punctuation.
 std::u32string AsciiSpelling(std::string_view text);
 
+// The local worker accepts an empty context or a bounded UTF-8 prefix.
+bool ValidLeftContext(std::string_view text);
+
 // Only complete Mozc surfaces can be scored. Order is part of the request.
 bool ValidSurfaces(const std::vector<std::string>& surfaces,
                    const Literals& literals = {});

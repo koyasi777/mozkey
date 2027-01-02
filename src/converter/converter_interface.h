@@ -40,6 +40,7 @@
 #include "absl/types/span.h"
 #include "converter/segments.h"
 #include "request/conversion_request.h"
+#include "request/options.h"
 
 namespace mozc {
 
@@ -127,6 +128,15 @@ class ConverterInterface {
   [[nodiscard]]
   virtual bool StartReverseConversion(Segments* segments,
                                       absl::string_view key) const = 0;
+
+  // An alternate backend can still decline an expired operation without
+  // implementing cooperative cancellation inside its lookup.
+  [[nodiscard]] virtual bool StartReverseConversionUntil(
+      Segments* segments, absl::string_view key,
+      ConversionDeadline deadline) const {
+    return !deadline.Expired() && StartReverseConversion(segments, key) &&
+           !deadline.Expired();
+  }
 
   // Starts prediction for given request.
   [[nodiscard]]
@@ -256,6 +266,11 @@ class ConverterInterface {
 
   // Revert last Finish operation
   virtual void RevertConversion(Segments* segments) const = 0;
+
+  // A complete rollback never retains a prefix from the next input context.
+  virtual void RevertCommittedConversion(Segments* segments) const {
+    RevertConversion(segments);
+  }
 
   // Delete candidate from user input history.
   // Returns false if the candidate was not found or deletion failed.

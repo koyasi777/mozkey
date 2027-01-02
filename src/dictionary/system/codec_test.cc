@@ -622,6 +622,29 @@ TEST_F(SystemDictionaryCodecTest, TokenRandomTest) {
   CheckDecoded();
 }
 
+TEST_F(SystemDictionaryCodecTest, ReverseMatchesDecodeForEveryHeader) {
+  SystemDictionaryCodec codec;
+  for (int header = 0; header < 256; ++header) {
+    // Vary both possible cost lengths at all four possible positions.
+    for (int mask = 0; mask < 16; ++mask) {
+      uint8_t bytes[9] = {static_cast<uint8_t>(header), 1, 2, 3, 4, 5, 6, 7, 8};
+      for (int i = 0; i < 4; ++i) {
+        if (mask & (1 << i)) bytes[i + 1] |= 0x80;
+      }
+      Token token;
+      TokenInfo info(&token);
+      int read_bytes = 0;
+      int reverse_bytes = 0;
+      int id = -2;
+      const bool more = codec.DecodeToken(bytes, &info, &read_bytes);
+      EXPECT_EQ(codec.ReadTokenForReverseLookup(bytes, &id, &reverse_bytes),
+                more);
+      EXPECT_EQ(reverse_bytes, read_bytes);
+      EXPECT_EQ(id, info.id_in_value_trie);
+    }
+  }
+}
+
 TEST_F(SystemDictionaryCodecTest, ReadTokenRandomTest) {
   auto codec = std::make_unique<SystemDictionaryCodec>();
   InitTokens(50);

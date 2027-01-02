@@ -630,7 +630,7 @@ void NBestGenerator<TConnector>::SetCandidates(const ConversionOptions& options,
     return;
   }
 
-  while (segment.candidates_size() < expand_size) {
+  while (segment.candidates_size() < expand_size && !options.deadline.Expired()) {
     Candidate* candidate = segment.push_back_candidate();
     DCHECK(candidate);
 

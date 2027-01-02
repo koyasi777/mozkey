@@ -87,6 +87,10 @@ class IPCClientInterface {
 
   // return last error
   virtual IPCErrorType GetLastIPCError() const = 0;
+
+  // For a timed-out, fully written request only. A readable or closed peer
+  // ends the wait. No reply bytes may be reused or presented to a client.
+  virtual bool WaitingForReply() const { return false; }
 };
 
 #ifdef __APPLE__
@@ -158,6 +162,10 @@ class IPCClient : public IPCClientInterface {
 
   IPCErrorType GetLastIPCError() const override { return last_ipc_error_; }
 
+#if defined(__linux__) && !defined(__ANDROID__) && !defined(__wasm__)
+  bool WaitingForReply() const override;
+#endif
+
   // terminate the server process named |name|
   // Do not use it unless version mismatch happens
   static bool TerminateServer(absl::string_view name);
@@ -180,6 +188,9 @@ class IPCClient : public IPCClientInterface {
   MachPortManagerInterface* mach_port_manager_;
 #else   // _WIN32
   int socket_;
+#if defined(__linux__) && !defined(__ANDROID__) && !defined(__wasm__)
+  bool read_timed_out_ = false;
+#endif
 #endif  // _WIN32
   bool connected_;
   IPCPathManager* ipc_path_manager_;

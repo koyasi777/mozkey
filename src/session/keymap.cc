@@ -212,8 +212,11 @@ bool KeyMapManager::ApplyPrimarySessionKeymap(
     return LoadFile(keymap_file);
   } else {
     // For custom keymap, apply keymap in the config message.
-#ifndef NDEBUG
-    // make a copy of keymap file just for debugging
+    // On desktop Linux the settings dialog also parses unsaved edits.
+    // Neither parsing nor inspection may persist the user's draft.
+#if !defined(NDEBUG) && \
+    (!defined(__linux__) || defined(__ANDROID__) || defined(GOOGLE_JAPANESE_INPUT_BUILD))
+    // Make a copy of the keymap file for debugging.
     const char* keymap_file = GetKeyMapFileName(keymap);
     const std::string filename = ConfigFileStream::GetFileName(keymap_file);
     OutputFileStream ofs(filename);
@@ -222,7 +225,7 @@ bool KeyMapManager::ApplyPrimarySessionKeymap(
       ofs << "# Nothing happens when you edit this file manually." << std::endl;
       ofs << custom_keymap_table;
     }
-#endif  // NDEBUG
+#endif  // Debug copy outside desktop Linux.
 
     std::istringstream ifs(custom_keymap_table);
     // ConfigHandler persists any candidate-hide CUSTOM migration into the
@@ -966,11 +969,9 @@ bool KeyMapManager::GetCommandPrediction(
   return keymap_conversion_.GetCommand(key_event, command);
 }
 
-std::vector<std::string> KeyMapManager::GetKeyBindingsForConversionCommand(
-    ConversionState::Commands command) const {
-  std::vector<KeyMap<ConversionState>::NamedBinding> bindings;
-  keymap_conversion_.AppendNamedBindings(command, &bindings);
-
+namespace {
+template <typename Binding>
+std::vector<std::string> SortedKeyNames(const std::vector<Binding>& bindings) {
   std::vector<std::string> result;
   result.reserve(bindings.size());
   for (const auto& [key, name] : bindings) {
@@ -985,6 +986,52 @@ std::vector<std::string> KeyMapManager::GetKeyBindingsForConversionCommand(
             });
   result.erase(std::unique(result.begin(), result.end()), result.end());
   return result;
+}
+
+}  // namespace
+
+bool ContainsReconversion(const CommandSequence& sequence) {
+  return std::any_of(sequence.begin(), sequence.end(),
+                     [](const std::string& name) {
+                       return name == "Reconvert" ||
+                              name == "ReconvertSelectionOrInsertSpace";
+                     });
+}
+
+KeyMapManager::PrecompositionBindings
+KeyMapManager::InspectPrecompositionBindings(bool zero_query) const {
+  using Binding = KeyMap<PrecompositionState>::NamedBinding;
+  std::map<PrecompositionState::Commands, std::vector<Binding>> single;
+  std::vector<Binding> macros;
+  const auto collect = [&](const auto& layer, bool fallback) {
+    layer.VisitNamedSequences(
+        [&](KeyInformation key, const std::string& name,
+            PrecompositionState::Commands command, const CommandSequence& seq) {
+          // Match GetCommandSequenceZeroQuerySuggestion: any explicit rule
+          // shadows the same key, even if that rule is not displayed.
+          if (fallback && keymap_zero_query_suggestion_.HasBinding(key)) return;
+          if (seq.size() == 1) {
+            single[command].emplace_back(key, name);
+          } else if (seq.size() > 1 && ContainsReconversion(seq)) {
+            macros.emplace_back(key, name);
+          }
+        });
+  };
+  collect(keymap_precomposition_, zero_query);
+  if (zero_query) collect(keymap_zero_query_suggestion_, false);
+  PrecompositionBindings result;
+  for (const auto& [command, bindings] : single) {
+    result.singles.emplace(command, SortedKeyNames(bindings));
+  }
+  result.reconversion_macros = SortedKeyNames(macros);
+  return result;
+}
+
+std::vector<std::string> KeyMapManager::GetKeyBindingsForConversionCommand(
+    ConversionState::Commands command) const {
+  std::vector<KeyMap<ConversionState>::NamedBinding> bindings;
+  keymap_conversion_.AppendNamedBindings(command, &bindings);
+  return SortedKeyNames(bindings);
 }
 
 std::vector<std::string> KeyMapManager::GetKeyBindingsForPredictionCommand(

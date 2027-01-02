@@ -32,6 +32,7 @@
 #include "absl/types/span.h"
 
 #ifndef NO_USAGE_REWRITER
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <string>
@@ -79,8 +80,6 @@ UsageRewriter::UsageRewriter(absl::string_view base_conjugation_suffix_data,
   const size_t num_conj_suffix =
       conjugation_suffix_data.size() / (2 * sizeof(uint32_t));
 
-  // TODO(taku): To reduce memory footprint, better to replace it with
-  // binary search over the conjugation_suffix_data directly.
   for (const UsageDictItem& token : tokens) {
     if (static_cast<uint64_t>(token.conjugation_id) + 1 >= num_conj_indices) {
       continue;
@@ -104,12 +103,24 @@ UsageRewriter::UsageRewriter(absl::string_view base_conjugation_suffix_data,
           conjugation_suffix_data.data() + suffix_offset + sizeof(uint32_t));
       const absl::string_view key_suffix = string_array_[key_suffix_idx];
       const absl::string_view value_suffix = string_array_[value_suffix_idx];
-      const StrPair key_value1(absl::StrCat(key, key_suffix),
-                               absl::StrCat(value, value_suffix));
-      key_value_usageitem_map_[key_value1] = &token;
-
-      const StrPair key_value2("", key_value1.second);
-      key_value_usageitem_map_[key_value2] = &token;
+      Surface& surface = surfaces_[absl::StrCat(value, value_suffix)];
+      if (!surface.fallback) ++num_entries_;
+      surface.fallback = &token;
+      if (key.empty() && key_suffix.empty()) continue;
+      std::string reading = absl::StrCat(key, key_suffix);
+      auto& entries = surface.readings;
+      const auto it = std::find_if(entries.begin(), entries.end(),
+                                   [&](const auto& e) {
+                                     return e.first == reading;
+                                   });
+      // The last record wins for both keys. Preserve the number of
+      // distinct keys used as the starting ID for user comments.
+      if (it == entries.end()) {
+        entries.emplace_back(std::move(reading), &token);
+        ++num_entries_;
+      } else {
+        it->second = &token;
+      }
     }
   }
 }
@@ -166,29 +177,28 @@ UsageRewriter::LookupUnmatchedUsageHeuristically(
     return nullptr;
   }
 
-  // key is empty;
-  const StrPair key_value("", value);
-  const auto itr = key_value_usageitem_map_.find(key_value);
-  if (itr == key_value_usageitem_map_.end()) {
-    return nullptr;
+  const UsageDictItem* token = Find("", value);
+  if (token && candidate.content_key.starts_with(string_array_[token->key_index])) {
+    return token;
   }
-  // Check result key part is a prefix of the content_key.
-  const absl::string_view key = string_array_[itr->second->key_index];
-  if (candidate.content_key.starts_with(key)) {
-    return itr->second;
-  }
+  return nullptr;
+}
 
+const UsageRewriter::UsageDictItem* UsageRewriter::Find(
+    absl::string_view key, absl::string_view value) const {
+  const auto it = surfaces_.find(value);
+  if (it == surfaces_.end()) return nullptr;
+  if (key.empty()) return it->second.fallback;
+  for (const auto& [reading, token] : it->second.readings) {
+    if (reading == key) return token;
+  }
   return nullptr;
 }
 
 const UsageRewriter::UsageDictItem* UsageRewriter::LookupUsage(
     const converter::Candidate& candidate) const {
-  const absl::string_view key = candidate.content_key;
-  const absl::string_view value = candidate.content_value;
-  const StrPair key_value(key, value);
-  if (const auto itr = key_value_usageitem_map_.find(key_value);
-      itr != key_value_usageitem_map_.end()) {
-    return itr->second;
+  if (const auto* token = Find(candidate.content_key, candidate.content_value)) {
+    return token;
   }
   return LookupUnmatchedUsageHeuristically(candidate);
 }
@@ -214,7 +224,7 @@ bool UsageRewriter::Rewrite(const ConversionRequest& request,
   // dictionary.  Since just the uniqueness in one Segments is sufficient, for
   // usage from the user dictionary, we simply assign sequential numbers larger
   // than the maximum ID of the embedded usage dictionary.
-  int32_t usage_id_for_user_comment = key_value_usageitem_map_.size();
+  int32_t usage_id_for_user_comment = num_entries_;
   std::string comment;  // LookupComment rarely returns true.
   for (size_t i = 0; i < segments->conversion_segments_size(); ++i) {
     Segment* segment = segments->mutable_conversion_segment(i);

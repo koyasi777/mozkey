@@ -3,6 +3,7 @@
 
 #include <memory>
 #include <string>
+#include <string_view>
 
 #include "zenz_scorer/llama_server_process.h"
 
@@ -17,7 +18,13 @@ struct PosixScorerRuntimeOptions {
   int n_predict = 64;
 };
 
-// Owns the complete macOS scorer runtime: the private Unix-domain socket
+// Select the fixed, bundled model and launch settings together with the
+// protocol compiled into the scorer. Never infer the format from files found
+// on disk or take model names and flags from the requesting application.
+PosixScorerRuntimeOptions BundledPosixRuntimeOptions(
+    std::string_view executable_directory, std::string_view socket_path);
+
+// Owns the complete POSIX scorer runtime: the private Unix-domain socket
 // listener and one authenticated localhost llama-server child process.
 class PosixScorerRuntime final {
  public:

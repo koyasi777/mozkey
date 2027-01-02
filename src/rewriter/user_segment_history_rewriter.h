@@ -70,6 +70,7 @@ class UserSegmentHistoryRewriter : public RewriterInterface {
   bool Reload() override;
   void Clear() override;
   void Revert(const Segments& segments) override;
+  void RevertCommit(const Segments& segments) override;
   void DiscardRevert(const Segments& segments) override;
   bool ClearHistoryEntry(const Segments& segments, size_t segment_index,
                          int candidate_index) override;
@@ -102,26 +103,22 @@ class UserSegmentHistoryRewriter : public RewriterInterface {
     const converter::Candidate* candidate;
   };
 
+  // One record per changed storage key. An empty previous value means that
+  // this commit created the entry (segment.db values are always four bytes).
   struct RevertEntry {
     std::string key;
-    std::string value;
-    size_t value_begin = 0;
     size_t value_end = 0;
-  };
-
-  struct StorageRevertEntry {
-    std::string key;
-    std::optional<std::string> previous_value;
+    std::string previous;
+    uint32_t previous_time = 0;
+    std::string written;
+    uint32_t written_time = 0;
   };
 
   struct PendingRevert {
     std::vector<RevertEntry> entries;
     std::string committed_value;
-
-    // Ordinary Mozc commits use deferred partial revert. External Zenz commits
-    // are one transaction and restore every touched segment.db key immediately.
-    bool reversible_external_learning = false;
-    std::vector<StorageRevertEntry> external_storage_entries;
+    std::string filename;
+    bool external = false;
   };
 
   static Segments MakeLearningSegmentsFromInnerSegments(
@@ -134,39 +131,25 @@ class UserSegmentHistoryRewriter : public RewriterInterface {
   bool Replaceable(const ConversionRequest& request,
                    const converter::Candidate& best_candidate,
                    const converter::Candidate& target_candidate) const;
-  // |revert_entries| will be stored to Segments and used to revert last
-  // Finish() operation in Revert().
   void RememberFirstCandidate(
       const ConversionRequest& request, const Segments& segments,
       size_t segment_index, size_t value_begin, size_t value_end,
-      std::vector<RevertEntry>& revert_entries,
-      std::vector<StorageRevertEntry>* external_storage_entries);
+      PendingRevert& changes);
 
   bool ShouldRewrite(const Segment& segment, size_t* max_candidates_size) const;
-  void InsertTriggerKey(
-      const Segment& segment,
-      std::vector<StorageRevertEntry>* external_storage_entries);
+  void InsertTriggerKey(const Segment& segment, size_t value_begin,
+                        PendingRevert& changes);
   bool IsPunctuation(const Segment& seg,
                      const converter::Candidate& candidate) const;
   bool SortCandidates(absl::Span<const ScoreCandidate> sorted_scores,
                       Segment* segment) const;
   Score Fetch(absl::string_view key, uint32_t weight) const;
-  void Insert(
-      absl::string_view key, absl::string_view value,
-      size_t value_begin, size_t value_end, bool force,
-      std::vector<RevertEntry>& revert_entries,
-      std::vector<StorageRevertEntry>* external_storage_entries);
-
-  void MaybeInsertRevertEntry(absl::string_view key, absl::string_view value,
-                              size_t value_begin, size_t value_end,
-                              std::vector<RevertEntry>& revert_entries);
-
-  // Captures the exact raw 4-byte segment.db value before an external
-  // transaction touches |key|. Returns false when a new insertion would evict
-  // unrelated history from a full LRU, in which case that enrichment is skipped.
-  bool PrepareExternalStorageWrite(
-      absl::string_view key,
-      std::vector<StorageRevertEntry>* external_storage_entries);
+  void Insert(absl::string_view key, const char* value, size_t value_end,
+              bool force, PendingRevert& changes);
+  void RevertImpl(uint64_t id, bool whole_commit);
+  void Restore(const PendingRevert& changes, size_t retained_size) const;
+  void ClearRevertState();
+  void ForgetKey(absl::string_view key);
 
   void MaybeApplyPendingRevert(const ConversionRequest& request) const;
   // Returns true if deletion succeeded.
@@ -185,8 +168,9 @@ class UserSegmentHistoryRewriter : public RewriterInterface {
   // is available.
   //
   // UserSegmentHistoryRewriter instances can be reconstructed between Revert()
-  // and the next Rewrite(), so this state must not be an instance member.
-  static std::optional<PendingRevert> pending_revert_;
+  // and the next Rewrite() on the same conversion thread. Never use a
+  // different storage or another thread's request to resolve this edit.
+  static thread_local std::optional<PendingRevert> pending_revert_;
 };
 
 }  // namespace mozc

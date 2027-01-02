@@ -66,6 +66,12 @@ bool ValidReading(std::string_view text, const Literals& literals) {
   return has_kana && next == literals.end();
 }
 
+bool ValidLeftContext(std::string_view text) {
+  return text.size() <= kMaxLeftContext * 4 && Util::IsValidUtf8(text) &&
+         Util::CharsLen(text) <= kMaxLeftContext &&
+         text.find('\0') == std::string_view::npos;
+}
+
 std::u32string AsciiSpelling(std::string_view text) {
   std::u32string spelling;
   for (char32_t c : Util::Utf8ToUtf32(text)) {

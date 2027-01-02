@@ -68,11 +68,7 @@ bool ParseReady(std::string_view frame, Model model) {
 // The reading stays in the server. Only the approved context and the
 // bounded list of distinct, complete surfaces cross the private pipe.
 std::string MakeRequest(uint32_t id, const Query& query) {
-  if (!id || !query.Valid() ||
-      query.left.size() > kMaxLeftContext * 4 ||
-      !Util::IsValidUtf8(query.left) ||
-      Util::CharsLen(query.left) > kMaxLeftContext ||
-      query.left.find('\0') != std::string::npos)
+  if (!id || !query.Valid())
     return {};
   Struct request;
   auto& fields = *request.mutable_fields();

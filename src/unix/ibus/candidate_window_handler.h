@@ -30,13 +30,17 @@
 #ifndef MOZC_UNIX_IBUS_CANDIDATE_WINDOW_HANDLER_H_
 #define MOZC_UNIX_IBUS_CANDIDATE_WINDOW_HANDLER_H_
 
+#include <cstdint>
+#include <functional>
 #include <memory>
+#include <optional>
 #include <string>
 
 #include "absl/strings/string_view.h"
 #include "protocol/commands.pb.h"
 #include "protocol/renderer_command.pb.h"
 #include "renderer/renderer_interface.h"
+#include "unix/common/candidate_click.h"
 #include "unix/ibus/candidate_window_handler_interface.h"
 #include "unix/ibus/ibus_wrapper.h"
 
@@ -44,6 +48,7 @@ namespace mozc {
 namespace ibus {
 
 class GsettingsObserver;
+class ClickReceiver;
 
 class CandidateWindowHandler : public CandidateWindowHandlerInterface {
  public:
@@ -65,7 +70,20 @@ class CandidateWindowHandler : public CandidateWindowHandlerInterface {
   virtual void OnIBusUseCustomFontDescriptionChanged(
       bool use_custom_font_description);
 
+  // Returns true only for a submitted graphical indicator. Reading consent
+  // is independent and defaults to panel-only, including ordinary Update().
+  bool UpdateWithIndicator(IbusEngineWrapper* engine,
+                           const commands::Output& output, bool authorized,
+                           bool allow_reading = false);
+  bool HasReading() const { return !reading_.empty(); }
+  bool HasIndicator() const { return badge_ != AppInfo::BADGE_HIDDEN; }
+  void SetVerticalWriting(bool vertical);
+  void SetUsageVisible(bool visible) { show_usage_ = visible; }
+  void SetJapaneseLabels(bool japanese) { japanese_labels_ = japanese; }
   void RegisterGSettingsObserver();
+  void RegisterClickHandler(
+      std::function<void(IbusEngineWrapper*, unix_frontend::CandidateGesture)>
+          on_click);
 
   void OnSettingsUpdated(absl::string_view key,
                          const GsettingsWrapper::Variant& value);
@@ -78,11 +96,19 @@ class CandidateWindowHandler : public CandidateWindowHandlerInterface {
   std::unique_ptr<commands::Output> last_update_output_;
 
  private:
+  bool japanese_labels_ = false;
+  bool show_usage_ = false;
   std::string GetFontDescription() const;
   std::string custom_font_description_;
   bool use_custom_font_description_;
   std::unique_ptr<GsettingsObserver> settings_observer_;
-  commands::RendererCommand::Rectangle preedit_begin_;
+  std::unique_ptr<ClickReceiver> clicks_;
+  using AppInfo = commands::RendererCommand::ApplicationInfo;
+  AppInfo::LinuxConversionStatus badge_ = AppInfo::BADGE_HIDDEN;
+  std::string reading_;
+  bool has_preedit_ = false;
+  bool vertical_ = false;
+  std::optional<commands::RendererCommand::Rectangle> preedit_begin_;
 };
 
 }  // namespace ibus

@@ -30,6 +30,7 @@
 #include "dictionary/user_dictionary_importer.h"
 
 #include <algorithm>
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -254,13 +255,18 @@ TextInputIterator::TextInputIterator(IMEType ime_type,
     return;
   }
 
-  IMEType guessed_type = NUM_IMES;
-  std::string line;
-  if (iter_->Next(&line)) {
-    guessed_type = GuessIMEType(line);
-    iter_->Reset();
+  // Consume the file signature only at byte zero. Keep the line used
+  // for detection so even a non-seekable input is parsed exactly once.
+  bool first = true;
+  while (iter_->Next(&first_line_)) {
+    Util::ChopReturns(&first_line_);
+    if (first && first_line_.starts_with("\xEF\xBB\xBF")) {
+      first_line_.erase(0, 3);
+    }
+    first = false;
+    if (!first_line_.empty()) break;
   }
-
+  const IMEType guessed_type = GuessIMEType(first_line_);
   ime_type_ = DetermineFinalIMEType(ime_type, guessed_type);
 
   MOZC_VLOG(1) << "Setting type to: " << static_cast<int>(ime_type_);
@@ -268,16 +274,13 @@ TextInputIterator::TextInputIterator(IMEType ime_type,
 
 bool TextInputIterator::IsAvailable() const {
   DCHECK(iter_);
-  return (iter_->IsAvailable() && ime_type_ != IME_AUTO_DETECT &&
-          ime_type_ != NUM_IMES);
+  return ime_type_ != IME_AUTO_DETECT && ime_type_ != NUM_IMES &&
+         (!first_line_.empty() || iter_->IsAvailable());
 }
 
 bool TextInputIterator::Next(RawEntry* entry) {
   DCHECK(iter_);
-  if (!IsAvailable()) {
-    LOG(ERROR) << "iterator is not available";
-    return false;
-  }
+  if (!IsAvailable()) return false;
 
   if (entry == nullptr) {
     LOG(ERROR) << "Entry is nullptr";
@@ -287,7 +290,8 @@ bool TextInputIterator::Next(RawEntry* entry) {
   entry->Clear();
 
   std::string line;
-  while (iter_->Next(&line)) {
+  while (!first_line_.empty() || iter_->Next(&line)) {
+    if (!first_line_.empty()) line.swap(first_line_);
     Util::ChopReturns(&line);
     // Skip empty lines.
     if (line.empty()) {
@@ -310,43 +314,43 @@ bool TextInputIterator::Next(RawEntry* entry) {
 
 bool ParseTextColumns(IMEType type, const std::string& line, RawEntry* entry) {
   entry->Clear();
-  std::vector<std::string> values;
   switch (type) {
     case MSIME:
     case ATOK:
     case MOZC:
-    case GBOARD_V1:
-      values = absl::StrSplit(line, '\t', absl::AllowEmpty());
-      if (values.size() < 3) {
-        return false;
-      }
-      entry->key = std::move(values[0]);
-      entry->value = std::move(values[1]);
-      if (type == GBOARD_V1) {
-        // values[2] specifies locale, not POS.
-        // Use NO_POS as a default value.
-        // pos = "品詞なし" + ":" + locale
-        entry->pos = absl::StrCat("品詞なし:", std::move(values[2]));
-      } else {
-        entry->pos = std::move(values[2]);
-      }
-      if (type == MOZC) {
-        for (size_t i = 4; i < values.size(); ++i) {
-          if (!absl::string_view(values[i]).starts_with("mozkey:")) continue;
-          if (values.size() != 5 || values[i] != "mozkey:context") {
-            // Route malformed reserved metadata through the existing
-            // invalid-entry diagnostic. Never promote it to personal.
-            entry->pos.clear();
-            return true;
-          }
-          entry->contextual = true;
+    case GBOARD_V1: {
+      // Only the first four fields need storage. Scan the remaining Mozc
+      // fields for reserved metadata even when preceded by empty columns.
+      std::array<absl::string_view, 4> fields;
+      size_t count = 0;
+      bool reserved = false;
+      bool contextual = false;
+      for (const absl::string_view field : absl::StrSplit(line, '\t')) {
+        if (count < fields.size()) {
+          fields[count] = field;
+        } else if (field.starts_with("mozkey:")) {
+          reserved = true;
+          contextual = field == "mozkey:context";
         }
+        if (++count == fields.size() && type != MOZC) break;
       }
-      if (values.size() >= 4) {
-        entry->comment = std::move(values[3]);
+      if (count < 3) return false;
+      entry->key.assign(fields[0]);
+      entry->value.assign(fields[1]);
+      // Preserve the invalid-entry diagnostic for misplaced or unknown
+      // metadata. It must never become an ordinary personal entry.
+      if (reserved && (count != 5 || !contextual)) return true;
+      entry->contextual = contextual;
+      if (type == GBOARD_V1) {
+        entry->pos = absl::StrCat("品詞なし:", fields[2]);
+      } else {
+        entry->pos.assign(fields[2]);
       }
+      if (count >= 4) entry->comment.assign(fields[3]);
       return true;
-    case KOTOERI:
+    }
+    case KOTOERI: {
+      std::vector<std::string> values;
       Util::SplitCSV(line, &values);
       if (values.size() < 3) {
         return false;
@@ -356,6 +360,7 @@ bool ParseTextColumns(IMEType type, const std::string& line, RawEntry* entry) {
       entry->pos = std::move(values[2]);
       if (values.size() == 4) entry->comment = std::move(values[3]);
       return true;
+    }
     default:
       LOG(ERROR) << "Unknown format: " << static_cast<int>(type);
       return false;
@@ -363,6 +368,7 @@ bool ParseTextColumns(IMEType type, const std::string& line, RawEntry* entry) {
 }
 
 IMEType GuessIMEType(absl::string_view line) {
+  absl::ConsumePrefix(&line, "\xEF\xBB\xBF");
   if (line.empty()) {
     return NUM_IMES;
   }

@@ -5,6 +5,7 @@
 #include <string>
 
 #include "absl/strings/str_cat.h"
+#include "zenz/nagamochi.h"
 
 #if !defined(_WIN32)
 #include <sys/un.h>
@@ -117,7 +118,10 @@ std::string GetZenzUnixSocketPath() {
   if (directory.empty()) {
     return "";
   }
-  const std::string socket_path = absl::StrCat(directory, "/scorer.sock");
+  // Separate endpoints before sending any input, including on downgrade.
+  // Keep the per-directory scorer.lock shared across both versions.
+  const std::string socket_path = absl::StrCat(
+      directory, nagamochi::kLinuxRuntimeV2 ? "/scorer-v2.sock" : "/scorer.sock");
   return IsValidZenzUnixSocketPath(socket_path) ? socket_path : std::string();
 #endif  // _WIN32
 }

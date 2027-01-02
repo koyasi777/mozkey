@@ -37,6 +37,20 @@ load(
 package(default_visibility = ["//visibility:private"])
 
 mozc_cc_library(
+    name = "linux_kana_layout",
+    hdrs = ["linux_kana_layout.h"],
+    visibility = ["//:__subpackages__"],
+    deps = ["//protocol:config_cc_proto"],
+)
+
+mozc_cc_library(
+    name = "linux_preedit",
+    hdrs = ["linux_preedit.h"],
+    visibility = ["//:__subpackages__"],
+    deps = ["//protocol:config_cc_proto"],
+)
+
+mozc_cc_library(
     name = "simple_logical_layout_presets",
     hdrs = ["simple_logical_layout_presets.h"],
     visibility = ["//:__subpackages__"],
@@ -82,6 +96,13 @@ mozc_cc_library(
 )
 
 mozc_cc_library(
+    name = "english_source_config",
+    hdrs = ["english_source_config.h"],
+    visibility = ["//:__subpackages__"],
+    deps = ["//protocol:config_cc_proto"],
+)
+
+mozc_cc_library(
     name = "external_dictionary_config",
     srcs = ["external_dictionary_config.cc"],
     hdrs = ["external_dictionary_config.h"],
@@ -110,6 +131,7 @@ mozc_cc_library(
         "//:__subpackages__",
     ],
     deps = [
+        ":english_source_config",
         ":local_lexicon_config",
         ":roman_table_presets",
         "//base:clock",
@@ -147,6 +169,8 @@ mozc_cc_test(
     deps = [
         ":config_handler",
         ":external_dictionary_config",
+        ":linux_kana_layout",
+        ":linux_preedit",
         ":local_lexicon_config",
         "//base:clock",
         "//base:clock_mock",

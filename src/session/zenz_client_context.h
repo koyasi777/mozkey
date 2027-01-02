@@ -7,6 +7,10 @@
 namespace mozc {
 namespace session {
 
+// Linux clients withhold both sides for restricted fields. Recheck at the
+// session boundary, including when a new event vetoes an earlier context.
+bool MayUseZenzSurroundingText(const commands::Context& context);
+
 // Non-owning raw context selected specifically for Zenz.
 //
 // Extended fields take precedence per side when present.  Presence, rather

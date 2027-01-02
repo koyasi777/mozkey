@@ -9,7 +9,9 @@
 #include <chrono>
 #include <ios>
 #include <memory>
+#include <numeric>
 #include <string>
+#include <unordered_map>
 #include <unordered_set>
 #include <utility>
 #include <vector>
@@ -36,7 +38,8 @@ constexpr size_t kMaxPrefixResults = 10;
 constexpr size_t kMaxPrefixValueVisits = 256;
 constexpr auto kFullReadInterval = std::chrono::seconds(30);
 
-#if !defined(_WIN32) && !defined(__APPLE__)
+#if !defined(_WIN32) && !defined(__APPLE__) && \
+    (!defined(__linux__) || defined(__ANDROID__) || defined(OS_CHROMEOS))
 #if defined(__linux__)
 // An atomic replacement can preserve both mtime and size. Match the
 // POSIX stamp layout used in local_lexicon_file.cc in a single stat call.
@@ -175,22 +178,23 @@ ExternalDictionaryManager::GetSnapshot() const {
 std::vector<std::string> ExternalDictionaryManager::LookupExact(
     absl::string_view key) const {
   const auto snapshot = GetSnapshot();
-  const auto it = snapshot->entries.find(std::string(key));
-  return it == snapshot->entries.end() ? std::vector<std::string>() : it->second;
+  const auto it = snapshot->entries().find(std::string(key));
+  return it == snapshot->entries().end() ? std::vector<std::string>() : it->second;
 }
 
 std::vector<std::string> ExternalDictionaryManager::Snapshot::LookupPrefix(
     absl::string_view key, absl::string_view secondary_key) const {
   if (prefix_entries.empty()) return {};
   std::vector<std::string> result;
-  const auto exact = entries.find(std::string(key));
-  const auto secondary_exact = entries.find(std::string(secondary_key));
+  const auto& table = entries();
+  const auto exact = table.find(std::string(key));
+  const auto secondary_exact = table.find(std::string(secondary_key));
   size_t visits = 0;
   const auto contains_exact = [&](const std::string& value) {
-    return (exact != entries.end() &&
+    return (exact != table.end() &&
             std::find(exact->second.begin(), exact->second.end(), value) !=
                 exact->second.end()) ||
-           (secondary_exact != entries.end() &&
+           (secondary_exact != table.end() &&
             std::find(secondary_exact->second.begin(),
                       secondary_exact->second.end(), value) !=
                 secondary_exact->second.end());
@@ -208,12 +212,12 @@ std::vector<std::string> ExternalDictionaryManager::Snapshot::LookupPrefix(
     auto it = std::lower_bound(
         prefix_entries.begin(), prefix_entries.end(), query,
         [](const PrefixEntry& entry, absl::string_view prefix) {
-          return absl::string_view(entry.key) < prefix;
+          return absl::string_view(entry.key()) < prefix;
         });
     for (; it != prefix_entries.end() &&
-           absl::string_view(it->key).starts_with(query); ++it) {
-      if (absl::string_view(it->key) == query) continue;
-      const auto& values = entries.at(it->key);
+           absl::string_view(it->key()).starts_with(query); ++it) {
+      if (absl::string_view(it->key()) == query) continue;
+      const auto& values = it->values();
       for (size_t index : it->value_indices) {
         if (visits == kMaxPrefixValueVisits) return;
         ++visits;
@@ -253,52 +257,140 @@ ExternalDictionaryManager::GetSourceReports(
   return results;
 }
 
-void ExternalDictionaryManager::RebuildSnapshotLocked() {
-  auto merged = std::make_shared<Snapshot>();
-  std::unordered_map<std::string, std::vector<size_t>> prefix_indices;
+std::shared_ptr<const ExternalDictionaryManager::Snapshot>
+ExternalDictionaryManager::MergeExactLocked() const {
+  // ParseTsv has already checked each source. Keep the first nonempty
+  // immutable table until a later source contributes a new, admissible pair.
+  // This is also the complete answer when the first table fills the budget.
+  std::shared_ptr<const Snapshot> first;
+  std::shared_ptr<Snapshot::Entries> table;
+  size_t count = 0;
   for (const Source& source : sources_) {
-    if (!source.good) continue;
-    for (const auto& [key, values] : source.good->entries) {
-      auto& dest = merged->entries[key];
-      for (const std::string& value : values) {
-        const auto existing = std::find(dest.begin(), dest.end(), value);
-        const size_t index = static_cast<size_t>(existing - dest.begin());
-        if (existing == dest.end()) {
-          if (dest.size() >= kMaxValuesPerKey ||
-              merged->entry_count >= kMaxEntries) continue;
-          dest.push_back(value);
-          ++merged->entry_count;
+    if (!source.good || source.good->entry_count == 0) continue;
+    if (!first) {
+      first = source.good;
+      count = first->entry_count;
+      continue;
+    }
+    if (count == kMaxEntries) break;
+    for (const auto& [key, values] : source.good->entries()) {
+      if (count == kMaxEntries) break;
+      if (!table) {
+        const auto row = first->entries().find(key);
+        if (row != first->entries().end()) {
+          const auto& existing = row->second;
+          if (existing.size() == kMaxValuesPerKey ||
+              std::all_of(values.begin(), values.end(), [&](const auto& v) {
+                return std::find(existing.begin(), existing.end(), v) !=
+                       existing.end();
+              })) {
+            continue;
+          }
         }
-        if (source.allow_prefix) {
-          // Even if an exact-only source admitted this pair first, an opted-in
-          // source may independently authorize the same pair for completion.
-          auto& indices = prefix_indices[key];
-          if (std::find(indices.begin(), indices.end(), index) == indices.end()) {
-            indices.push_back(index);
+        table = std::make_shared<Snapshot::Entries>(first->entries());
+      }
+      auto& dest = (*table)[key];
+      for (const std::string& value : values) {
+        if (count == kMaxEntries || dest.size() == kMaxValuesPerKey) break;
+        if (std::find(dest.begin(), dest.end(), value) == dest.end()) {
+          dest.push_back(value);
+          ++count;
+        }
+      }
+    }
+  }
+  if (!table) return first ? first : std::make_shared<const Snapshot>();
+  auto result = std::make_shared<Snapshot>(std::move(table));
+  result->entry_count = count;
+  return result;
+}
+
+void ExternalDictionaryManager::RebuildSnapshotLocked() {
+  auto exact = MergeExactLocked();
+  size_t prefix_sources = 0;
+  size_t prefix_keys = 0;
+  bool all_authorized = true;
+  for (const Source& source : sources_) {
+    if (!source.good || source.good->entry_count == 0) continue;
+    if (!source.allow_prefix) {
+      all_authorized = false;
+      continue;
+    }
+    ++prefix_sources;
+    prefix_keys += source.good->entries().size();
+  }
+  if (prefix_sources == 0) {
+    PublishLocked(std::move(exact));
+    return;
+  }
+
+  // Completion is a separate permission. Even after the exact budget is
+  // exhausted, an opted-in file can authorize an already admitted pair.
+  auto merged = std::make_shared<Snapshot>(exact->table_);
+  merged->entry_count = exact->entry_count;
+  auto& index = merged->prefix_entries;
+  index.reserve(std::min(prefix_keys, exact->entries().size()));
+  if (all_authorized) {
+    // Every admitted value participates, in the same order as exact lookup.
+    for (const auto& row : exact->entries()) {
+      std::vector<size_t> indices(row.second.size());
+      std::iota(indices.begin(), indices.end(), size_t{0});
+      index.push_back({std::cref(row), std::move(indices)});
+    }
+  } else {
+    // References remain valid for the lifetime of the immutable exact table.
+    // A single prefix source already has unique keys and ordered values.
+    using Row = Snapshot::Entries::value_type;
+    std::unordered_map<const Row*, size_t> positions;
+    for (const Source& source : sources_) {
+      if (!source.allow_prefix || !source.good) continue;
+      for (const auto& [key, values] : source.good->entries()) {
+        const auto row = exact->entries().find(key);
+        if (row == exact->entries().end()) continue;
+        const auto& admitted = row->second;
+        std::vector<size_t>* indices = nullptr;
+        for (const std::string& value : values) {
+          const auto it = std::find(admitted.begin(), admitted.end(), value);
+          if (it == admitted.end()) continue;
+          if (!indices) {
+            size_t pos = index.size();
+            if (prefix_sources > 1) {
+              pos = positions.try_emplace(&*row, pos).first->second;
+            }
+            if (pos == index.size()) index.push_back({std::cref(*row), {}});
+            indices = &index[pos].value_indices;
+          }
+          const size_t n = static_cast<size_t>(it - admitted.begin());
+          if (std::find(indices->begin(), indices->end(), n) == indices->end()) {
+            indices->push_back(n);
           }
         }
       }
     }
   }
-  merged->prefix_entries.reserve(prefix_indices.size());
-  for (auto& [key, indices] : prefix_indices) {
-    merged->prefix_entries.push_back({key, std::move(indices)});
-  }
-  std::sort(merged->prefix_entries.begin(), merged->prefix_entries.end(),
+  std::sort(index.begin(), index.end(),
             [](const Snapshot::PrefixEntry& a, const Snapshot::PrefixEntry& b) {
-              return a.key < b.key;
+              return a.key() < b.key();
             });
-  status_.entry_count = merged->entry_count;
-  std::shared_ptr<const Snapshot> previous = std::move(merged);
+  PublishLocked(std::move(merged));
+}
+
+void ExternalDictionaryManager::PublishLocked(
+    std::shared_ptr<const Snapshot> next) {
+  status_.entry_count = next->entry_count;
+  // Re-enabling exact-only lookup may republish a source that is still
+  // referenced by old readers. Retiring it twice would keep it alive forever.
+  std::erase(retired_snapshots_, next);
   {
     // Publish only a completed snapshot. Never destroy a displaced snapshot
     // while holding the publication lock.
     std::lock_guard<std::mutex> lock(snapshot_mu_);
-    snapshot_.swap(previous);
+    if (snapshot_ == next) return;
+    snapshot_.swap(next);
   }
   // Keep a writer-owned reference until all conversion readers have released
   // their copies. Reclaim on writer/worker paths, not on conversion paths.
-  retired_snapshots_.push_back(std::move(previous));
+  retired_snapshots_.push_back(std::move(next));
   ReclaimRetiredSnapshotsLocked();
 }
 
@@ -338,7 +430,8 @@ ExternalDictionaryManager::ParseTsv(absl::string_view contents, size_t* bad_line
     return absl::ResourceExhaustedError("External TSV exceeds 16 MiB");
   }
   if (contents.starts_with("\xef\xbb\xbf")) contents.remove_prefix(3);
-  auto snapshot = std::make_shared<Snapshot>();
+  auto table = std::make_shared<Snapshot::Entries>();
+  size_t count = 0;
   size_t line_number = 0;
   while (!contents.empty()) {
     *bad_line = ++line_number;
@@ -362,20 +455,23 @@ ExternalDictionaryManager::ParseTsv(absl::string_view contents, size_t* bad_line
       return absl::InvalidArgumentError(
           absl::StrCat("Invalid TSV field at line ", line_number));
     }
-    auto& values = snapshot->entries[std::string(key)];
-    const std::string v(value);
-    if (std::find(values.begin(), values.end(), v) != values.end()) continue;
+    auto& values = (*table)[std::string(key)];
+    if (std::find(values.begin(), values.end(), value) != values.end()) {
+      continue;
+    }
     if (values.size() == kMaxValuesPerKey) {
       return absl::ResourceExhaustedError(
           absl::StrCat("Too many values for key at line ", line_number));
     }
-    if (snapshot->entry_count == kMaxEntries) {
+    if (count == kMaxEntries) {
       return absl::ResourceExhaustedError("Too many external TSV entries");
     }
-    values.push_back(v);
-    ++snapshot->entry_count;
+    values.emplace_back(value);
+    ++count;
   }
   *bad_line = 0;
+  auto snapshot = std::make_shared<Snapshot>(std::move(table));
+  snapshot->entry_count = count;
   return std::shared_ptr<const Snapshot>(std::move(snapshot));
 }
 
@@ -400,10 +496,13 @@ absl::Status ExternalDictionaryManager::PollOnce(bool force_read) {
   for (Source& source : next) {
     auto& diagnostic = source.report;
     diagnostic.line = 0;
-#if defined(_WIN32) || defined(__APPLE__)
+#if defined(_WIN32) || defined(__APPLE__) || \
+    (defined(__linux__) && !defined(__ANDROID__) && !defined(OS_CHROMEOS))
     const auto now = std::chrono::steady_clock::now();
     const bool reuse = !force_read && source.error.empty() && source.stamp &&
                        source.has_full_read && now - source.full_read_at < kFullReadInterval;
+    // Recheck the same file contract as registration on every poll.
+    // A replacement may have changed the type or ownership.
     auto file = ReadDictionaryFile(source.path, reuse ? &*source.stamp : nullptr,
                                    DictionaryFileUse::kCandidate);
     if (file.state == LocalLexiconFile::kUnchanged) continue;
@@ -522,7 +621,11 @@ void ExternalDictionaryManager::WorkerLoop() {
     ReclaimRetiredSnapshotsLocked();
     if (sources_.empty()) {
       if (retired_snapshots_.empty()) {
-        cv_.wait(lock, [this] { return stopped_ || !sources_.empty(); });
+        // A source can be enabled, loaded and disabled again before this
+        // waiter reacquires mu_. Retired snapshots still require collection.
+        cv_.wait(lock, [this] {
+          return stopped_ || !sources_.empty() || !retired_snapshots_.empty();
+        });
       } else {
         // Disabling the final source must not strand a retired generation.
         cv_.wait_for(lock, poll_interval_,

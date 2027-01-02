@@ -27,6 +27,7 @@ class BlockingZenzClient final : public ZenzClient {
     {
       std::unique_lock<std::mutex> lock(mu_);
       entered_.push_back(request.generation);
+      scopes_.push_back(request.history_scope);
       const bool first_call = entered_.size() == 1;
       cv_.notify_all();
       cv_.wait(lock, [&] {
@@ -39,6 +40,7 @@ class BlockingZenzClient final : public ZenzClient {
     response.key = request.key;
     response.ok = !IsStopRequested();
     response.value = "synthetic-result";
+    if (request.history_scope != 0) response.debug = "ok_prepare";
     return response;
   }
 
@@ -47,6 +49,14 @@ class BlockingZenzClient final : public ZenzClient {
     return cv_.wait_for(lock, std::chrono::seconds(5), [&] {
       return entered_.size() >= count;
     });
+  }
+  std::vector<uint64_t> Scopes() {
+    std::lock_guard lock(mu_);
+    return scopes_;
+  }
+  size_t Calls() {
+    std::lock_guard<std::mutex> lock(mu_);
+    return entered_.size();
   }
   void ReleaseFirst() {
     std::lock_guard<std::mutex> lock(mu_);
@@ -65,6 +75,7 @@ class BlockingZenzClient final : public ZenzClient {
   bool release_first_ = false;
   bool release_second_ = false;
   std::vector<uint32_t> entered_;
+  std::vector<uint64_t> scopes_;
 };
 
 ZenzLiveRequest SyntheticRequest(uint32_t generation) {
@@ -86,6 +97,124 @@ std::optional<ZenzLiveResponse> WaitForResult(ZenzLiveCorrector* corrector,
     std::this_thread::sleep_for(std::chrono::milliseconds(2));
   }
   return std::nullopt;
+}
+
+class PreparingClient final : public ZenzClient {
+ public:
+  bool IsAvailable() const override { return true; }
+  void PrepareRuntime() override {
+    ScopedInterrupt wake(*this, [this] { cv.notify_all(); });
+    std::unique_lock lock(mu);
+    ++starts;
+    cv.notify_all();
+    cv.wait_for(lock, std::chrono::seconds(5),
+                [this] { return IsCancelRequested() || IsStopRequested(); });
+    interrupted = IsCancelRequested() || IsStopRequested();
+  }
+  ZenzLiveResponse Convert(const ZenzLiveRequest& request) override {
+    ++calls;
+    ZenzLiveResponse response;
+    response.generation = request.generation;
+    response.ok = true;
+    return response;
+  }
+  bool Entered() {
+    std::unique_lock lock(mu);
+    return cv.wait_for(lock, std::chrono::seconds(5),
+                       [this] { return starts > 0; });
+  }
+  std::mutex mu;
+  std::condition_variable cv;
+  int starts = 0;
+  int calls = 0;
+  bool interrupted = false;
+};
+
+TEST(ZenzLiveCorrectorTest, StartupIgnoresOnlyPreviousLifetimeCancellation) {
+  auto client = std::make_unique<PreparingClient>();
+  auto* fake = client.get();
+  ZenzLiveCorrector corrector(std::move(client));
+  for (int n = 1; n <= 2; ++n) {
+    corrector.CancelPending();
+    corrector.Start(/*prepare_runtime=*/true);
+    {
+      std::unique_lock lock(fake->mu);
+      ASSERT_TRUE(fake->cv.wait_for(lock, std::chrono::seconds(5),
+                                    [&] { return fake->starts == n; }));
+    }
+    corrector.CancelPending();
+    corrector.Start(/*prepare_runtime=*/true);
+    EXPECT_TRUE(fake->IsCancelRequested());
+    corrector.Stop();
+    EXPECT_TRUE(fake->interrupted);
+    EXPECT_EQ(fake->starts, n);
+    EXPECT_EQ(fake->calls, 0);
+    EXPECT_FALSE(corrector.TakeResult(0));
+  }
+}
+
+TEST(ZenzLiveCorrectorTest, RuntimeStartupIsOnceAndNeverPublishesAResult) {
+  for (bool submit : {false, true}) {
+    auto owner = std::make_unique<PreparingClient>();
+    auto* fake = owner.get();
+    ZenzLiveCorrector corrector(std::move(owner));
+    corrector.Start(true);
+    ASSERT_TRUE(fake->Entered());
+    corrector.Start(true);
+    EXPECT_FALSE(corrector.TakeResult(0));
+    if (submit) {
+      corrector.Submit(SyntheticRequest(37));
+      ASSERT_TRUE(WaitForResult(&corrector, 37));
+    }
+    corrector.Stop();
+    EXPECT_TRUE(fake->interrupted);
+    EXPECT_EQ(fake->starts, 1);
+    EXPECT_EQ(fake->calls, submit ? 1 : 0);
+  }
+}
+
+TEST(ZenzLiveCorrectorTest, ExpiredQueueEntryNeverReachesClient) {
+  auto client = std::make_unique<BlockingZenzClient>();
+  auto* fake = client.get();
+  ZenzLiveCorrector corrector(std::move(client));
+  corrector.Submit(SyntheticRequest(91));
+  ASSERT_TRUE(fake->WaitForEntries(1));
+  auto queued = SyntheticRequest(92);
+  queued.adoption_deadline = std::chrono::steady_clock::now();
+  corrector.Submit(queued);
+  fake->ReleaseFirst();
+  fake->ReleaseSecond();
+  const auto result = WaitForResult(&corrector, 92);
+  ASSERT_TRUE(result.has_value());
+  EXPECT_TRUE(result->timeout);
+  EXPECT_FALSE(result->ok);
+  EXPECT_TRUE(result->value.empty());
+  EXPECT_EQ(fake->Calls(), 1);
+
+  // An expired generation must not disable the worker.
+  corrector.Submit(SyntheticRequest(93));
+  const auto fresh = WaitForResult(&corrector, 93);
+  ASSERT_TRUE(fresh.has_value());
+  EXPECT_TRUE(fresh->ok);
+  EXPECT_EQ(fake->Calls(), 2);
+}
+
+TEST(ZenzLiveCorrectorTest, DiscardsLateSuccessWithoutWaitingForPoll) {
+  auto client = std::make_unique<BlockingZenzClient>();
+  auto* fake = client.get();
+  ZenzLiveCorrector corrector(std::move(client));
+  auto request = SyntheticRequest(94);
+  request.adoption_deadline =
+      std::chrono::steady_clock::now() + std::chrono::milliseconds(250);
+  corrector.Submit(request);
+  ASSERT_TRUE(fake->WaitForEntries(1));
+  std::this_thread::sleep_until(request.adoption_deadline);
+  fake->ReleaseFirst();
+  const auto result = WaitForResult(&corrector, 94);
+  ASSERT_TRUE(result.has_value());
+  EXPECT_TRUE(result->timeout);
+  EXPECT_FALSE(result->ok);
+  EXPECT_TRUE(result->value.empty());
 }
 
 TEST(ZenzLiveCorrectorTest, CancelledInFlightResultIsNotRepublished) {
@@ -335,6 +464,8 @@ TEST(ZenzLiveCorrectorTest, PublishesBeforePreparingOnlySelectedHistory) {
   request.history_scope = 123;
   request.pipe_name = "test-pipe";
   request.timeout_msec = 250;
+  request.adoption_deadline =
+      std::chrono::steady_clock::now() + std::chrono::seconds(10);
   request.prompt = history + "\uEE04見本\uEE02左\uEE07右\uEE00カナエサン\uEE01";
   corrector.Submit(request);
 
@@ -347,6 +478,7 @@ TEST(ZenzLiveCorrectorTest, PublishesBeforePreparingOnlySelectedHistory) {
   EXPECT_EQ(warm->history_scope, request.history_scope);
   EXPECT_EQ(warm->pipe_name, request.pipe_name);
   EXPECT_EQ(warm->timeout_msec, request.timeout_msec);
+  EXPECT_TRUE(warm->adoption_deadline == request.adoption_deadline);
   EXPECT_TRUE(warm->key.empty());
 
   // A new submission must interrupt preparation even with a reused generation.
@@ -360,6 +492,45 @@ TEST(ZenzLiveCorrectorTest, PublishesBeforePreparingOnlySelectedHistory) {
   EXPECT_EQ(next->value, request.key);
   corrector.Stop();
   EXPECT_EQ(fake->cancelled(), 1);
+}
+
+TEST(ZenzLiveCorrectorTest, RevocationWhileConvertingPreventsLatePreparation) {
+  auto client = std::make_unique<BlockingZenzClient>();
+  auto* fake = client.get();
+  ZenzLiveCorrector corrector(std::move(client));
+  auto request = SyntheticRequest(403);
+  request.history_scope = 125;
+  request.prompt.assign("a\0b", 3);
+  corrector.Submit(request);
+  ASSERT_TRUE(fake->WaitForEntries(1));
+  corrector.CancelPreparation();
+  EXPECT_FALSE(fake->IsCancelRequested());
+  fake->ReleaseFirst();
+  const auto result = WaitForResult(&corrector, 403);
+  ASSERT_TRUE(result && result->ok);
+  // The next submission reuses the generation. Entry into both of its
+  // phases proves the earlier cancellation was scoped to one submission.
+  fake->ReleaseSecond();
+  request.history_scope = 126;
+  corrector.Submit(request);
+  ASSERT_TRUE(fake->WaitForEntries(3));
+  corrector.Stop();
+  EXPECT_EQ(fake->Calls(), 3);
+  EXPECT_EQ(fake->Scopes(), (std::vector<uint64_t>{125, 126, 126}));
+}
+
+TEST(ZenzLiveCorrectorTest, StalePollCannotDiscardNewerPublishedResult) {
+  auto client = std::make_unique<HistoryPreparingClient>();
+  auto* fake = client.get();
+  ZenzLiveCorrector corrector(std::move(client));
+  auto request = SyntheticRequest(405);
+  request.history_scope = 127;
+  request.prompt.assign("a\0b", 3);
+  corrector.Submit(request);
+  ASSERT_TRUE(fake->WaitForPreparation(1));
+  EXPECT_FALSE(corrector.TakeResult(404));
+  EXPECT_TRUE(corrector.TakeResult(405));
+  EXPECT_FALSE(corrector.TakeResult(405));
 }
 
 TEST(ZenzLiveCorrectorTest, DisablingHistoryKeepsPublishedResult) {

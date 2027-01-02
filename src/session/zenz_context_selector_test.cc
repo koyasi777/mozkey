@@ -1,10 +1,29 @@
 #include "session/zenz_context_selector.h"
 
+#include <string>
+
 #include "testing/gunit.h"
 
 namespace mozc {
 namespace session {
 namespace {
+
+TEST(ZenzContextSelectorTest, LeftResolvesIndentationOutsideTheBudget) {
+  const ZenzContextSelector selector;
+  const std::string indent(4096, ' ');
+  EXPECT_EQ(selector.SelectLeft("前\r\n　\n" + indent + "次", 3), "次");
+  EXPECT_EQ(selector.SelectLeft("前\r\n" + indent + "次", 3), "  次");
+  EXPECT_EQ(selector.SelectLeft("前\r\n　\r\n" + indent, 3), "");
+}
+
+TEST(ZenzContextSelectorTest, RightResolvesBreaksOutsideTheBudget) {
+  const ZenzContextSelector selector;
+  const std::string indent(4096, ' ');
+  EXPECT_EQ(selector.SelectRight("前\r\n" + indent + "\n次", 3), "前");
+  EXPECT_EQ(selector.SelectRight("前\r\n" + indent + "次", 3), "前\r\n");
+  EXPECT_EQ(selector.SelectRight(indent + "\r\n次", 3), "");
+  EXPECT_EQ(selector.SelectRight(indent + "次", 3), "   ");
+}
 
 TEST(ZenzContextSelectorTest,
      LeftCrossesSingleLfWithinSameParagraph) {

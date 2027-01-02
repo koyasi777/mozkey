@@ -2,6 +2,7 @@
 #define MOZC_SESSION_ZENZ_LIVE_CORRECTOR_H_
 
 #include <atomic>
+#include <chrono>
 #include <condition_variable>
 #include <cstdint>
 #include <functional>
@@ -42,6 +43,10 @@ struct ZenzLiveRequest {
   // Set only for eligible requests containing selected, EOS-delimited history.
   uint64_t history_scope = 0;
   bool prepare_history = false;
+  // Absolute local limit from submission through cold start and conversion.
+  // It is never serialized. Standalone clients may use their own budgets.
+  std::chrono::steady_clock::time_point adoption_deadline =
+      std::chrono::steady_clock::time_point::max();
 };
 
 struct ZenzLiveResponse {
@@ -61,6 +66,10 @@ class ZenzClient {
   virtual ~ZenzClient() = default;
 
   virtual bool IsAvailable() const = 0;
+
+  // Worker-only, best effort. Never send a request or accept user text.
+  // Ordinary submission and shutdown may interrupt this call.
+  virtual void PrepareRuntime() {}
 
   virtual ZenzLiveResponse Convert(const ZenzLiveRequest& request) = 0;
 
@@ -133,7 +142,9 @@ class ZenzLiveCorrector {
   ZenzLiveCorrector(const ZenzLiveCorrector&) = delete;
   ZenzLiveCorrector& operator=(const ZenzLiveCorrector&) = delete;
 
-  void Start();
+  // Only the first start may overlap model startup with a live delay.
+  // A later call never interrupts a conversion or history preparation.
+  void Start(bool prepare_runtime = false);
   void Stop();
 
   // Latest-only submission. A queued old request is overwritten and the
@@ -145,14 +156,15 @@ class ZenzLiveCorrector {
   // is additionally guarded by the submission epoch. Cancellation of the
   // llama-server's own compute is not guaranteed.
   void CancelPending();
-  // Leave unrelated live requests and published responses alone.
+  // Revoke optional history work for this submission, even before
+  // Convert returns. Keep its primary response and future submissions.
   void CancelPreparation();
 
   // Returns the latest result only if its generation matches.
   std::optional<ZenzLiveResponse> TakeResult(uint32_t generation);
 
  private:
-  void WorkerLoop();
+  void WorkerLoop(bool prepare_runtime);
 
   std::unique_ptr<ZenzClient> client_;
 
@@ -162,6 +174,7 @@ class ZenzLiveCorrector {
   bool started_ = false;
   bool stop_ = false;
   bool preparing_ = false;
+  bool preparation_revoked_ = false;  // Protected by mu_, reset on Submit.
 
   std::optional<ZenzLiveRequest> latest_request_;
   std::optional<ZenzLiveResponse> latest_result_;

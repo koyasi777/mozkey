@@ -9,6 +9,7 @@
 #include <string>
 #include <string_view>
 #include <thread>
+#include <vector>
 
 #include <sys/socket.h>
 #include <sys/un.h>
@@ -164,12 +165,48 @@ PosixScorerRuntimeOptions MakeOptions(const std::string& socket_path,
   options.llama_server.guard_executable_path = GuardPath();
   options.llama_server.model_path = model_path;
   options.llama_server.context_size = 128;
+  options.llama_server.additional_args = {
+      kZenzWireVersion == 1 ? "--test-mode=probe-v1" : "--test-mode=probe-v2"};
   options.llama_server.threads = 2;
   options.llama_server.readiness_timeout_msec = 3000;
   options.llama_server.readiness_probe_interval_msec = 25;
   options.llama_server.readiness_probe_timeout_msec = 250;
   options.n_predict = 32;
   return options;
+}
+
+TEST(PosixScorerRuntimeTest, BundledModelMatchesProtocolAndThreadPolicy) {
+  const auto options = BundledPosixRuntimeOptions("/fixture/", "/private/sock");
+  const auto& server = options.llama_server;
+  EXPECT_EQ(options.socket_path, "/private/sock");
+  EXPECT_EQ(server.executable_path, "/fixture/llama-server");
+  EXPECT_EQ(server.guard_executable_path, "/fixture/mozc_zenz_guard");
+  EXPECT_TRUE(server.disable_global_prompt_cache);
+  EXPECT_EQ(options.n_predict, 64);
+#if defined(__linux__)
+  EXPECT_GE(server.threads, 1);
+  EXPECT_LE(server.threads, 4);
+#else
+  EXPECT_EQ(server.threads, 4);
+#endif
+#if defined(__linux__) && !defined(MOZC_TEST_NAGAMOCHI) && \
+    !defined(MOZKEY_LINUX_NAGAMOCHI)
+  EXPECT_EQ(kZenzWireVersion, 1);
+  EXPECT_EQ(server.model_path, "/fixture/models/zenz-v3.2-small-Q5_K_M.gguf");
+  EXPECT_EQ(server.context_size, 256);
+  EXPECT_TRUE(server.additional_args.empty());
+#else
+  EXPECT_EQ(kZenzWireVersion, 2);
+  EXPECT_EQ(server.model_path,
+            "/fixture/models/nagamochi-v1-stage2-Q5_K_M.gguf");
+  EXPECT_EQ(server.context_size, 1024);
+  std::vector<std::string> expected_args = {"--parallel", "1",
+                                            "--ctx-checkpoints", "2"};
+#if defined(__linux__) && !defined(__ANDROID__)
+  expected_args.push_back("--no-warmup");
+#endif
+  EXPECT_EQ(server.additional_args, expected_args);
+#endif
 }
 
 TEST(PosixScorerRuntimeTest, ServesZenzRequestThroughManagedChild) {

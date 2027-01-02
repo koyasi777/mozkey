@@ -65,6 +65,28 @@ bool None(uint32_t modifiers_to_be_tested, uint32_t modifiers_to_be_queried) {
   return !Any(modifiers_to_be_tested, modifiers_to_be_queried);
 }
 
+// XKB delivers an already shifted keysym for Ctrl/Alt+Shift+letter, while
+// keymaps may specify the base letter and a separate Shift modifier.
+// Never fold the printable event, kana strings, special keys or plain Shift.
+bool HasShiftedShortcutBase(const KeyEvent& event) {
+#if defined(__linux__) && !defined(__ANDROID__)
+  if (event.key_code() < 'A' || event.key_code() > 'Z' ||
+      event.has_key_string() || event.has_special_key()) {
+    return false;
+  }
+  const uint32_t mods = KeyEventUtil::GetModifiers(event);
+  return Any(mods, kShiftMask) && Any(mods, kCtrlMask | kAltMask) &&
+         None(mods, ~(kShiftMask | kCtrlMask | kAltMask));
+#else
+  return false;
+#endif
+}
+
+bool MatchesShiftedShortcutBase(const KeyEvent& from, const KeyEvent& to) {
+  return HasShiftedShortcutBase(from) && !to.has_special_key() &&
+         !to.has_key_string() && from.key_code() + ('a' - 'A') == to.key_code();
+}
+
 int CountSetBits(uint32_t value) {
   int count = 0;
   while (value != 0) {
@@ -205,6 +227,13 @@ absl::InlinedVector<KeyEvent, 9> KeyEventUtil::GetKeyEventLookupCandidates(
   // Normalize CapsLock only when present.  Besides avoiding duplicate work
   // on ordinary keystrokes, this preserves the established alphabetic case
   // flip and keeps Caps-free fallbacks below Caps-qualified bindings.
+  const auto append_base_letter = [&](const KeyEvent& event) {
+    if (HasShiftedShortcutBase(event)) {
+      KeyEvent base = event;
+      base.set_key_code(event.key_code() + ('a' - 'A'));
+      append_side_variants(base);
+    }
+  };
   if (GetModifiers(key_event) & KeyEvent::CAPS) {
     KeyEvent normalized_key_event;
     RemoveModifiers(key_event, KeyEvent::CAPS, &normalized_key_event);
@@ -217,6 +246,9 @@ absl::InlinedVector<KeyEvent, 9> KeyEventUtil::GetKeyEventLookupCandidates(
       }
     }
     append_side_variants(normalized_key_event);
+    append_base_letter(normalized_key_event);
+  } else {
+    append_base_letter(key_event);
   }
 
   return candidates;
@@ -251,9 +283,12 @@ bool KeyEventUtil::KeyBindingPatternsOverlap(const KeyEvent& lhs,
   const bool lhs_caps = (lhs_modifiers & KeyEvent::CAPS) != 0;
   const bool rhs_caps = (rhs_modifiers & KeyEvent::CAPS) != 0;
   if (lhs_caps == rhs_caps) {
-    // Without a Caps difference the physical key identity must match exactly.
+    // Check the same base-letter fallback as lookup. Caps-qualified
+    // bindings are compared exactly before Caps is removed.
     if ((lhs_key & ~kModifierInformationMask) !=
-        (rhs_key & ~kModifierInformationMask)) {
+            (rhs_key & ~kModifierInformationMask) &&
+        !MatchesShiftedShortcutBase(lhs, rhs) &&
+        !MatchesShiftedShortcutBase(rhs, lhs)) {
       return false;
     }
   } else {
@@ -266,8 +301,10 @@ bool KeyEventUtil::KeyBindingPatternsOverlap(const KeyEvent& lhs,
     NormalizeModifiers(caps_key_event, &normalized_caps_key_event);
     KeyInformation normalized_caps_key = 0;
     if (!GetKeyInformation(normalized_caps_key_event, &normalized_caps_key) ||
-        (normalized_caps_key & ~kModifierInformationMask) !=
-            (plain_key & ~kModifierInformationMask)) {
+        ((normalized_caps_key & ~kModifierInformationMask) !=
+             (plain_key & ~kModifierInformationMask) &&
+         !MatchesShiftedShortcutBase(normalized_caps_key_event,
+                                     lhs_caps ? rhs : lhs))) {
       return false;
     }
   }

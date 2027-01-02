@@ -491,6 +491,7 @@ mozc_cc_library(
         "//mitsume:evidence",
         "//protocol:commands_cc_proto",
         "//protocol:config_cc_proto",
+        "//request:options",
         "//transliteration",
         "@com_google_absl//absl/strings",
     ],
@@ -588,6 +589,7 @@ mozc_cc_library(
     deps = [
         "//base:file_util",
         "//base:system_util",
+        "//base/file:private_output",
         "@com_google_absl//absl/status",
         "@com_google_absl//absl/strings",
     ],

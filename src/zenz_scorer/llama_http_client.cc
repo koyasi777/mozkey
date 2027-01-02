@@ -154,6 +154,8 @@ IoResult WaitForFd(int fd, short events, Deadline deadline,
       if (count == 2 && descriptors[1].revents != 0) {
         return IoResult::kCancelled;
       }
+      // A runnable process may resume long after poll became ready.
+      if (Clock::now() >= deadline) return IoResult::kTimeout;
       if ((descriptors[0].revents & events) != 0 ||
           ((events & POLLIN) != 0 &&
            (descriptors[0].revents & POLLHUP) != 0)) {
@@ -486,206 +488,12 @@ std::string JsonEscapeUtf8(std::string_view input) {
   return output;
 }
 
-int HexValue(char c) {
-  if ('0' <= c && c <= '9') {
-    return c - '0';
-  }
-  if ('a' <= c && c <= 'f') {
-    return c - 'a' + 10;
-  }
-  if ('A' <= c && c <= 'F') {
-    return c - 'A' + 10;
-  }
-  return -1;
-}
-
-bool AppendUtf8(uint32_t codepoint, std::string* output) {
-  if (codepoint > 0x10FFFF ||
-      (0xD800 <= codepoint && codepoint <= 0xDFFF)) {
-    return false;
-  }
-  if (codepoint <= 0x7F) {
-    output->push_back(static_cast<char>(codepoint));
-  } else if (codepoint <= 0x7FF) {
-    output->push_back(static_cast<char>(0xC0 | (codepoint >> 6)));
-    output->push_back(static_cast<char>(0x80 | (codepoint & 0x3F)));
-  } else if (codepoint <= 0xFFFF) {
-    output->push_back(static_cast<char>(0xE0 | (codepoint >> 12)));
-    output->push_back(static_cast<char>(0x80 | ((codepoint >> 6) & 0x3F)));
-    output->push_back(static_cast<char>(0x80 | (codepoint & 0x3F)));
-  } else {
-    output->push_back(static_cast<char>(0xF0 | (codepoint >> 18)));
-    output->push_back(static_cast<char>(0x80 | ((codepoint >> 12) & 0x3F)));
-    output->push_back(static_cast<char>(0x80 | ((codepoint >> 6) & 0x3F)));
-    output->push_back(static_cast<char>(0x80 | (codepoint & 0x3F)));
-  }
-  return true;
-}
-
-bool ParseUnicodeEscape(const std::string& json, size_t* position,
-                        uint32_t* codepoint) {
-  if (*position + 4 > json.size()) {
-    return false;
-  }
-  uint32_t first = 0;
-  for (int i = 0; i < 4; ++i) {
-    const int digit = HexValue(json[(*position)++]);
-    if (digit < 0) {
-      return false;
-    }
-    first = (first << 4) | static_cast<uint32_t>(digit);
-  }
-
-  if (first < 0xD800 || first > 0xDBFF) {
-    if (0xDC00 <= first && first <= 0xDFFF) {
-      return false;
-    }
-    *codepoint = first;
-    return true;
-  }
-
-  if (*position + 6 > json.size() || json[*position] != '\\' ||
-      json[*position + 1] != 'u') {
-    return false;
-  }
-  *position += 2;
-  uint32_t second = 0;
-  for (int i = 0; i < 4; ++i) {
-    const int digit = HexValue(json[(*position)++]);
-    if (digit < 0) {
-      return false;
-    }
-    second = (second << 4) | static_cast<uint32_t>(digit);
-  }
-  if (second < 0xDC00 || second > 0xDFFF) {
-    return false;
-  }
-  *codepoint = 0x10000 + ((first - 0xD800) << 10) + (second - 0xDC00);
-  return true;
-}
-
-bool ExtractJsonStringField(const std::string& json, std::string_view field,
-                            std::string* output) {
-  output->clear();
-  const std::string needle = "\"" + std::string(field) + "\"";
-  size_t position = json.find(needle);
-  if (position == std::string::npos) {
-    return false;
-  }
-  position = json.find(':', position + needle.size());
-  if (position == std::string::npos) {
-    return false;
-  }
-  ++position;
-  while (position < json.size() &&
-         (json[position] == ' ' || json[position] == '\t' ||
-          json[position] == '\r' || json[position] == '\n')) {
-    ++position;
-  }
-  if (position >= json.size() || json[position] != '"') {
-    return false;
-  }
-  ++position;
-
-  while (position < json.size()) {
-    const char c = json[position++];
-    if (c == '"') {
-      return true;
-    }
-    if (c != '\\') {
-      if (static_cast<unsigned char>(c) < 0x20) {
-        return false;
-      }
-      output->push_back(c);
-      continue;
-    }
-    if (position >= json.size()) {
-      return false;
-    }
-    const char escaped = json[position++];
-    switch (escaped) {
-      case '"':
-      case '\\':
-      case '/':
-        output->push_back(escaped);
-        break;
-      case 'b':
-        output->push_back('\b');
-        break;
-      case 'f':
-        output->push_back('\f');
-        break;
-      case 'n':
-        output->push_back('\n');
-        break;
-      case 'r':
-        output->push_back('\r');
-        break;
-      case 't':
-        output->push_back('\t');
-        break;
-      case 'u': {
-        uint32_t codepoint = 0;
-        if (!ParseUnicodeEscape(json, &position, &codepoint) ||
-            !AppendUtf8(codepoint, output)) {
-          return false;
-        }
-        break;
-      }
-      default:
-        return false;
-    }
-  }
-  return false;
-}
-
 std::string TrimAsciiWhitespace(std::string text) {
   const std::string_view trimmed = TrimAscii(text);
   return std::string(trimmed);
 }
 
-bool IsUtf8Continuation(unsigned char c) { return (c & 0xC0) == 0x80; }
-
-std::string TruncateUtf8ByChars(std::string_view input, uint32_t max_chars) {
-  if (max_chars == 0) {
-    return "";
-  }
-  size_t position = 0;
-  uint32_t count = 0;
-  while (position < input.size() && count < max_chars) {
-    const unsigned char first = static_cast<unsigned char>(input[position]);
-    size_t length = 0;
-    if ((first & 0x80) == 0) {
-      length = 1;
-    } else if ((first & 0xE0) == 0xC0 && first >= 0xC2) {
-      length = 2;
-    } else if ((first & 0xF0) == 0xE0) {
-      length = 3;
-    } else if ((first & 0xF8) == 0xF0 && first <= 0xF4) {
-      length = 4;
-    } else {
-      break;
-    }
-    if (position + length > input.size()) {
-      break;
-    }
-    bool valid = true;
-    for (size_t i = 1; i < length; ++i) {
-      if (!IsUtf8Continuation(static_cast<unsigned char>(input[position + i]))) {
-        valid = false;
-        break;
-      }
-    }
-    if (!valid) {
-      break;
-    }
-    position += length;
-    ++count;
-  }
-  return std::string(input.substr(0, position));
-}
-
-std::string CleanGeneratedText(std::string text, uint32_t max_output_chars) {
+std::string CleanGeneratedText(std::string text) {
   const std::array<std::string_view, 22> stop_markers = {
       "\xEE\xB8\x80", "\xEE\xB8\x81", "\xEE\xB8\x82", "\xEE\xB8\x83",
       "\xEE\xB8\x84", "\xEE\xB8\x85", "\xEE\xB8\x86", "\xEE\xB8\x87",
@@ -702,8 +510,7 @@ std::string CleanGeneratedText(std::string text, uint32_t max_output_chars) {
     }
   }
   text.resize(end);
-  text = TrimAsciiWhitespace(std::move(text));
-  return TruncateUtf8ByChars(text, max_output_chars);
+  return TrimAsciiWhitespace(std::move(text));
 }
 
 std::string BuildJsonBody(const LlamaHttpCompletionRequest& request,
@@ -800,8 +607,11 @@ LlamaHttpCompletionResponse PostLlamaHttpCompletion(
       4, std::min(configured_n_predict,
                   static_cast<int>(max_output_chars)));
 
-  const Deadline deadline =
-      Clock::now() + std::chrono::milliseconds(timeout_msec);
+  // Never refresh the scorer's budget after receiving the frame, even if
+  // the remaining time is shorter than the minimum relative timeout.
+  const Deadline deadline = std::min(
+      request.deadline, Clock::now() + std::chrono::milliseconds(timeout_msec));
+  if (Clock::now() >= deadline) return Timeout("http_connect_timeout");
 
   int fd = ::socket(AF_INET, SOCK_STREAM, 0);
   if (fd < 0) {
@@ -970,26 +780,32 @@ LlamaHttpCompletionResponse PostLlamaHttpCompletion(
   const std::string& response_body = parts.chunked ? chunked_body
                                                     : parts.body_prefix;
   if (state.prepare()) {
+    if (Clock::now() >= deadline) return Timeout("http_read_timeout");
     const char* status = state.Prepared(response_body);
     if (!status) return Error("prepare_failed");
     return {LlamaHttpCompletionStatus::kOk, {}, status};
   }
-  if (nagamochi::kDesktop && !NagamochiCompletionIsComplete(response_body)) {
-    return Error("incomplete_completion");
+  auto completion = ParseCompletion(response_body);
+  if (!completion) {
+    return Error(IsCompleteUtf8(response_body, response_body.size())
+                     ? "incomplete_completion"
+                     : "invalid_completion");
   }
-  std::string content;
-  if (!ExtractJsonStringField(response_body, "content", &content)) {
-    return Error("content_field_not_found");
+  std::string content = CleanGeneratedText(std::move(completion->content));
+  if (!IsCompleteUtf8(content, max_output_chars)) {
+    return Error("invalid_completion");
   }
-  content = CleanGeneratedText(std::move(content), max_output_chars);
   if (content.empty()) {
     return Error("empty_content");
   }
 
+  // Parsing and normalization are part of the deadline. Do not carry a
+  // history checkpoint forward from a discarded result.
+  if (Clock::now() >= deadline) return Timeout("http_read_timeout");
   LlamaHttpCompletionResponse response;
   response.status = LlamaHttpCompletionStatus::kOk;
   response.value = std::move(content);
-  response.debug = state.Completed(response_body);
+  response.debug = state.Completed(*completion);
   return response;
 }
 

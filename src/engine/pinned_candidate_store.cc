@@ -19,6 +19,7 @@
 
 #include "absl/status/status.h"
 #include "absl/strings/string_view.h"
+#include "base/file/private_output.h"
 #include "base/file_util.h"
 #include "base/system_util.h"
 
@@ -177,6 +178,19 @@ bool PinnedCandidateStore::SaveLocked(
     content.append(reading).append("\t").append(value).append("\n");
   }
   if (content.size() > kMaxFileBytes) return false;
+#if defined(__linux__) && !defined(__ANDROID__) && !defined(OS_CHROMEOS)
+  return WritePrivateProfileFile(path_, [&](int fd) {
+    size_t offset = 0;
+    while (offset < content.size()) {
+      const ssize_t n = ::write(fd, content.data() + offset,
+                                content.size() - offset);
+      if (n < 0 && errno == EINTR) continue;
+      if (n <= 0) return false;
+      offset += static_cast<size_t>(n);
+    }
+    return true;
+  }).ok();
+#else
   const std::string temp = path_ + ".tmp";
   if (!FileUtil::SetContents(temp, content).ok()) {
     FileUtil::UnlinkOrLogError(temp);
@@ -187,6 +201,7 @@ bool PinnedCandidateStore::SaveLocked(
     return false;
   }
   return true;
+#endif
 }
 
 std::optional<std::string> PinnedCandidateStore::Lookup(

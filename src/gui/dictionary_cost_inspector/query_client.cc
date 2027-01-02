@@ -5,15 +5,21 @@
 #include <cstdint>
 #include <filesystem>
 #include <string>
+#include <utility>
+
+#include "gui/dictionary_cost_inspector/cost_model.h"
 
 #include "base/system_util.h"
-#include "base/util.h"
 #ifdef __APPLE__
 #include <TargetConditionals.h>
 #endif
 
 #ifdef _WIN32
 #include "ipc/ipc.h"
+#elif defined(__linux__) && !defined(__ANDROID__) && \
+    !defined(OS_CHROMEOS) && !defined(GOOGLE_JAPANESE_INPUT_BUILD)
+#define MOZKEY_LINUX_COST_QUERY
+#include "ipc/linux_session_query.h"
 #elif defined(__APPLE__) && TARGET_OS_OSX
 #include <sys/un.h>
 
@@ -43,6 +49,7 @@ bool IsValidTarget(const QueryTarget& target) {
 #else
   if (target.channel.empty() || target.channel.size() > 120 ||
       target.server_path.empty() ||
+      target.server_path.find('\0') != std::string::npos ||
       !std::filesystem::path(target.server_path).is_absolute()) {
     return false;
   }
@@ -58,12 +65,7 @@ bool IsValidTarget(const QueryTarget& target) {
 
 bool IsValidRequest(absl::string_view reading, uint32_t max_entries,
                     absl::Duration timeout) {
-  return !reading.empty() &&
-         reading.size() <= commands::kDictionaryCostMaxReadingBytes &&
-         reading.find('\0') == absl::string_view::npos &&
-         Util::IsValidUtf8(reading) &&
-         max_entries >= 1 &&
-         max_entries <= commands::kDictionaryCostMaxEntriesPerSource &&
+  return ValidReading(reading, max_entries) &&
          timeout > absl::ZeroDuration() && timeout <= absl::Seconds(10);
 }
 
@@ -120,7 +122,8 @@ QueryOutcome QueryDictionaryCosts(const QueryTarget& target,
   outcome.connected_server_pid = peer_pid;
 #endif
 
-#if defined(_WIN32) || (defined(__APPLE__) && TARGET_OS_OSX)
+#if defined(_WIN32) || (defined(__APPLE__) && TARGET_OS_OSX) || \
+    defined(MOZKEY_LINUX_COST_QUERY)
   commands::Input input;
   input.set_type(commands::Input::LOOKUP_DICTIONARY_COST_ENTRIES);
   auto* req = input.mutable_dictionary_cost_lookup_request();
@@ -136,6 +139,28 @@ QueryOutcome QueryDictionaryCosts(const QueryTarget& target,
   if (!client.Call(request, &response, timeout)) {
     outcome.status = QueryStatus::kTransportError;
     return outcome;
+  }
+#elif defined(MOZKEY_LINUX_COST_QUERY)
+  auto reply = QueryRunningLinuxServer(
+      target.channel, target.server_path, target.expected_pid, request,
+      commands::kDictionaryCostMaxResponseBytes + 4096, timeout);
+  switch (reply.error) {
+    case IPC_NO_ERROR:
+      outcome.connected_server_pid = reply.peer_pid;
+      response = std::move(reply.bytes);
+      break;
+    case IPC_NO_CONNECTION:
+      outcome.status = QueryStatus::kServerUnavailable;
+      return outcome;
+    case IPC_INVALID_SERVER:
+      outcome.status = QueryStatus::kPeerMismatch;
+      return outcome;
+    case IPC_MORE_DATA:
+      outcome.status = QueryStatus::kMalformedResponse;
+      return outcome;
+    default:
+      outcome.status = QueryStatus::kTransportError;
+      return outcome;
   }
 #else
   namespace cost = ipc::dictionary_cost;
@@ -188,8 +213,8 @@ QueryOutcome QueryDictionaryCosts(const QueryTarget& target,
     outcome.status = QueryStatus::kServerRejected;
     return outcome;
   }
-  if (parsed.dictionary_cost_lookup_result().ByteSizeLong() >
-      commands::kDictionaryCostMaxResponseBytes) {
+  if (!ValidResult(parsed.dictionary_cost_lookup_result(), reading,
+                   max_entries_per_source)) {
     outcome.status = QueryStatus::kMalformedResponse;
     return outcome;
   }

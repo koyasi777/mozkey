@@ -43,6 +43,8 @@ class IBusCandidateWindowHandler : public CandidateWindowHandlerInterface {
       delete;
   virtual ~IBusCandidateWindowHandler() = default;
 
+  void SetJapaneseLabels(bool japanese) { japanese_labels_ = japanese; }
+
   virtual void Update(IbusEngineWrapper* engine,
                       const commands::Output& output);
   virtual void UpdateCursorRect(IbusEngineWrapper* engine);
@@ -56,8 +58,7 @@ class IBusCandidateWindowHandler : public CandidateWindowHandlerInterface {
       bool use_custom_font_description);
 
  private:
-  bool UpdateAuxiliaryText(IbusEngineWrapper* engine,
-                           const commands::Output& output);
+  bool japanese_labels_ = false;
   bool UpdateCandidateWindow(IbusEngineWrapper* engine,
                              const commands::Output& output);
 };

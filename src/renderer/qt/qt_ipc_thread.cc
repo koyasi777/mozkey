@@ -33,6 +33,7 @@
 #include <utility>
 
 #include "absl/log/log.h"
+#include "ipc/named_event.h"
 #include "renderer/qt/qt_ipc_server.h"
 
 namespace mozc {
@@ -45,6 +46,13 @@ void QtIpcThread::run() {
   if (!ipc.Connected()) {
     LOG(ERROR) << "cannot start server";
     return;
+  }
+  // The launcher sends its pending command as soon as it sees this event.
+  // Connected() guarantees that the endpoint is listening and published.
+  // Use the actual IPC name, including the desktop suffix.
+  {
+    NamedEventNotifier notifier(ipc.GetServiceName());
+    notifier.Notify();
   }
   ipc.Loop();
 }

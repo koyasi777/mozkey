@@ -412,6 +412,7 @@ mozc_cc_library(
         "@com_google_absl//absl/status:statusor",
         "@com_google_absl//absl/strings",
         "@com_google_absl//absl/strings:str_format",
+        "@com_google_absl//absl/types:span",
     ],
 )
 
@@ -451,6 +452,7 @@ mozc_cc_library(
     srcs = ["english_input_exceptions.cc"],
     hdrs = ["english_input_exceptions.h"],
     visibility = [
+        "//dictionary:__pkg__",
         "//engine:__pkg__",
         "//gui/config_dialog:__pkg__",
         "//rewriter:__pkg__",

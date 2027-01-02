@@ -75,6 +75,7 @@ class EngineConverter : public EngineConverterInterface {
   // Convert functions make it active and Cancel, Reset and Commit
   // functions make it deactive.
   bool IsActive() const override;
+  bool HasApplicablePin() const override;
   bool HasLocalPin(absl::string_view key) const override;
   bool IsSuppressedPair(absl::string_view key,
                         absl::string_view value) const override;
@@ -109,7 +110,8 @@ class EngineConverter : public EngineConverterInterface {
 
   // Gets reading text (e.g. from "猫" to "ねこ").
   bool GetReadingText(absl::string_view source_text,
-                      std::string* reading) override;
+                      std::string* reading,
+                      ConversionDeadline deadline = {}) override;
 
   // Sends a transliteration request to the converter.
   bool ConvertToTransliteration(
@@ -266,6 +268,11 @@ class EngineConverter : public EngineConverterInterface {
   std::string CommittedPersonalName(const commands::Result& result) const override;
   SelectedHistoryReadings GetSelectedHistoryReadings(
       absl::string_view reading) const override;
+  bool HasExactConversionAlternative(absl::string_view reading,
+                                     absl::string_view value) const override;
+  bool PreferOrdinaryAlternative(absl::string_view reading,
+                                 absl::string_view baseline,
+                                 absl::string_view value) override;
   bool CanPinCandidate(int candidate_id, absl::string_view reading,
                        absl::string_view value) const override;
   bool PromotePinnedCandidate(int candidate_id, absl::string_view reading,
@@ -288,6 +295,7 @@ class EngineConverter : public EngineConverterInterface {
 
   // Reverts the last "Commit" operation
   void Revert() override;
+  void RevertCommit() override;
 
   // Keeps the learned result while freeing the previous commit's undo state.
   void ConfirmLastCommitLearning() override;
@@ -297,7 +305,9 @@ class EngineConverter : public EngineConverterInterface {
   // Returns false if the candidate was not found or deletion failed.
   bool DeleteCandidateFromHistory(std::optional<int> id) override;
 
-  bool DeleteOrSuppressCandidate(std::optional<int> id) override;
+  bool DeleteOrSuppressCandidate(
+      std::optional<int> id,
+      CandidateRemoval mode = CandidateRemoval::kFromKeymap) override;
 
   // Moves the focus of segments.
   void SegmentFocusRight() override;
@@ -326,7 +336,9 @@ class EngineConverter : public EngineConverterInterface {
   // Moves the focus to the index from the beginning of the current page.
   void CandidateMoveToPageIndex(size_t index) override;
   std::optional<size_t> CandidateShortcutIndex(char shortcut) const override;
-  bool CanCommitShortcutSelection(size_t app_owned_page_size) const override;
+  bool CanCommitShortcutSelection(size_t app_owned_page_size,
+                                  bool from_child_panel) const override;
+  bool ShowingChildPanel() const override;
 
   // Moves the focus to the candidate represented by the shortcut.  If
   // the shortcut is not bound with any candidate, false is returned.
@@ -366,7 +378,11 @@ class EngineConverter : public EngineConverterInterface {
   }
 
   void set_use_cascading_window(bool use_cascading_window) override {
-    use_cascading_window_ = use_cascading_window;
+    panel_mode_ = use_cascading_window ? PanelMode::kCascade : PanelMode::kFlat;
+  }
+
+  void SetSinglePanelGroups(bool enabled) override {
+    panel_mode_ = enabled ? PanelMode::kSingle : PanelMode::kFlat;
   }
 
   // Meaning that all the composition characters are consumed.
@@ -433,7 +449,7 @@ class EngineConverter : public EngineConverterInterface {
   // This method does not clear the candidate list before processing.
   // Only the candidates of which id is not existent in the candidate list
   // are appended. Other candidates are ignored.
-  void AppendCandidateList();
+  void AppendCandidateList(bool restore_mode = false);
   // Clears the candidate list and fill it with the focused segment's
   // candidates.
   void UpdateCandidateList();
@@ -570,7 +586,11 @@ class EngineConverter : public EngineConverterInterface {
 
   // Mutable values of |config_|.  These values may be changed temporarily per
   // session.
-  bool use_cascading_window_;
+  enum class PanelMode { kFlat, kCascade, kSingle };
+  PanelMode panel_mode_ = PanelMode::kFlat;
+  // Configuration changes take effect on the next list. Preserve the row
+  // mapping of an existing list across a refresh, snapshot and Undo.
+  PanelMode list_mode_ = PanelMode::kFlat;
 };
 
 }  // namespace engine

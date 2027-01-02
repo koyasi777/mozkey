@@ -316,6 +316,59 @@ TEST(KeyEventUtilTest,
   }
 }
 
+#if defined(__linux__) && !defined(__ANDROID__)
+TEST(KeyEventUtilTest, LinuxShiftShortcutKeepsExactBindingFirst) {
+  for (char c = 'A'; c <= 'Z'; ++c) {
+    for (const std::string modifier : {"Ctrl Shift ", "Alt Shift "}) {
+      KeyEvent physical, base;
+      ASSERT_TRUE(KeyParser::ParseKey(modifier + c, &physical));
+      ASSERT_TRUE(KeyParser::ParseKey(
+          modifier + static_cast<char>(c + ('a' - 'A')), &base));
+      const auto candidates =
+          KeyEventUtil::GetKeyInformationLookupCandidates(physical);
+      ASSERT_EQ(candidates.size(), 2);
+      KeyInformation exact, fallback;
+      ASSERT_TRUE(KeyEventUtil::GetKeyInformation(physical, &exact));
+      ASSERT_TRUE(KeyEventUtil::GetKeyInformation(base, &fallback));
+      EXPECT_EQ(candidates[0], exact);
+      EXPECT_EQ(candidates[1], fallback);
+      EXPECT_TRUE(KeyEventUtil::KeyBindingPatternsOverlap(physical, base));
+      EXPECT_TRUE(KeyEventUtil::KeyBindingPatternsOverlap(base, physical));
+    }
+  }
+  for (const auto* label : {"R", "Shift R", "Ctrl R", "Alt R",
+                            "Ctrl Shift r", "Ctrl Shift @", "Ctrl Shift F7"}) {
+    KeyEvent event;
+    ASSERT_TRUE(KeyParser::ParseKey(label, &event));
+    EXPECT_EQ(KeyEventUtil::GetKeyEventLookupCandidates(event).size(), 1)
+        << label;
+  }
+}
+
+TEST(KeyEventUtilTest, LinuxShortcutAfterCapsAndSideNormalization) {
+  KeyEvent event;
+  ASSERT_TRUE(KeyParser::ParseKey("Caps LeftCtrl Shift r", &event));
+  const auto candidates = KeyEventUtil::GetKeyInformationLookupCandidates(event);
+  const char* expected[] = {"Caps LeftCtrl Shift r", "Caps Ctrl Shift r",
+                            "LeftCtrl Shift R", "Ctrl Shift R",
+                            "LeftCtrl Shift r", "Ctrl Shift r"};
+  ASSERT_EQ(candidates.size(), std::size(expected));
+  for (size_t i = 0; i < candidates.size(); ++i) {
+    KeyEvent parsed;
+    KeyInformation info;
+    ASSERT_TRUE(KeyParser::ParseKey(expected[i], &parsed));
+    ASSERT_TRUE(KeyEventUtil::GetKeyInformation(parsed, &info));
+    EXPECT_EQ(candidates[i], info) << expected[i];
+    EXPECT_TRUE(KeyEventUtil::KeyBindingPatternsOverlap(event, parsed));
+  }
+  KeyEvent other;
+  ASSERT_TRUE(KeyParser::ParseKey("RightCtrl Shift r", &other));
+  EXPECT_FALSE(KeyEventUtil::KeyBindingPatternsOverlap(event, other));
+  event.set_key_string("ゑ");
+  EXPECT_EQ(KeyEventUtil::GetKeyEventLookupCandidates(event).size(), 4);
+}
+#endif
+
 TEST(KeyEventUtilTest, MacCommandUsesIndependentSideFallbacks) {
   KeyEvent event;
   ASSERT_TRUE(KeyParser::ParseKey("RightCommand LeftShift k", &event));

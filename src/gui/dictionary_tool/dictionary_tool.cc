@@ -252,24 +252,27 @@ class MultiByteTextLineIterator
       return false;
     }
 
-    // Can't use getline as getline doesn't support CR only text.
+    // Process bytes only after a successful read. A final failed get()
+    // leaves ch unchanged and must not duplicate the last byte of a word.
+    // Consume CRLF as one terminator, also accepting lone CR and LF.
+    line->clear();
     char ch;
-    std::string output_line;
-    while (ifs_->good()) {
-      ifs_->get(ch);
-      if (output_line.empty() && ch == '\n') {
-        continue;
-      }
-      if (ch == '\n' || ch == '\r') {
+    while (ifs_->get(ch)) {
+      if (ch == '\n') break;
+      if (ch == '\r') {
+        if (ifs_->peek() == '\n') ifs_->get();
         break;
-      } else {
-        output_line += ch;
       }
+      line->push_back(ch);
     }
-
-    progress_->setValue(ifs_->tellg());
-
-    *line = output_line;
+    if (ifs_->bad() || (ifs_->fail() && (!ifs_->eof() || line->empty()))) {
+      return false;
+    }
+    if (ifs_->eof()) {
+      progress_->setValue(progress_->maximum());
+    } else {
+      progress_->setValue(ifs_->tellg());
+    }
 
     // We can't use QTextCodec as QTextCodec is not enabled by default.
     // We won't enable it as it increases the binary size.
@@ -573,11 +576,12 @@ DictionaryTool::DictionaryTool(QWidget* parent)
       files->addAction(tr("Import as new dictionary..."));
   import_append_action_ =
       files->addAction(tr("Import to current dictionary..."));
-#if defined(_WIN32) || defined(__APPLE__)
+#if defined(_WIN32) || defined(__APPLE__) || \
+    (defined(__linux__) && !defined(__ANDROID__) && !defined(OS_CHROMEOS))
   auto* link_file = files->addAction(Label("Link an external file…", "外部ファイルとして追加…"));
   connect(link_file, &QAction::triggered, this,
           [this] { OpenDictionaryFile(FileUse::kLink); });
-#endif  // _WIN32 || __APPLE__
+#endif  // desktop local lexicon reader
   export_action_ = new QAction(tr("Export current dictionary..."), files);
 
   // add Import from MS-IME's dictionary
@@ -591,7 +595,8 @@ DictionaryTool::DictionaryTool(QWidget* parent)
   connect(new_action_, SIGNAL(triggered()), this, SLOT(CreateDictionary()));
   connect(rename_action_, SIGNAL(triggered()), this, SLOT(RenameDictionary()));
   connect(delete_action_, SIGNAL(triggered()), this, SLOT(DeleteDictionary()));
-#if defined(_WIN32) || defined(__APPLE__)
+#if defined(_WIN32) || defined(__APPLE__) || \
+    (defined(__linux__) && !defined(__ANDROID__) && !defined(OS_CHROMEOS))
   import_create_action_->setText(Label("Import into a new dictionary…", "新しい辞書にインポート…"));
   import_append_action_->setText(Label("Import into this dictionary…", "選択中の辞書にインポート…"));
   export_action_->setText(Label("Export this dictionary…", "選択中の辞書をエクスポート…"));
@@ -1850,7 +1855,8 @@ void DictionaryTool::OnContextMenuRequestedForList(const QPoint& pos) {
   } else if ((delete_action != nullptr) && (selected_action == delete_action)) {
     DeleteDictionary();
   } else if ((import_action != nullptr) && (selected_action == import_action)) {
-#if defined(_WIN32) || defined(__APPLE__)
+#if defined(_WIN32) || defined(__APPLE__) || \
+    (defined(__linux__) && !defined(__ANDROID__) && !defined(OS_CHROMEOS))
     OpenDictionaryFile(FileUse::kAppend);
 #else
     ImportAndAppendDictionary();

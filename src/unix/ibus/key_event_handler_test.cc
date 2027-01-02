@@ -145,6 +145,79 @@ constexpr uint32_t kNoModifiers = 0;
 const uint kDummyKeycode = 0;
 }  // namespace
 
+TEST_F(KeyEventHandlerTest, RomajiKeyOnlyTogglesOnceWhenIdleAndEnabled) {
+  using C = config::Config;
+  C config;
+  const auto tap = [&](uint mods, bool idle) {
+    const bool consumed = handler_->HandleRomajiKey(IBUS_Romaji, mods, idle);
+    EXPECT_FALSE(handler_->HandleRomajiKey(IBUS_Romaji, IBUS_RELEASE_MASK, idle));
+    return consumed;
+  };
+  EXPECT_FALSE(tap(0, true));
+  config.set_preedit_method(C::KANA);
+  config.set_use_keyboard_to_change_preedit_method(true);
+  handler_->ConfigureInputMethod(config);
+  EXPECT_FALSE(handler_->HandleRomajiKey(IBUS_Hiragana_Katakana, IBUS_MOD1_MASK, true));
+  for (uint mods : {IBUS_CONTROL_MASK, IBUS_SHIFT_MASK, IBUS_MOD4_MASK,
+                    IBUS_MOD5_MASK, IBUS_SUPER_MASK}) {
+    EXPECT_FALSE(tap(mods, true));
+  }
+  EXPECT_FALSE(tap(0, false));
+  EXPECT_EQ(handler_->method(), C::KANA);
+  EXPECT_TRUE(handler_->HandleRomajiKey(IBUS_Romaji, IBUS_MOD1_MASK, true));
+  EXPECT_TRUE(handler_->HandleRomajiKey(IBUS_Romaji, 0, true));
+  EXPECT_EQ(handler_->method(), C::ROMAN);
+  EXPECT_FALSE(handler_->HandleRomajiKey(IBUS_Romaji, IBUS_RELEASE_MASK, true));
+  EXPECT_TRUE(tap(IBUS_LOCK_MASK | IBUS_MOD2_MASK, true));
+  EXPECT_EQ(handler_->method(), C::KANA);
+  EXPECT_TRUE(tap(0, true));
+  handler_->ConfigureInputMethod(config);
+  EXPECT_EQ(handler_->method(), C::KANA);
+}
+
+TEST_F(KeyEventHandlerTest, AltCanBeReleasedBeforeTheRomajiKey) {
+  config::Config cfg;
+  cfg.set_use_keyboard_to_change_preedit_method(true);
+  handler_->ConfigureInputMethod(cfg);
+  EXPECT_TRUE(handler_->HandleRomajiKey(IBUS_Romaji, IBUS_MOD1_MASK, true, 93));
+  EXPECT_FALSE(handler_->HandleRomajiKey(IBUS_Alt_L, IBUS_RELEASE_MASK, true, 56));
+  EXPECT_TRUE(handler_->HandleRomajiKey(IBUS_Romaji, 0, true, 93));
+  EXPECT_EQ(handler_->method(), config::Config::KANA);
+  EXPECT_FALSE(handler_->HandleRomajiKey(IBUS_Hiragana_Katakana,
+                                         IBUS_RELEASE_MASK, true, 93));
+  EXPECT_FALSE(handler_->HandleRomajiKey(IBUS_Hiragana_Katakana, 0, true, 93));
+  EXPECT_TRUE(handler_->HandleRomajiKey(IBUS_Romaji, 0, true, 93));
+  EXPECT_EQ(handler_->method(), config::Config::ROMAN);
+}
+
+TEST_F(KeyEventHandlerTest, OnlyPlainRomanYenCanBecomeBackslash) {
+  using C = config::Config;
+  commands::KeyEvent key;
+  auto send = [&](uint symbol, uint code, uint state, C::PreeditMethod method,
+                  C::YenSignCharacter yen) {
+    handler_->Clear();
+    return handler_->GetKeyEvent(symbol, code, state, method, true, &key,
+                                  false, yen);
+  };
+  EXPECT_FALSE(send(IBUS_yen, 124, 0, C::ROMAN, C::YEN_SIGN));
+  for (const uint code : {0u, 124u}) {
+    ASSERT_TRUE(send(IBUS_yen, code, 0, C::ROMAN, C::BACKSLASH));
+    EXPECT_EQ(key.key_code(), IBUS_backslash);
+    EXPECT_FALSE(key.has_key_string());
+  }
+  for (const uint state : {IBUS_SHIFT_MASK, IBUS_MOD1_MASK, IBUS_MOD3_MASK,
+                           IBUS_MOD5_MASK, IBUS_CONTROL_MASK, IBUS_SUPER_MASK,
+                           IBUS_RELEASE_MASK}) {
+    EXPECT_FALSE(send(IBUS_yen, 124, state, C::ROMAN, C::BACKSLASH));
+  }
+  ASSERT_TRUE(send(IBUS_yen, 124, 0, C::KANA, C::BACKSLASH));
+  EXPECT_EQ(key.key_string(), "ー");
+  ASSERT_TRUE(send(IBUS_backslash, 89, 0, C::KANA, C::BACKSLASH));
+  EXPECT_EQ(key.key_string(), "ろ");
+  ASSERT_TRUE(send(IBUS_backslash, 89, 0, C::ROMAN, C::YEN_SIGN));
+  EXPECT_EQ(key.key_code(), IBUS_backslash);
+}
+
 TEST_F(KeyEventHandlerTest, GetKeyEvent) {
   commands::KeyEvent key;
 
@@ -153,7 +226,8 @@ TEST_F(KeyEventHandlerTest, GetKeyEvent) {
     EXPECT_FALSE(handler_->GetKeyEvent(IBUS_Alt_L, kDummyKeycode,
                                        IBUS_MOD1_MASK, config::Config::ROMAN,
                                        true, &key));
-    EXPECT_MODIFIERS_TO_BE_SENT(commands::KeyEvent::ALT);
+    EXPECT_MODIFIERS_TO_BE_SENT(commands::KeyEvent::ALT |
+                                commands::KeyEvent::LEFT_ALT);
     EXPECT_MODIFIERS_PRESSED();
 
     key.Clear();
@@ -232,6 +306,80 @@ TEST_F(KeyEventHandlerTest, GetKeyEvent) {
     EXPECT_NO_MODIFIERS_PRESSED();
   }
   */
+}
+
+TEST_F(KeyEventHandlerTest, DelegatedChordCancelsPendingModifierTap) {
+  commands::KeyEvent key;
+  auto send = [&](uint sym, uint state) {
+    return handler_->GetKeyEvent(sym, 0, state, config::Config::KANA, true,
+                                 &key);
+  };
+  for (uint sym : {static_cast<uint>(IBUS_kana_A), 0x010030a2u}) {
+    EXPECT_FALSE(send(IBUS_Control_L, 0));
+    EXPECT_FALSE(send(sym, IBUS_CONTROL_MASK));
+    EXPECT_FALSE(send(sym, IBUS_CONTROL_MASK | IBUS_RELEASE_MASK));
+    EXPECT_FALSE(send(IBUS_Control_L, IBUS_CONTROL_MASK | IBUS_RELEASE_MASK));
+  }
+  EXPECT_FALSE(send(IBUS_Shift_R, 0));
+  EXPECT_FALSE(send(IBUS_space, IBUS_SHIFT_MASK | IBUS_MOD4_MASK));
+  EXPECT_FALSE(send(IBUS_Shift_R, IBUS_SHIFT_MASK | IBUS_RELEASE_MASK));
+  EXPECT_FALSE(send(IBUS_Control_L, 0));
+  ASSERT_TRUE(send(IBUS_Control_L, IBUS_CONTROL_MASK | IBUS_RELEASE_MASK));
+  ASSERT_EQ(key.modifier_keys_size(), 2);
+  EXPECT_EQ(key.modifier_keys(0), commands::KeyEvent::CTRL);
+  EXPECT_EQ(key.modifier_keys(1), commands::KeyEvent::LEFT_CTRL);
+}
+
+TEST_F(KeyEventHandlerTest, SidesRequireObservedDownAndTranslatedFamily) {
+  using K = commands::KeyEvent;
+  K key;
+  auto send = [&](uint sym, uint state) {
+    return handler_->GetKeyEvent(sym, 0, state, config::Config::ROMAN, true,
+                                 &key);
+  };
+  auto mask = [&] {
+    int result = 0;
+    for (const auto mod : key.modifier_keys()) result |= mod;
+    return result;
+  };
+  ASSERT_TRUE(send(IBUS_F6, IBUS_MOD1_MASK));
+  EXPECT_EQ(mask(), K::ALT);
+  EXPECT_FALSE(send(IBUS_Alt_R, 0));
+  ASSERT_TRUE(send(IBUS_F6, IBUS_MOD1_MASK));
+  EXPECT_EQ(mask(), K::ALT | K::RIGHT_ALT);
+  EXPECT_FALSE(send(IBUS_Alt_R, IBUS_RELEASE_MASK));
+  EXPECT_FALSE(send(IBUS_Alt_L, 0));
+  EXPECT_FALSE(send(IBUS_Control_R, IBUS_MOD1_MASK));
+  ASSERT_TRUE(send(IBUS_k, IBUS_MOD1_MASK | IBUS_CONTROL_MASK));
+  EXPECT_EQ(mask(), K::ALT | K::LEFT_ALT | K::CTRL | K::RIGHT_CTRL);
+  handler_->Clear();
+  ASSERT_TRUE(send(IBUS_at, IBUS_MOD5_MASK));
+  EXPECT_EQ(mask(), 0);
+  EXPECT_EQ(key.key_code(), '@');
+  EXPECT_FALSE(send(IBUS_Shift_R, 0));
+  ASSERT_TRUE(send(IBUS_Shift_R, IBUS_RELEASE_MASK));
+  EXPECT_EQ(mask(), K::SHIFT | K::RIGHT_SHIFT);
+  EXPECT_FALSE(send(IBUS_Control_R, 0));
+  EXPECT_FALSE(send(IBUS_Shift_L, IBUS_CONTROL_MASK));
+  constexpr uint both = IBUS_CONTROL_MASK | IBUS_SHIFT_MASK;
+  ASSERT_TRUE(send(IBUS_F6, both));
+  EXPECT_EQ(mask(), K::CTRL | K::RIGHT_CTRL | K::SHIFT | K::LEFT_SHIFT);
+  EXPECT_FALSE(send(IBUS_Shift_L, both | IBUS_RELEASE_MASK));
+  ASSERT_TRUE(send(IBUS_k, IBUS_CONTROL_MASK));
+  EXPECT_EQ(mask(), K::CTRL | K::RIGHT_CTRL);
+  EXPECT_FALSE(send(IBUS_Control_R, IBUS_RELEASE_MASK));
+  EXPECT_FALSE(send(IBUS_Shift_L, 0));
+  ASSERT_TRUE(send(IBUS_A, IBUS_SHIFT_MASK));
+  EXPECT_EQ(mask(), 0);
+  EXPECT_EQ(key.key_code(), 'A');
+  EXPECT_FALSE(send(IBUS_A, IBUS_SHIFT_MASK | IBUS_RELEASE_MASK));
+  ASSERT_TRUE(send(IBUS_F6, IBUS_SHIFT_MASK));
+  EXPECT_EQ(mask(), K::SHIFT | K::LEFT_SHIFT);
+  EXPECT_FALSE(send(IBUS_Shift_L, IBUS_RELEASE_MASK));
+  EXPECT_FALSE(send(IBUS_Control_L, 0));
+  handler_->Clear();
+  ASSERT_TRUE(send(IBUS_k, IBUS_CONTROL_MASK));
+  EXPECT_EQ(mask(), K::CTRL);
 }
 
 TEST_F(KeyEventHandlerTest, ProcessShiftModifiers) {

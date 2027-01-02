@@ -1,5 +1,6 @@
 #include "session/zenz_live_corrector.h"
 
+#include <chrono>
 #include <utility>
 
 #include "absl/log/log.h"
@@ -15,7 +16,7 @@ ZenzLiveCorrector::~ZenzLiveCorrector() {
   Stop();
 }
 
-void ZenzLiveCorrector::Start() {
+void ZenzLiveCorrector::Start(bool prepare_runtime) {
   std::lock_guard<std::mutex> lock(mu_);
   if (started_) {
     return;
@@ -23,9 +24,13 @@ void ZenzLiveCorrector::Start() {
   stop_ = false;
   if (client_) {
     client_->ResetStop();
+    // This is a new worker lifetime. CancelPending before the first eligible
+    // live key, or during the preceding lifetime, cannot cancel a new hint.
+    // Do this under mu_, never in WorkerLoop after a racing Submit or reset.
+    if (prepare_runtime) client_->ResetCancel();
   }
   started_ = true;
-  worker_ = std::thread(&ZenzLiveCorrector::WorkerLoop, this);
+  worker_ = std::thread(&ZenzLiveCorrector::WorkerLoop, this, prepare_runtime);
 }
 
 void ZenzLiveCorrector::Stop() {
@@ -62,6 +67,7 @@ void ZenzLiveCorrector::Submit(ZenzLiveRequest request) {
     if (client_) {
       client_->RequestCancel();
     }
+    preparation_revoked_ = false;
     latest_request_ = std::move(request);
     latest_result_.reset();
   }
@@ -70,6 +76,7 @@ void ZenzLiveCorrector::Submit(ZenzLiveRequest request) {
 
 void ZenzLiveCorrector::CancelPreparation() {
   std::lock_guard<std::mutex> lock(mu_);
+  preparation_revoked_ = true;
   if (preparing_) client_->RequestCancel();
 }
 
@@ -88,11 +95,9 @@ void ZenzLiveCorrector::CancelPending() {
 std::optional<ZenzLiveResponse> ZenzLiveCorrector::TakeResult(
     uint32_t generation) {
   std::lock_guard<std::mutex> lock(mu_);
-  if (!latest_result_.has_value()) {
-    return std::nullopt;
-  }
-  if (latest_result_->generation != generation) {
-    latest_result_.reset();
+  // A delayed poll cannot consume a newer submission's reply. Submit,
+  // CancelPending and Stop own invalidation, even on generation reuse.
+  if (!latest_result_ || latest_result_->generation != generation) {
     return std::nullopt;
   }
 
@@ -101,7 +106,13 @@ std::optional<ZenzLiveResponse> ZenzLiveCorrector::TakeResult(
   return result;
 }
 
-void ZenzLiveCorrector::WorkerLoop() {
+void ZenzLiveCorrector::WorkerLoop(bool prepare_runtime) {
+  // No request epoch or result belongs to a startup hint. In particular,
+  // never clear a racing Submit/CancelPending/Stop here.
+  if (prepare_runtime && client_ && client_->IsAvailable() &&
+      !client_->IsCancelRequested() && !client_->IsStopRequested()) {
+    client_->PrepareRuntime();
+  }
   while (true) {
     std::optional<ZenzLiveRequest> request;
     uint64_t request_epoch = 0;
@@ -134,18 +145,35 @@ void ZenzLiveCorrector::WorkerLoop() {
     response.generation = request->generation;
     response.key = request->key;
 
-    if (!client_ || !client_->IsAvailable()) {
+    const auto expired = [&] {
+      return std::chrono::steady_clock::now() >= request->adoption_deadline;
+    };
+    const auto may_start = [&] {
+      return !client_->IsCancelRequested() && !client_->IsStopRequested() &&
+             !expired();
+    };
+    if (client_ && client_->IsAvailable() && may_start()) {
+      response = client_->Convert(*request);
+    } else {
       response.ok = false;
       response.debug = "zenz_client_unavailable";
-    } else {
-      response = client_->Convert(*request);
+    }
+    // A backend may ignore cancellation and return a usable-looking reply
+    // too late. Do not publish its value or start a history warm-up.
+    if (expired()) {
+      response = {};
+      response.generation = request->generation;
+      response.key = request->key;
+      response.timeout = true;
+      response.debug = "zenz_async_timeout";
     }
 
     const size_t end = request->prompt.rfind(nagamochi::kBoundary);
-    const bool prepare = request->history_scope != 0 && response.ok &&
+    const bool offered = request->history_scope != 0 && response.ok &&
                          response.debug == zenz::kPrepareAfterResult &&
                          end < nagamochi::kMaxHistoryBytes &&
                          end + 1 < request->prompt.size();
+    bool prepare;
     {
       std::lock_guard<std::mutex> lock(mu_);
 
@@ -154,18 +182,21 @@ void ZenzLiveCorrector::WorkerLoop() {
       // is insufficient here because a client may reuse it in a later submit.
       if (stop_ || request_epoch != request_epoch_) continue;
       latest_result_ = std::move(response);
+      // Serialize the handoff with CancelPreparation. Before this point
+      // the latch vetoes preparation. Afterwards the transport is woken.
+      prepare = offered && !preparation_revoked_;
       preparing_ = prepare;
     }
 
     // Publish the actual correction FIRST. No second worker, new timer or
     // extra wait on the IME thread. A superseding request interrupts this
     // optional transport via the existing latch. Do not reset it here.
-    if (prepare && !client_->IsCancelRequested() &&
-        !client_->IsStopRequested()) {
+    if (prepare && may_start()) {
       ZenzLiveRequest warm;
       warm.generation = request->generation;
       warm.pipe_name = request->pipe_name;
       warm.timeout_msec = request->timeout_msec;
+      warm.adoption_deadline = request->adoption_deadline;
       warm.history_scope = request->history_scope;
       warm.prepare_history = true;
       warm.prompt = request->prompt.substr(0, end + 1);

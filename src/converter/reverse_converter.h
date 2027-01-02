@@ -33,6 +33,7 @@
 #include "absl/strings/string_view.h"
 #include "converter/immutable_converter_interface.h"
 #include "converter/segments.h"
+#include "request/options.h"
 
 namespace mozc {
 
@@ -42,7 +43,8 @@ class ReverseConverter {
   explicit ReverseConverter(
       const ImmutableConverterInterface& immutable_converter);
 
-  bool ReverseConvert(absl::string_view key, Segments* segments) const;
+  bool ReverseConvert(absl::string_view key, Segments* segments,
+                      ConversionDeadline deadline = {}) const;
 
  private:
   const ImmutableConverterInterface& immutable_converter_;

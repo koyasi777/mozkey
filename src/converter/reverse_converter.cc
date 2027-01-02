@@ -109,7 +109,9 @@ ReverseConverter::ReverseConverter(
     : immutable_converter_(immutable_converter) {}
 
 bool ReverseConverter::ReverseConvert(absl::string_view key,
-                                      Segments* segments) const {
+                                      Segments* segments,
+                                      ConversionDeadline deadline) const {
+  if (deadline.Expired()) return false;
   // Check if |key| looks like a math expression.  In such case, there's no
   // chance to get the correct reading by the immutable converter.  Rather,
   // simply returns normalized value.
@@ -125,9 +127,11 @@ bool ReverseConverter::ReverseConvert(absl::string_view key,
 
   const ConversionRequest default_request =
       ConversionRequestBuilder()
-          .SetOptions({.request_type = ConversionRequest::REVERSE_CONVERSION})
+          .SetOptions({.request_type = ConversionRequest::REVERSE_CONVERSION,
+                       .deadline = deadline})
           .Build();
-  if (!immutable_converter_.Convert(default_request.options(), segments)) {
+  if (!immutable_converter_.Convert(default_request.options(), segments) ||
+      deadline.Expired()) {
     return false;
   }
   if (segments->segments_size() == 0) {

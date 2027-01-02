@@ -212,6 +212,12 @@ pkg_config_repository(
     ],
 )
 
+# Resolved only by the optional Fcitx 5 targets.
+pkg_config_repository(
+    name = "fcitx5",
+    packages = ["Fcitx5Core"],
+)
+
 # Qt for Linux
 pkg_config_repository(
     name = "qt_linux",

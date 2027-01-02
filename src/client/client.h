@@ -113,6 +113,7 @@ class Client : public ClientInterface {
   bool EnsureConnection() override;
 
   bool EnsureSession() override;
+  bool IsRetiringSession() const override { return abandoned_call_ != nullptr; }
 
   bool CheckVersionOrRestartServer() override;
 
@@ -140,6 +141,12 @@ class Client : public ClientInterface {
       commands::DictionaryCostLookupResult* result);
 
   bool ClearNagamochiHistory() override;
+  bool ClearZenzSessionFeedback() override;
+  bool ClearZenzSessionObservations() override;
+  bool GetLinuxProfileFeedbackStatus(
+      commands::LinuxProfileFeedbackStatus* status) override;
+  bool ClearLinuxProfileObservations() override;
+  bool ClearLinuxProfileFeedback() override;
   bool ClearUserHistory() override;
   bool ClearUserPrediction() override;
   bool ClearUnusedUserPrediction() override;
@@ -204,7 +211,9 @@ class Client : public ClientInterface {
   // Initialize input filling id and preferences.
   void InitInput(commands::Input* input) const;
 
-  bool CreateSession();
+  // Propagate only a veto, never text or one-shot grants, during setup.
+  bool EnsureSessionForInput(bool private_input);
+  bool CreateSession(bool private_input = false);
   bool DeleteSession();
   bool CallCommand(commands::Input::CommandType type);
 
@@ -252,10 +261,16 @@ class Client : public ClientInterface {
   void InitDefaultRequest();
 
   uint64_t id_;
+#if defined(__linux__) && !defined(__ANDROID__) && !defined(GOOGLE_JAPANESE_INPUT_BUILD)
+  // The remainder of a restricted reading cannot be reconstructed by replay.
+  uint64_t restricted_session_ = 0;
+#endif
   IPCClientFactoryInterface* client_factory_;
   std::unique_ptr<ServerLauncherInterface> server_launcher_;
   std::unique_ptr<config::Config> preferences_;
   std::unique_ptr<commands::Request> request_;
+  // Only the fd is used as a readiness signal. Never parse a late edit.
+  std::unique_ptr<IPCClientInterface> abandoned_call_;
   std::string response_;
   absl::Duration timeout_;
   ServerStatus server_status_;

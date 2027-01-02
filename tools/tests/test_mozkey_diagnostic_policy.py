@@ -8,8 +8,8 @@ import unittest
 SRC = Path(__file__).resolve().parents[2] / "src"
 
 
-def windows_client(defines):
-    # Only client.cc retains non-Windows diagnostics. Handle its simple
+def desktop_client(defines):
+    # Some platforms retain diagnostics in client.cc. Handle its simple
     # defined() expressions explicitly, failing on unfamiliar directives.
     def term(token):
         match = re.fullmatch(r"(!?)\s*defined\s*\(\s*(\w+)\s*\)", token.strip())
@@ -54,12 +54,18 @@ def diagnostic_expressions(source):
 
 class DiagnosticPolicyTest(unittest.TestCase):
     def test_windows_client(self):
-        for dedicated in (False, True):
+        self.check_client("_WIN32", (False, True))
+
+    def test_linux_client(self):
+        self.check_client("__linux__", (False,))
+
+    def check_client(self, platform, layouts):
+        for dedicated in layouts:
             for debug in (False, True):
-                defines = {"_WIN32", "DEBUG" if debug else "NDEBUG"}
+                defines = {platform, "DEBUG" if debug else "NDEBUG"}
                 if dedicated:
                     defines.add("MOZKEY_DEDICATED_WINDOWS")
-                source = windows_client(defines)
+                source = desktop_client(defines)
                 with self.subTest(dedicated=dedicated, debug=debug, path="snapshot"):
                     dump = re.search(r"(?ms)^void Client::DumpHistorySnapshot\([^{}]*"
                                      r"\{(.*?)^\}", source)
@@ -75,13 +81,19 @@ class DiagnosticPolicyTest(unittest.TestCase):
                     self.assertNotRegex(re.sub(metadata, "", logs),
                                         r"\b(?:history_inputs_|input|output|mode|arg|extra_arg)\b")
 
+    def test_unix_ipc_errors(self):
+        logs = diagnostic_expressions((SRC / "ipc/unix_ipc.cc").read_text(encoding="utf-8"))
+        self.assertRegex(logs, r"\bstrerror\s*\(")
+        self.assertNotRegex(logs, r"\b(?:msg|request|response|server_address)\b")
+
     def test_session_errors_and_context(self):
         logs = diagnostic_expressions((SRC / "session/session.cc").read_text(encoding="utf-8"))
         self.assertNotRegex(logs, r"\b(?:command|client_context|preceding_text|following_text)\b")
 
     def test_session_and_renderer_commands(self):
         for filename in ("session/session_server.cc", "renderer/renderer_client.cc",
-                         "renderer/renderer_server.cc", "renderer/win32/win32_server.cc"):
+                         "renderer/renderer_server.cc", "renderer/win32/win32_server.cc",
+                         "renderer/qt/qt_server.cc", "renderer/qt/qt_window_manager.cc"):
             with self.subTest(filename=filename):
                 logs = diagnostic_expressions((SRC / filename).read_text(encoding="utf-8"))
                 metadata = r"\bcommand\s*\.\s*(?:input\(\)\s*\.\s*)?type\(\)"

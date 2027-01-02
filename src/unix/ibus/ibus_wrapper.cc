@@ -275,10 +275,6 @@ void IbusEngineWrapper::ClearPreeditText() {
       engine_, empty_text, kCursor, kVisible, IBUS_ENGINE_PREEDIT_CLEAR);
 }
 
-void IbusEngineWrapper::HidePreeditText() {
-  ibus_engine_hide_preedit_text(engine_);
-}
-
 void IbusEngineWrapper::RegisterProperties(IbusPropListWrapper* properties) {
   ibus_engine_register_properties(engine_, properties->GetPropList());
 }
@@ -292,15 +288,6 @@ void IbusEngineWrapper::EnableSurroundingText() {
   // ibus_engine_get_surrounding_text once when the engine enabled.
   // https://ibus.github.io/docs/ibus-1.5/IBusEngine.html#ibus-engine-get-surrounding-text
   ibus_engine_get_surrounding_text(engine_, nullptr, nullptr, nullptr);
-}
-
-absl::string_view IbusEngineWrapper::GetSurroundingText(uint* cursor_pos,
-                                                        uint* anchor_pos) {
-  // DO NOT call g_object_unref against this.
-  // http://developer.gnome.org/gobject/stable/gobject-The-Base-Object-Type.html#gobject-The-Base-Object-Type.description
-  IBusText* text = nullptr;
-  ibus_engine_get_surrounding_text(engine_, &text, cursor_pos, anchor_pos);
-  return MakeStringView(ibus_text_get_text(text));
 }
 
 void IbusEngineWrapper::DeleteSurroundingText(int offset, uint size) {

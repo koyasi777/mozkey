@@ -194,13 +194,11 @@ class IbusEngineWrapper {
 
   void UpdatePreeditTextWithMode(IbusTextWrapper* text, int cursor);
   void ClearPreeditText();
-  void HidePreeditText();
 
   void RegisterProperties(IbusPropListWrapper* properties);
   void UpdateProperty(IbusPropertyWrapper* property);
 
   void EnableSurroundingText();
-  absl::string_view GetSurroundingText(uint* cursor_pos, uint* anchor_pos);
   void DeleteSurroundingText(int offset, uint size);
 
   uint GetCapabilities();

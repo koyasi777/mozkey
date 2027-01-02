@@ -83,6 +83,7 @@
 #include "protocol/config.pb.h"
 #include "protocol/user_dictionary_storage.pb.h"
 #include "request/conversion_request.h"
+#include "request/options.h"
 #include "request/request_test_util.h"
 #include "rewriter/transliteration_rewriter.h"
 #include "session/ime_context.h"
@@ -108,9 +109,17 @@ class SessionTestPeer : testing::TestPeer<Session> {
   explicit SessionTestPeer(Session& session)
       : testing::TestPeer<Session>(session) {}
 
+#ifdef MOZKEY_LINUX_SESSION_FEEDBACK
+  PEER_METHOD(PrepareSessionFeedback);
+#endif
   PEER_METHOD(IsFullWidthInsertSpace);
   PEER_METHOD(MaybeUpdateCandidateActionFooter);
   PEER_METHOD(PushUndoContext);
+  PEER_METHOD(PopUndoContext);
+  PEER_METHOD(CanEditCandidateData);
+  PEER_METHOD(ObserveCandidatePrivacy);
+  PEER_METHOD(HasUndoContext);
+  PEER_METHOD(ConvertReverseUntil);
   PEER_METHOD(MaybeApplyZenzFeedbackLiveCorrection);
   PEER_METHOD(MaybeScheduleZenzLiveCorrection);
   PEER_METHOD(ApplyZenzLiveCorrectionResult);
@@ -143,6 +152,9 @@ class SessionTestPeer : testing::TestPeer<Session> {
 
   PEER_METHOD(MayUseNagamochi);
   PEER_METHOD(MayUseReferenceText);
+  PEER_METHOD(MayUseZenzSurroundings);
+  PEER_METHOD(CanPersistZenzLearningFromInput);
+  PEER_METHOD(RefreshClientContextAfterCommitForNextInput);
   PEER_METHOD(PrepareNagamochi);
   PEER_VARIABLE(nagamochi_history_);
   PEER_VARIABLE(context_);
@@ -615,9 +627,15 @@ void SwitchCompositionMode(commands::CompositionMode mode, Session* session) {
 }
 
 void SetCustomKeymapForSession(absl::string_view custom_keymap_table,
-                               Session* session) {
+                               Session* session,
+                               bool enable_reconversion = false) {
   config::Config config;
   config::ConfigHandler::GetDefaultConfig(&config);
+  if (enable_reconversion) {
+    config.set_linux_disable_reconversion_keys(false);
+    config.set_linux_panel_reconversion(true);
+    config.set_linux_reconversion_only(true);
+  }
   config.set_session_keymap(config::Config::CUSTOM);
   config.set_custom_keymap_table(std::string(custom_keymap_table));
 
@@ -823,11 +841,19 @@ class SessionTest : public testing::TestWithTempUserProfile {
   }
 
   void InitSessionToConversionWithAiueo(Session* session,
-                                        MockConverter* converter) {
+                                        MockConverter* converter,
+                                        bool feedback_scope = false) {
     InitSessionToPrecomposition(session);
 
     commands::Command command;
-    InsertCharacterChars("aiueo", session, &command);
+    if (feedback_scope) {
+      commands::Context context;
+      context.set_revision(42);
+      context.set_linux_session_feedback_eligible(true);
+      InsertCharacterCharsWithContext("aiueo", context, session, &command);
+    } else {
+      InsertCharacterChars("aiueo", session, &command);
+    }
     const ConversionRequest request = CreateConversionRequest(*session);
     Segments segments;
     SetAiueo(&segments);
@@ -1343,7 +1369,7 @@ TEST_F(SessionTest, TestOfTestForSetup) {
 }
 
 #if defined(_WIN32) || (defined(__APPLE__) && TARGET_OS_OSX) || \
-    defined(MOZC_TEST_NAGAMOCHI)
+    defined(MOZC_TEST_NAGAMOCHI) || defined(MOZKEY_LINUX_NAGAMOCHI)
 
 TEST_F(SessionTest, NagamochiExcludesDirectInputAppendedToConversion) {
   for (bool alternate : {false, true}) {
@@ -1495,6 +1521,848 @@ TEST_F(SessionTest, NagamochiLongCommitKeepsOnlySafeSurfaceTail) {
 }
 
 
+#ifdef MOZKEY_LINUX_SESSION_FEEDBACK
+TEST_F(SessionTest, LinuxFeedbackRequiresStoredConsentAndRealFocus) {
+  const auto defaults = config::ConfigHandler::GetProductDefaultConfig();
+  EXPECT_FALSE(defaults.use_linux_session_feedback());
+  for (int scenario = 0; scenario < 7; ++scenario) {
+    SCOPED_TRACE(scenario);
+    MockEngine engine;
+    auto converter = CreateEngineConverterMock(&engine);
+    Session session(engine);
+    SessionTestPeer peer(session);
+    InitSessionToPrecomposition(&session);
+    config::Config cfg;
+    cfg.set_use_zenz_feedback_recording(true);
+    cfg.set_use_zenz_feedback_reuse(true);
+    cfg.set_use_zenz_feedback_learning(true);
+    cfg.set_use_zenz_mozc_history_learning(false);
+    cfg.set_use_live_conversion(false);
+    if (scenario != 0) cfg.set_use_linux_session_feedback(true);
+    session.SetConfig(cfg);
+    commands::Command command;
+    auto* input = command.mutable_input();
+    input->set_type(commands::Input::SEND_KEY);
+    input->mutable_key()->set_key_code('a');
+    if (scenario != 1) input->mutable_context()->set_revision(42);
+    if (scenario != 5) {
+      input->mutable_context()->set_linux_session_feedback_eligible(scenario != 6);
+    }
+    if (scenario == 0) input->mutable_config()->set_use_linux_session_feedback(true);
+    if (scenario == 2) input->mutable_config()->set_use_linux_session_feedback(false);
+    if (scenario == 3) input->mutable_config()->set_history_learning_level(config::Config::READ_ONLY);
+    if (scenario == 4) input->mutable_context()->set_is_private_input(true);
+    ASSERT_TRUE(session.SendKey(&command));
+    EXPECT_FALSE(peer.zenz_feedback_store_().CanUseSessionMemory());
+    peer.SetPendingZenzFeedbackAccepted("かれはてんてきです", "empty", "彼は天敵です");
+    EXPECT_FALSE(peer.pending_zenz_feedback_().pending);
+    EXPECT_TRUE(peer.zenz_feedback_store_().ListEntries().empty());
+  }
+}
+
+TEST_F(SessionTest, LinuxProfileFeedbackConsentRevocationAndUndo) {
+  ZenzFeedbackStore::Profile profile;
+  config::Config cfg;
+  cfg.set_use_linux_profile_feedback(true);
+  cfg.set_use_zenz_feedback_recording(true);
+  cfg.set_use_zenz_feedback_reuse(true);
+  cfg.set_use_zenz_mozc_history_learning(false);
+  cfg.set_use_live_conversion(false);
+  for (int i = 0; i < 9; ++i) {
+    SCOPED_TRACE(i);
+    MockEngine engine;
+    auto converter = CreateEngineConverterMock(&engine);
+    Session session(engine);
+    session.SetFeedbackProfile(&profile);
+    SessionTestPeer peer(session);
+    InitSessionToPrecomposition(&session);
+    config::Config setting = cfg;
+    commands::Command command;
+    auto* input = command.mutable_input();
+    input->set_type(commands::Input::SEND_KEY);
+    input->mutable_key()->set_key_code('a');
+    input->mutable_context()->set_revision(i + 1);
+    input->mutable_context()->set_linux_session_feedback_eligible(true);
+    if (i == 1) setting.set_use_linux_session_feedback(true);
+    if (i == 2) input->mutable_config()->set_use_linux_profile_feedback(false);
+    if (i == 3) input->mutable_context()->set_is_private_input(true);
+    if (i == 4) input->mutable_context()->clear_linux_session_feedback_eligible();
+    if (i == 5) setting.set_history_learning_level(config::Config::READ_ONLY);
+    if (i == 6) {
+      setting.clear_use_linux_profile_feedback();
+      input->mutable_config()->set_use_linux_profile_feedback(true);
+    }
+    session.SetConfig(setting);
+    ASSERT_TRUE(session.SendKey(&command));
+    auto& store = peer.zenz_feedback_store_();
+    if (i >= 1 && i <= 6) {
+      EXPECT_FALSE(store.CanUseSessionMemory());
+      EXPECT_TRUE(store.ListEntries().empty());
+      continue;
+    }
+    ASSERT_TRUE(store.UsingProfile());
+    constexpr auto key = "かれはてんてきです";
+    constexpr auto value = "彼は天敵です";
+    EXPECT_EQ(store.Decide(key, "empty", value).accepted_count, i == 0 ? 0 : 1);
+    peer.SetPendingZenzFeedbackAccepted(key, "empty", value);
+    ASSERT_TRUE(peer.pending_zenz_feedback_().feedback_acceptance_write_succeeded);
+    if (i == 0) {
+      peer.ConfirmPendingZenzFeedback();
+    } else if (i == 7) {
+      peer.DiscardPendingZenzFeedback("undo", true);
+      EXPECT_EQ(store.Decide(key, "empty", value).accepted_count, 1);
+    } else {
+      setting.clear_use_linux_profile_feedback();
+      setting.set_use_linux_session_feedback(true);
+      session.SetConfig(setting);
+      EXPECT_FALSE(store.CanUseSessionMemory());
+      EXPECT_FALSE(peer.pending_zenz_feedback_().feedback_acceptance_write_succeeded);
+    }
+  }
+  ASSERT_TRUE(profile.Clear(false));
+}
+
+TEST_F(SessionTest, LinuxFeedbackAcceptanceUndoAndLiveReuse) {
+  MockEngine engine;
+  auto converter = CreateEngineConverterMock(&engine);
+  Session session(engine);
+  SessionTestPeer peer(session);
+  InitSessionToPrecomposition(&session);
+  config::Config cfg;
+  cfg.set_use_linux_session_feedback(true);
+  cfg.set_use_zenz_feedback_recording(true);
+  cfg.set_use_zenz_feedback_reuse(true);
+  cfg.set_use_zenz_feedback_promotion(true);
+  cfg.set_use_zenz_mozc_history_learning(false);
+  cfg.set_use_live_conversion(false);
+  session.SetConfig(cfg);
+  commands::Command command;
+  commands::Context context;
+  context.set_revision(42);
+  context.set_linux_session_feedback_eligible(true);
+  InsertCharacterCharsWithContext("a", context, &session, &command);
+  ASSERT_TRUE(peer.zenz_feedback_store_().CanUseSessionMemory());
+  constexpr absl::string_view kKey = "かれはてんてきです";
+  constexpr absl::string_view kValue = "彼は天敵です";
+  peer.SetPendingZenzFeedbackAccepted(kKey, "sensitive_like", kValue);
+  EXPECT_FALSE(peer.pending_zenz_feedback_().pending);
+  peer.SetPendingZenzFeedbackComparison(kKey, "sensitive_like", kValue,
+                                       "space_revert_zenz_to_mozc", false);
+  EXPECT_FALSE(peer.pending_zenz_feedback_().pending);
+  peer.SetPendingZenzFeedbackAccepted(kKey, "empty", kValue);
+  ASSERT_TRUE(peer.pending_zenz_feedback_().feedback_acceptance_write_succeeded);
+  peer.DiscardPendingZenzFeedback("undo", true);
+  ASSERT_TRUE(peer.zenz_feedback_store_().ListEntries().empty());
+  peer.SetPendingZenzFeedbackAccepted(kKey, "empty", kValue);
+  peer.ConfirmPendingZenzFeedback();
+  ASSERT_EQ(peer.zenz_feedback_store_().Decide(kKey, "empty", kValue).accepted_count, 1);
+  cfg.set_use_live_conversion(true);
+  cfg.set_use_zenz_live_correction(true);
+  cfg.set_use_zenz_synthetic_candidate(true);
+  cfg.set_zenz_live_correction_min_key_length(2);
+  session.SetConfig(cfg);
+  peer.context_()->set_state(ImeContext::CONVERSION);
+  peer.live_conversion_active_() = true;
+  peer.live_conversion_key_() = std::string(kKey);
+  peer.live_conversion_preedit_() = std::string(kKey);
+  peer.live_conversion_value_() = "彼は点滴です";
+  auto& preedit = peer.live_conversion_preedit_output_();
+  auto* first = preedit.add_segment();
+  first->set_key("かれは");
+  first->set_value("彼は");
+  first->set_value_length(2);
+  auto* second = preedit.add_segment();
+  second->set_key("てんてきです");
+  second->set_value("点滴です");
+  second->set_value_length(4);
+  command.Clear();
+  *command.mutable_input()->mutable_context() = context;
+  ASSERT_TRUE(peer.MaybeApplyZenzFeedbackLiveCorrection(&command));
+  EXPECT_EQ(peer.zenz_live_value_(), kValue);
+  cfg.set_use_linux_session_feedback(false);
+  session.SetConfig(cfg);
+  EXPECT_FALSE(peer.zenz_feedback_store_().CanUseSessionMemory());
+  EXPECT_TRUE(peer.zenz_feedback_store_().ListEntries().empty());
+}
+
+TEST_F(SessionTest, LinuxFeedbackEnterAndUpdatedSurroundingReuse) {
+  MockEngine engine;
+  auto converter = CreateEngineConverterMock(&engine);
+  Session session(engine);
+  SessionTestPeer peer(session);
+  InitSessionToPrecomposition(&session);
+  config::Config cfg;
+  config::ConfigHandler::GetDefaultConfig(&cfg);
+  cfg.set_session_keymap(config::Config::MSIME);
+  cfg.set_use_linux_session_feedback(true);
+  cfg.set_use_zenz_feedback_recording(true);
+  cfg.set_use_zenz_feedback_reuse(true);
+  cfg.set_use_zenz_feedback_promotion(true);
+  cfg.set_use_zenz_feedback_min_key_length(true);
+  cfg.set_zenz_feedback_min_key_length(7);
+  cfg.set_use_zenz_mozc_history_learning(false);
+  cfg.set_use_nagamochi_history(false);
+  cfg.set_use_auto_conversion(false);
+  cfg.set_use_live_conversion(true);
+  cfg.set_live_conversion_min_key_length(2);
+  cfg.set_live_conversion_delay_msec(200);
+  cfg.set_use_zenz_live_correction(true);
+  cfg.set_use_zenz_synthetic_candidate(true);
+  cfg.set_zenz_live_correction_min_key_length(2);
+  cfg.set_zenz_live_correction_delay_msec(1000);
+  session.SetConfig(cfg);
+  session.SetKeyMapManager(std::make_shared<keymap::KeyMapManager>(cfg));
+
+  // Substitute only the ordinary conversion result and the first AI response.
+  // Enter, the next key's pending-commit handling, and the second live timer
+  // must pass through the real Session paths without touching the store.
+  Segments segments;
+  auto* first = segments.add_segment();
+  first->set_key("かれは");
+  AddCandidate("かれは", "彼は", first);
+  auto* second = segments.add_segment();
+  second->set_key("てんてきです");
+  AddCandidate("てんてきです", "点滴です", second);
+  EXPECT_CALL(*converter, StartConversion(_, _))
+      .Times(2)
+      .WillRepeatedly(DoAll(SetArgPointee<1>(segments), Return(true)));
+  EXPECT_CALL(*converter, StartPrediction(_, _)).WillRepeatedly(Return(false));
+
+  commands::Context document;
+  document.set_revision(42);
+  document.set_linux_session_feedback_eligible(true);
+  document.set_preceding_text("");
+  document.set_following_text("");
+  for (int pass = 0; pass < 2; ++pass) {
+    SCOPED_TRACE(pass);
+    commands::Command command;
+    InsertCharacterCharsWithContext("karehatentekidesu", document, &session,
+                                    &command);
+    ASSERT_EQ(session.context().composer().GetQueryForConversion(),
+              "かれはてんてきです");
+    ASSERT_TRUE(command.output().live_conversion_pending());
+    const auto timer = command.output().callback().session_command();
+    ASSERT_EQ(timer.type(), commands::SessionCommand::APPLY_LIVE_CONVERSION);
+    SetSendCommandCommand(timer.type(), &command);
+    *command.mutable_input()->mutable_command() = timer;
+    // A timer carries only the focus revision, never a key grant.
+    command.mutable_input()->mutable_context()->set_revision(42);
+    ASSERT_TRUE(session.SendCommand(&command));
+    if (pass == 0) {
+      ASSERT_TRUE(command.output().zenz_live_correction_pending());
+      ZenzLiveResponse response;
+      response.ok = true;
+      response.value = "彼は天敵です";
+      command.mutable_output()->Clear();
+      ASSERT_TRUE(peer.ApplyZenzLiveCorrectionResult(response, &command));
+    }
+    ASSERT_TRUE(command.output().zenz_live_correction_applied());
+    EXPECT_FALSE(command.output().zenz_live_correction_pending());
+    EXPECT_PREEDIT("彼は天敵です", command);
+    command.Clear();
+    command.mutable_input()->set_type(commands::Input::SEND_KEY);
+    *command.mutable_input()->mutable_context() = document;
+    command.mutable_input()->mutable_key()->set_special_key(
+        commands::KeyEvent::ENTER);
+    ASSERT_TRUE(session.SendKey(&command));
+    EXPECT_RESULT_AND_KEY("彼は天敵です", "かれはてんてきです", command);
+    ASSERT_EQ(session.context().state(), ImeContext::PRECOMPOSITION);
+    const auto decision = peer.zenz_feedback_store_().Decide(
+        "かれはてんてきです", "empty", "彼は天敵です");
+    EXPECT_EQ(decision.accepted_count, pass + 1);
+    // A new unselected surrounding-text notification after the commit changes
+    // the context class, but does not change the field's focus revision.
+    document.set_preceding_text(document.preceding_text() +
+                                command.output().result().value());
+  }
+}
+
+TEST_F(SessionTest, LinuxSessionFeedbackOnlyPromotesAnOrdinaryAlternative) {
+  enum Scenario {
+    kPromote, kSelectOriginal, kBlock, kTie, kNoReuse, kNoPromotion,
+    kTooShort, kStrictOk, kStrictMismatch, kStrictFailed, kSyntheticOff,
+    kLocalVeto, kRevision, kLostGrant, kPrivate, kSensitive, kAutoBlock,
+    kHistory, kPlacement, kGeneralHistory, kNoTop, kDictionary, kCommand,
+    kFixed, kWrongKey, kUnavailable, kAlias, kMissingEntry, kCount
+  };
+  for (int scenario = 0; scenario < kCount; ++scenario) {
+    SCOPED_TRACE(scenario);
+    MockEngine engine;
+    auto converter = CreateEngineConverterMock(&engine);
+    Session session(engine);
+    SessionTestPeer peer(session);
+    InitSessionToPrecomposition(&session);
+    config::Config cfg;
+    cfg.set_session_keymap(config::Config::MSIME);
+    cfg.set_use_linux_session_feedback(true);
+    cfg.set_use_zenz_feedback_recording(false);
+    cfg.set_use_zenz_feedback_reuse(scenario != kNoReuse);
+    cfg.set_use_zenz_feedback_promotion(scenario != kNoPromotion);
+    cfg.set_use_zenz_feedback_min_key_length(scenario == kTooShort);
+    cfg.set_use_zenz_strict_reading_preservation(
+        scenario == kStrictOk || scenario == kStrictMismatch ||
+        scenario == kStrictFailed);
+    cfg.set_use_zenz_synthetic_candidate(scenario != kSyntheticOff);
+    cfg.set_use_zenz_auto_block_rejected_correction(scenario == kAutoBlock);
+    cfg.set_zenz_auto_block_reject_threshold(1);
+    cfg.set_zenz_auto_block_minimum_reject_percentage(50);
+    cfg.set_use_zenz_mozc_history_learning(false);
+    cfg.set_use_mitsume_unified_ranking(false);
+    cfg.set_use_nagamochi_history(false);
+    cfg.set_use_auto_conversion(false);
+    cfg.set_use_live_conversion(false);
+    cfg.set_show_candidate_window_on_initial_conversion(true);
+    session.SetConfig(cfg);
+    session.SetKeyMapManager(std::make_shared<keymap::KeyMapManager>(cfg));
+    commands::Context ctx;
+    ctx.set_revision(42);
+    ctx.set_linux_session_feedback_eligible(true);
+    if (scenario == kSensitive) ctx.set_preceding_text("暗証番号");
+    commands::Command cmd;
+    InsertCharacterCharsWithContext("tenteki", ctx, &session, &cmd);
+    ASSERT_EQ(session.context().composer().GetQueryForConversion(), "てんてき");
+    auto& store = peer.zenz_feedback_store_();
+    if (scenario != kMissingEntry) {
+      ASSERT_TRUE(store.RecordAccepted("てんてき", "japanese_only", "天敵"));
+    }
+    Segments segments;
+    auto* seg = segments.add_segment();
+    seg->set_key("てんてき");
+    auto* first = AddCandidate("てんてき", "点滴", seg);
+    first->attributes = converter::Attribute::BEST_CANDIDATE;
+    auto* second = AddCandidate("てんてき", "天敵", seg);
+    ASSERT_TRUE(SetSendKeyCommand("Space", &cmd));
+    *cmd.mutable_input()->mutable_context() = ctx;
+    auto* event = cmd.mutable_input()->mutable_context();
+    switch (scenario) {
+      case kBlock:
+        ASSERT_TRUE(store.RecordManualBlock("てんてき", "empty", "天敵"));
+        break;
+      case kTie:
+        ASSERT_TRUE(store.RecordAccepted("てんてき", "empty", "点滴"));
+        break;
+      case kAutoBlock:
+        ASSERT_TRUE(store.RecordAccepted("てんてき", "empty", "天敵"));
+        store.RecordRejected("てんてき", "empty", "天敵",
+                             "space_revert_zenz_to_mozc");
+        break;
+      case kStrictOk:
+        ExpectZenzReverseReading(converter.get(), "天敵", "てんてき");
+        break;
+      case kStrictMismatch:
+        ExpectZenzReverseReading(converter.get(), "天敵", "てき");
+        ExpectZenzReverseReading(converter.get(), "てんてき", "てんてき");
+        break;
+      case kStrictFailed:
+        EXPECT_CALL(*converter, StartReverseConversion(_, _))
+            .WillOnce(Return(false));
+        break;
+      case kLocalVeto:
+        cmd.mutable_input()->mutable_config()->set_use_zenz_feedback_promotion(false);
+        break;
+      case kRevision: event->set_revision(43); break;
+      case kLostGrant: event->clear_linux_session_feedback_eligible(); break;
+      case kPrivate: event->set_is_private_input(true); break;
+      case kHistory:
+        first->attributes |= converter::Attribute::USER_SEGMENT_HISTORY_REWRITER;
+        break;
+      case kPlacement:
+        first->ranking_constraints = converter::RankingConstraint::HISTORY_PLACEMENT;
+        break;
+      case kGeneralHistory:
+        first->ranking_constraints = converter::RankingConstraint::GENERAL_HISTORY;
+        break;
+      case kNoTop:
+        second->ranking_constraints = converter::RankingConstraint::NO_TOP;
+        break;
+      case kDictionary: second->attributes |= converter::Attribute::USER_DICTIONARY; break;
+      case kCommand: second->attributes |= converter::Attribute::COMMAND_CANDIDATE; break;
+      case kFixed: seg->set_segment_type(Segment::FIXED_VALUE); break;
+      case kWrongKey: second->key = "てん"; break;
+      case kUnavailable: second->value = "てんてき"; break;
+      case kAlias: AddCandidate("てんてき", "天敵", seg); break;
+      default: break;
+    }
+    FillT13Ns(CreateConversionRequest(session), &segments);
+    EXPECT_CALL(*converter, StartConversion(_, _))
+        .WillOnce(DoAll(SetArgPointee<1>(segments), Return(true)));
+    ASSERT_TRUE(session.SendKey(&cmd));
+    const bool promoted = scenario == kPromote || scenario == kSelectOriginal ||
+                          scenario == kStrictOk || scenario == kSyntheticOff;
+    EXPECT_PREEDIT(promoted ? "天敵" : "点滴", cmd);
+    EXPECT_FALSE(cmd.output().zenz_live_correction_applied());
+    EXPECT_FALSE(cmd.output().zenz_live_correction_pending());
+    if (!promoted && scenario != kBlock) continue;
+    const auto& words = cmd.output().all_candidate_words();
+    ASSERT_GE(words.candidates_size(), 2);
+    EXPECT_EQ(words.candidates(0).value(), promoted ? "天敵" : "点滴");
+    EXPECT_EQ(words.candidates(1).value(), promoted ? "点滴" : "天敵");
+    // A hard block never removes an ordinary row. Space still selects it.
+    if (scenario == kSelectOriginal || scenario == kBlock) {
+      ASSERT_TRUE(SetSendKeyCommand("Space", &cmd));
+      *cmd.mutable_input()->mutable_context() = ctx;
+      ASSERT_TRUE(session.SendKey(&cmd));
+      EXPECT_PREEDIT(promoted ? "点滴" : "天敵", cmd);
+    }
+    ASSERT_TRUE(SetSendKeyCommand("Enter", &cmd));
+    *cmd.mutable_input()->mutable_context() = ctx;
+    ASSERT_TRUE(session.SendKey(&cmd));
+    EXPECT_RESULT_AND_KEY(scenario == kSelectOriginal ? "点滴" : "天敵",
+                          "てんてき", cmd);
+    EXPECT_EQ(store.Decide("てんてき", "empty", "天敵").accepted_count, 1);
+    EXPECT_EQ(store.IsManuallyBlocked("てんてき", "empty", "天敵"),
+              scenario == kBlock);
+  }
+}
+
+TEST_F(SessionTest, LinuxSessionFeedbackLiveAcceptOrHardBlockAndRepeat) {
+  for (const bool block : {false, true}) {
+    SCOPED_TRACE(block);
+    MockEngine engine;
+    auto converter = CreateEngineConverterMock(&engine);
+    Session session(engine);
+    SessionTestPeer peer(session);
+    InitSessionToPrecomposition(&session);
+    config::Config cfg;
+    cfg.set_session_keymap(config::Config::MSIME);
+    cfg.set_use_linux_session_feedback(true);
+    cfg.set_use_zenz_feedback_recording(true);
+    cfg.set_use_zenz_feedback_reuse(true);
+    cfg.set_use_zenz_feedback_promotion(true);
+    cfg.set_use_zenz_feedback_min_key_length(false);
+    cfg.set_use_zenz_mozc_history_learning(false);
+    cfg.set_use_nagamochi_history(false);
+    cfg.set_use_mitsume_unified_ranking(false);
+    cfg.set_use_auto_conversion(false);
+    cfg.set_use_live_conversion(true);
+    cfg.set_live_conversion_min_key_length(2);
+    cfg.set_live_conversion_delay_msec(200);
+    cfg.set_use_zenz_live_correction(true);
+    cfg.set_use_zenz_synthetic_candidate(true);
+    cfg.set_zenz_live_correction_min_key_length(2);
+    cfg.set_zenz_live_correction_delay_msec(1000);
+    session.SetConfig(cfg);
+    session.SetKeyMapManager(std::make_shared<keymap::KeyMapManager>(cfg));
+
+    Segments segments;
+    auto* seg = segments.add_segment();
+    seg->set_key("てんてき");
+    AddCandidate("てんてき", "点滴", seg);
+    AddCandidate("てんてき", "天敵", seg);
+    EXPECT_CALL(*converter, StartConversion(_, _))
+        .WillRepeatedly(DoAll(SetArgPointee<1>(segments), Return(true)));
+    EXPECT_CALL(*converter, StartPrediction(_, _)).WillRepeatedly(Return(false));
+    commands::Context ctx;
+    ctx.set_revision(42);
+    ctx.set_linux_session_feedback_eligible(true);
+    ctx.set_preceding_text("");
+    ctx.set_following_text("");
+    for (int pass = 0; pass < 2; ++pass) {
+      SCOPED_TRACE(pass);
+      commands::Command cmd;
+      InsertCharacterCharsWithContext("tenteki", ctx, &session, &cmd);
+      const auto timer = cmd.output().callback().session_command();
+      ASSERT_EQ(timer.type(), commands::SessionCommand::APPLY_LIVE_CONVERSION);
+      SetSendCommandCommand(timer.type(), &cmd);
+      *cmd.mutable_input()->mutable_command() = timer;
+      cmd.mutable_input()->mutable_context()->set_revision(42);
+      ASSERT_TRUE(session.SendCommand(&cmd));
+      ASSERT_EQ(cmd.output().zenz_live_correction_pending(), pass == 0 || block);
+      if (cmd.output().zenz_live_correction_pending()) {
+        ZenzLiveResponse response;
+        response.ok = true;
+        response.value = "天敵";
+        cmd.mutable_output()->Clear();
+        ASSERT_TRUE(peer.ApplyZenzLiveCorrectionResult(response, &cmd));
+      }
+      EXPECT_EQ(cmd.output().zenz_live_correction_applied(), pass == 0);
+      if (block && pass == 0) {
+        ASSERT_TRUE(SetSendKeyCommand("Ctrl Delete", &cmd));
+        *cmd.mutable_input()->mutable_context() = ctx;
+        ASSERT_TRUE(session.SendKey(&cmd));
+        EXPECT_FALSE(peer.pending_zenz_feedback_().pending);
+      }
+      EXPECT_PREEDIT(block ? "点滴" : "天敵", cmd);
+      ASSERT_TRUE(SetSendKeyCommand("Enter", &cmd));
+      *cmd.mutable_input()->mutable_context() = ctx;
+      ASSERT_TRUE(session.SendKey(&cmd));
+      EXPECT_RESULT_AND_KEY(block ? "点滴" : "天敵", "てんてき", cmd);
+      const auto& store = peer.zenz_feedback_store_();
+      EXPECT_EQ(store.IsManuallyBlocked("てんてき", "empty", "天敵"), block);
+      // Showing and committing the ordinary top row is not AI feedback.
+      EXPECT_EQ(store.Decide("てんてき", "empty", "天敵").accepted_count,
+                block ? 0 : 1);
+    }
+  }
+}
+
+TEST_F(SessionTest, LinuxVisibleCorrectionUndoRestoresEditableSource) {
+  for (const bool keep : {false, true}) {
+    SCOPED_TRACE(keep);
+    MockEngine engine;
+    auto converter = CreateEngineConverterMock(&engine);
+    Session session(engine);
+    SessionTestPeer peer(session);
+    InitSessionToPrecomposition(&session);
+    config::Config cfg;
+    cfg.set_session_keymap(config::Config::MSIME);
+    cfg.set_use_linux_session_feedback(true);
+    cfg.set_use_zenz_feedback_recording(true);
+    cfg.set_use_zenz_feedback_reuse(true);
+    cfg.set_use_zenz_feedback_promotion(true);
+    cfg.set_use_zenz_feedback_min_key_length(false);
+    cfg.set_use_zenz_mozc_history_learning(false);
+    cfg.set_use_nagamochi_history(false);
+    cfg.set_use_mitsume_unified_ranking(false);
+    cfg.set_use_auto_conversion(false);
+    cfg.set_use_live_conversion(true);
+    cfg.set_live_conversion_min_key_length(2);
+    cfg.set_live_conversion_delay_msec(200);
+    cfg.set_use_zenz_live_correction(true);
+    cfg.set_use_zenz_synthetic_candidate(true);
+    cfg.set_zenz_live_correction_min_key_length(2);
+    cfg.set_zenz_live_correction_delay_msec(1000);
+    session.SetConfig(cfg);
+    session.SetKeyMapManager(std::make_shared<keymap::KeyMapManager>(cfg));
+
+    Segments segments;
+    auto* seg = segments.add_segment();
+    seg->set_key("てんてき");
+    AddCandidate("てんてき", "点滴", seg);
+    AddCandidate("てんてき", "天敵", seg);
+    EXPECT_CALL(*converter, StartConversion(_, _))
+        .WillRepeatedly(DoAll(SetArgPointee<1>(segments), Return(true)));
+    EXPECT_CALL(*converter, StartPrediction(_, _)).WillRepeatedly(Return(false));
+    commands::Context ctx;
+    ctx.set_revision(42);
+    ctx.set_linux_session_feedback_eligible(true);
+    ctx.set_preceding_text("");
+    ctx.set_following_text("");
+    cfg.set_preserve_learning_on_commit_undo(keep);
+    session.SetConfig(cfg);
+    commands::Capability capability;
+    capability.set_text_deletion(commands::Capability::DELETE_PRECEDING_TEXT);
+    session.set_client_capability(capability);
+    commands::Command cmd;
+    InsertCharacterCharsWithContext("tenteki", ctx, &session, &cmd);
+    const auto timer = cmd.output().callback().session_command();
+    ASSERT_EQ(timer.type(), commands::SessionCommand::APPLY_LIVE_CONVERSION);
+    SetSendCommandCommand(timer.type(), &cmd);
+    *cmd.mutable_input()->mutable_command() = timer;
+    cmd.mutable_input()->mutable_context()->set_revision(42);
+    ASSERT_TRUE(session.SendCommand(&cmd));
+    ZenzLiveResponse response;
+    response.ok = true;
+    response.value = "天敵";
+    cmd.mutable_output()->Clear();
+    ASSERT_TRUE(peer.ApplyZenzLiveCorrectionResult(response, &cmd));
+    EXPECT_PREEDIT("天敵", cmd);
+    ASSERT_TRUE(SetSendKeyCommand("Enter", &cmd));
+    *cmd.mutable_input()->mutable_context() = ctx;
+    ASSERT_TRUE(session.SendKey(&cmd));
+    EXPECT_RESULT_AND_KEY("天敵", "てんてき", cmd);
+    const auto& store = peer.zenz_feedback_store_();
+    ASSERT_EQ(store.Decide("てんてき", "empty", "天敵").accepted_count, 1);
+    ASSERT_TRUE(peer.HasUndoContext());
+    SetSendCommandCommand(commands::SessionCommand::UNDO, &cmd);
+    *cmd.mutable_input()->mutable_context() = ctx;
+    cmd.mutable_input()->mutable_context()->set_preceding_text("天敵");
+    ASSERT_TRUE(session.SendCommand(&cmd));
+    ASSERT_TRUE(cmd.output().has_deletion_range());
+    EXPECT_EQ(cmd.output().deletion_range().offset(), -2);
+    EXPECT_EQ(cmd.output().deletion_range().length(), 2);
+    EXPECT_FALSE(cmd.output().has_result());
+    EXPECT_GT(cmd.output().preedit().segment_size(), 0);
+    EXPECT_FALSE(cmd.output().zenz_live_correction_pending());
+    EXPECT_EQ(store.Decide("てんてき", "empty", "天敵").accepted_count,
+              keep ? 1 : 0);
+  }
+}
+
+TEST_F(SessionTest, LinuxSessionFeedbackChecksTheFinalRepairedSurface) {
+  enum Mode { kAllow, kManualBlock, kAutoBlock };
+  for (const Mode mode : {kAllow, kManualBlock, kAutoBlock}) {
+    SCOPED_TRACE(mode);
+    MockEngine engine;
+    auto converter = CreateEngineConverterMock(&engine);
+    Session session(engine);
+    SessionTestPeer peer(session);
+    InitSessionToPrecomposition(&session);
+    config::Config cfg;
+    cfg.set_use_linux_session_feedback(true);
+    cfg.set_use_zenz_feedback_recording(true);
+    cfg.set_use_zenz_feedback_reuse(true);
+    cfg.set_use_zenz_feedback_promotion(true);
+    cfg.set_use_zenz_feedback_min_key_length(false);
+    cfg.set_use_zenz_auto_block_rejected_correction(mode == kAutoBlock);
+    cfg.set_zenz_auto_block_reject_threshold(1);
+    cfg.set_zenz_auto_block_minimum_reject_percentage(50);
+    cfg.set_use_auto_conversion(false);
+    cfg.set_use_live_conversion(false);
+    session.SetConfig(cfg);
+
+    commands::Command cmd;
+    commands::Context ctx;
+    ctx.set_revision(42);
+    ctx.set_linux_session_feedback_eligible(true);
+    InsertCharacterCharsWithContext("ashitahaame", ctx, &session, &cmd);
+    auto& store = peer.zenz_feedback_store_();
+    constexpr absl::string_view key = "あしたはあめ";
+    ASSERT_TRUE(store.RecordAccepted(key, "empty", "明日は雨!"));
+    if (mode == kManualBlock) {
+      ASSERT_TRUE(store.RecordManualBlock(key, "empty", "明日は雨"));
+    } else if (mode == kAutoBlock) {
+      store.RecordRejected(key, "empty", "明日は雨", "space_revert_zenz_to_mozc");
+    }
+    ASSERT_EQ(store.GetAcceptedCandidates(key, "empty").size(), 1u);
+    cfg.set_use_live_conversion(true);
+    cfg.set_use_zenz_live_correction(true);
+    cfg.set_use_zenz_synthetic_candidate(true);
+    cfg.set_zenz_live_correction_min_key_length(2);
+    session.SetConfig(cfg);
+    peer.context_()->set_state(ImeContext::CONVERSION);
+    peer.live_conversion_active_() = true;
+    peer.live_conversion_key_() = std::string(key);
+    peer.live_conversion_preedit_() = std::string(key);
+    peer.live_conversion_value_() = "明日は飴";
+    auto& preedit = peer.live_conversion_preedit_output_();
+    auto* first = preedit.add_segment();
+    first->set_key("あしたは");
+    first->set_value("明日は");
+    first->set_value_length(3);
+    auto* second = preedit.add_segment();
+    second->set_key("あめ");
+    second->set_value("飴");
+    second->set_value_length(1);
+    cmd.Clear();
+    *cmd.mutable_input()->mutable_context() = ctx;
+    EXPECT_EQ(peer.MaybeApplyZenzFeedbackLiveCorrection(&cmd), mode == kAllow);
+    EXPECT_EQ(cmd.output().zenz_live_correction_applied(), mode == kAllow);
+    if (mode == kAllow) {
+      EXPECT_PREEDIT("明日は雨", cmd);
+    } else {
+      EXPECT_TRUE(peer.zenz_live_value_().empty());
+    }
+    EXPECT_EQ(store.Decide(key, "empty", "明日は雨!").accepted_count, 1);
+  }
+}
+
+TEST_F(SessionTest, LinuxFeedbackComparisonAndIndependentRecordingPolicy) {
+  MockEngine engine;
+  auto converter = CreateEngineConverterMock(&engine);
+  Session session(engine);
+  SessionTestPeer peer(session);
+  config::Config cfg;
+  cfg.set_use_linux_session_feedback(true);
+  cfg.set_use_zenz_feedback_recording(true);
+  cfg.set_use_zenz_feedback_reuse(true);
+  cfg.set_use_zenz_mozc_history_learning(false);
+  cfg.set_use_auto_conversion(false);
+  cfg.set_use_live_conversion(false);
+  session.SetConfig(cfg);
+  InitSessionToConversionWithAiueo(&session, converter.get(), true);
+  auto& store = peer.zenz_feedback_store_();
+  peer.SetPendingZenzFeedbackComparison("あいうえお", "empty", "アイウエオ",
+                                       "space_revert_zenz_to_mozc", false);
+  ASSERT_TRUE(peer.pending_zenz_feedback_().pending);
+  commands::Command submit;
+  SetSendCommandCommand(commands::SessionCommand::SUBMIT, &submit);
+  submit.mutable_input()->mutable_context()->set_revision(42);
+  ASSERT_TRUE(session.SendCommand(&submit));
+  EXPECT_RESULT("あいうえお", submit);
+  peer.ConfirmPendingZenzFeedback();
+  EXPECT_EQ(store.Decide("あいうえお", "empty", "アイウエオ").rejected_count, 1);
+
+  ASSERT_TRUE(store.RecordManualBlock("はし", "empty", "端"));
+  peer.SetPendingZenzFeedbackComparison("あいうえお", "empty", "アイウエオ",
+                                       "space_revert_zenz_to_mozc", false);
+  ASSERT_TRUE(peer.pending_zenz_feedback_().pending);
+  cfg.set_use_zenz_feedback_recording(false);
+  cfg.set_use_zenz_feedback_reuse(false);
+  session.SetConfig(cfg);
+  EXPECT_FALSE(peer.pending_zenz_feedback_().pending);
+  peer.SetPendingZenzFeedbackAccepted("かれはてんてきです", "empty", "彼は天敵です");
+  EXPECT_FALSE(peer.pending_zenz_feedback_().pending);
+  EXPECT_TRUE(store.IsManuallyBlocked("はし", "empty", "端"));
+  EXPECT_EQ(store.ListEntries().size(), 2u);
+}
+
+TEST_F(SessionTest, LinuxFeedbackLostEligibilityRequiresFreshComposition) {
+  MockEngine engine;
+  auto converter = CreateEngineConverterMock(&engine);
+  Session session(engine);
+  SessionTestPeer peer(session);
+  InitSessionToPrecomposition(&session);
+  config::Config cfg;
+  cfg.set_use_linux_session_feedback(true);
+  cfg.set_use_live_conversion(false);
+  cfg.set_use_auto_conversion(false);
+  session.SetConfig(cfg);
+  commands::Command command;
+  commands::Context context;
+  context.set_revision(42);
+  context.set_linux_session_feedback_eligible(true);
+  InsertCharacterCharsWithContext("a", context, &session, &command);
+  auto& store = peer.zenz_feedback_store_();
+  ASSERT_TRUE(store.RecordManualBlock("はし", "empty", "端"));
+  context.clear_linux_session_feedback_eligible();
+  InsertCharacterCharsWithContext("i", context, &session, &command);
+  EXPECT_FALSE(store.CanUseSessionMemory());
+  context.set_linux_session_feedback_eligible(true);
+  InsertCharacterCharsWithContext("u", context, &session, &command);
+  EXPECT_PREEDIT("あいう", command);
+  EXPECT_FALSE(store.CanUseSessionMemory());
+  command.Clear();
+  ASSERT_TRUE(session.ResetContext(&command));
+  InsertCharacterCharsWithContext("a", context, &session, &command);
+  EXPECT_TRUE(store.CanUseSessionMemory());
+  EXPECT_TRUE(store.ListEntries().empty());
+}
+
+TEST_F(SessionTest, LinuxFeedbackDistinguishesCandidateIdentityFromAppText) {
+  using Cmd = commands::SessionCommand;
+  for (int scenario = 0; scenario < 11; ++scenario) {
+    SCOPED_TRACE(scenario);
+    MockEngine engine;
+    auto converter = CreateEngineConverterMock(&engine);
+    Session session(engine);
+    SessionTestPeer peer(session);
+    config::Config cfg;
+    cfg.set_use_linux_session_feedback(true);
+    cfg.set_use_zenz_feedback_recording(true);
+    cfg.set_use_zenz_feedback_reuse(true);
+    cfg.set_use_zenz_mozc_history_learning(false);
+    cfg.set_use_auto_conversion(false);
+    cfg.set_use_live_conversion(false);
+    session.SetConfig(cfg);
+    InitSessionToConversionWithAiueo(&session, converter.get(), true);
+    auto& store = peer.zenz_feedback_store_();
+    ASSERT_TRUE(store.RecordManualBlock("しょうがくせい", "empty", "奨学生"));
+    commands::Input input;
+    input.set_type(commands::Input::SEND_COMMAND);
+    input.mutable_context()->set_revision(42);
+    auto* action = input.mutable_command();
+    action->set_type(Cmd::PIN_CANDIDATE);
+    action->set_id(1);
+    action->set_pin_reading("あいうえお");
+    action->set_text("アイウエオ");
+    switch (scenario) {
+      case 0: break;
+      case 1: action->set_type(Cmd::UNPIN_CANDIDATE); break;
+      case 2: action->set_type(Cmd::CONVERT_REVERSE); break;
+      case 3: action->set_type(Cmd::GET_STATUS); break;
+      case 4: input.mutable_context()->set_revision(43); break;
+      case 5: input.mutable_context()->set_is_private_input(true); break;
+      case 6: input.mutable_context()->clear_revision(); break;
+      case 7: action->add_composition_events(); break;
+      case 8: action->clear_id(); break;
+      case 9: action->clear_pin_reading(); break;
+      case 10: input.mutable_config()->set_use_linux_session_feedback(false); break;
+    }
+    peer.PrepareSessionFeedback(input);
+    EXPECT_EQ(store.CanUseSessionMemory(), scenario <= 1);
+    EXPECT_EQ(store.IsManuallyBlocked("しょうがくせい", "empty", "奨学生"),
+              scenario <= 1);
+    session.ClearSessionFeedback();
+    peer.PrepareSessionFeedback(input);
+    EXPECT_FALSE(store.CanUseSessionMemory());
+    EXPECT_TRUE(store.ListEntries().empty());
+  }
+}
+
+TEST_F(SessionTest, LinuxClearObservationsRetiresPendingComparison) {
+  MockEngine engine;
+  auto converter = CreateEngineConverterMock(&engine);
+  Session session(engine);
+  SessionTestPeer peer(session);
+  config::Config cfg;
+  cfg.set_use_linux_session_feedback(true);
+  cfg.set_use_zenz_feedback_recording(true);
+  cfg.set_use_zenz_feedback_reuse(true);
+  cfg.set_use_zenz_mozc_history_learning(false);
+  cfg.set_use_auto_conversion(false);
+  cfg.set_use_live_conversion(false);
+  session.SetConfig(cfg);
+  InitSessionToConversionWithAiueo(&session, converter.get(), true);
+  auto& store = peer.zenz_feedback_store_();
+  ASSERT_TRUE(store.CanUseSessionMemory());
+  ASSERT_TRUE(store.RecordAccepted("あいうえお", "empty", "アイウエオ"));
+  peer.SetPendingZenzFeedbackComparison("あいうえお", "empty", "アイウエオ",
+                                       "space_revert_zenz_to_mozc", false);
+  ASSERT_TRUE(peer.pending_zenz_feedback_().pending);
+  ASSERT_TRUE(store.RecordManualBlock("はし", "empty", "端"));
+  session.ClearSessionObservations();
+  EXPECT_FALSE(peer.pending_zenz_feedback_().pending);
+  peer.ConfirmPendingZenzFeedback();
+  EXPECT_FALSE(store.HasSessionFeedbackForKey("あいうえお"));
+  EXPECT_TRUE(store.IsManuallyBlocked("はし", "empty", "端"));
+  session.ClearSessionFeedback();
+  EXPECT_FALSE(store.CanUseSessionMemory());
+  EXPECT_TRUE(store.ListEntries().empty());
+}
+
+TEST_F(SessionTest, LinuxFeedbackRevocationCannotBeUndoneByLateCommands) {
+  for (int scenario = 0; scenario < 14; ++scenario) {
+    SCOPED_TRACE(scenario);
+    MockEngine engine;
+    auto converter = CreateEngineConverterMock(&engine);
+    Session session(engine);
+    SessionTestPeer peer(session);
+    config::Config cfg;
+    cfg.set_use_linux_session_feedback(true);
+    cfg.set_use_zenz_feedback_recording(true);
+    cfg.set_use_zenz_feedback_reuse(true);
+    cfg.set_use_zenz_mozc_history_learning(false);
+    cfg.set_use_auto_conversion(false);
+    cfg.set_use_live_conversion(false);
+    session.SetConfig(cfg);
+    InitSessionToConversionWithAiueo(&session, converter.get(), true);
+    auto& store = peer.zenz_feedback_store_();
+    ASSERT_TRUE(store.CanUseSessionMemory());
+    ASSERT_TRUE(store.RecordAccepted("あいうえお", "empty", "アイウエオ"));
+    peer.SetPendingZenzFeedbackComparison("あいうえお", "empty", "アイウエオ",
+                                         "space_revert_zenz_to_mozc", false);
+    ASSERT_TRUE(peer.pending_zenz_feedback_().pending);
+    commands::Command event;
+    SetSendCommandCommand(commands::SessionCommand::GET_STATUS, &event);
+    auto* input = event.mutable_input();
+    input->mutable_context()->set_revision(42);
+    switch (scenario) {
+      case 0: cfg.set_use_linux_session_feedback(false); break;
+      case 1: cfg.set_history_learning_level(config::Config::NO_HISTORY); break;
+      case 2: cfg.set_history_learning_level(config::Config::READ_ONLY); break;
+      case 3: cfg.set_incognito_mode(true); break;
+      case 4: cfg.set_presentation_mode(true); break;
+      case 5: input->mutable_context()->set_is_private_input(true); break;
+      case 6: input->mutable_context()->set_revision(43); break;
+      case 7: input->mutable_context()->clear_revision(); break;
+      case 8: input->mutable_context()->set_input_field_type(commands::Context::PASSWORD); break;
+      case 9: input->mutable_context()->set_input_field_type(commands::Context::NUMBER); break;
+      case 10: input->mutable_config()->set_incognito_mode(true); break;
+      case 11: session.ClearSessionFeedback(); break;
+      case 12: {
+        commands::Request request;
+        request.set_is_incognito_mode(true);
+        session.SetRequest(request);
+        break;
+      }
+      case 13: input->mutable_command()->set_type(commands::SessionCommand::RESET_CONTEXT); break;
+    }
+    if (scenario <= 4) session.SetConfig(cfg);
+    ASSERT_TRUE(session.SendCommand(&event));
+    EXPECT_FALSE(store.CanUseSessionMemory());
+    EXPECT_FALSE(peer.pending_zenz_feedback_().pending);
+    peer.ConfirmPendingZenzFeedback();
+    commands::Command timer;
+    SetSendCommandCommand(commands::SessionCommand::APPLY_ZENZ_LIVE_CORRECTION, &timer);
+    timer.mutable_input()->mutable_context()->set_revision(42);
+    session.SendCommand(&timer);
+    EXPECT_FALSE(store.CanUseSessionMemory());
+    EXPECT_TRUE(store.ListEntries().empty());
+  }
+}
+#endif
+
 TEST_F(SessionTest, NagamochiRejectionCanCorrectToTheFirstMozcCandidate) {
   for (bool record : {false, true}) {
     SCOPED_TRACE(record);
@@ -1504,11 +2372,12 @@ TEST_F(SessionTest, NagamochiRejectionCanCorrectToTheFirstMozcCandidate) {
     SessionTestPeer peer(session);
     config::Config cfg;
     cfg.set_use_nagamochi_history(true);
+    cfg.set_use_linux_session_feedback(true);
     cfg.set_use_zenz_feedback_recording(record);
     cfg.set_use_live_conversion(false);
     cfg.set_use_auto_conversion(false);
     session.SetConfig(cfg);
-    InitSessionToConversionWithAiueo(&session, converter.get());
+    InitSessionToConversionWithAiueo(&session, converter.get(), true);
     peer.SetPendingZenzFeedbackComparison("あいうえお", "empty", "アイウエオ",
                                           "space_revert_zenz_to_mozc", false);
     EXPECT_EQ(peer.pending_zenz_feedback_().pending, record);
@@ -1529,10 +2398,11 @@ TEST_F(SessionTest, NagamochiDisallowsLearningOnPrivateCommit) {
   SessionTestPeer peer(session);
   config::Config cfg;
   cfg.set_use_nagamochi_history(true);
+  cfg.set_use_linux_session_feedback(true);
   cfg.set_use_zenz_feedback_recording(true);
   cfg.set_use_live_conversion(false);
   session.SetConfig(cfg);
-  InitSessionToConversionWithAiueo(&session, converter.get());
+  InitSessionToConversionWithAiueo(&session, converter.get(), true);
   peer.SetPendingZenzFeedbackComparison("あいうえお", "empty", "アイウエオ",
                                         "space_revert_zenz_to_mozc", false);
   ASSERT_TRUE(peer.pending_zenz_feedback_().pending);
@@ -1600,12 +2470,13 @@ TEST_F(SessionTest, ProtectedEventStopsPendingAndNewAiLearning) {
     SessionTestPeer peer(session);
     config::Config cfg;
     cfg.set_use_nagamochi_history(scenario < 3);
+    cfg.set_use_linux_session_feedback(true);
     cfg.set_use_zenz_feedback_recording(true);
     cfg.set_use_zenz_mozc_history_learning(true);
     cfg.set_use_live_conversion(false);
     cfg.set_use_auto_conversion(false);
     session.SetConfig(cfg);
-    InitSessionToConversionWithAiueo(&session, converter.get());
+    InitSessionToConversionWithAiueo(&session, converter.get(), true);
     peer.SetPendingZenzFeedbackComparison("あいうえお", "empty", "アイウエオ",
                                           "space_revert_zenz_to_mozc", false);
     ASSERT_TRUE(peer.pending_zenz_feedback_().pending);
@@ -1894,6 +2765,724 @@ TEST_F(SessionTest, NagamochiBypassAvoidsModelHistoryAndLegacyConditions) {
   EXPECT_TRUE(peer.nagamochi_history_().empty());
 }
 
+#endif
+
+#if defined(__linux__) && !defined(__ANDROID__)
+TEST_F(SessionTest, LinuxCommitAndNextKeyRetainsFocusWithoutStaleText) {
+  for (bool missing : {false, true}) {
+    SCOPED_TRACE(missing);
+    MockEngine engine;
+    auto converter = CreateEngineConverterMock(&engine);
+    Session session(engine);
+    SessionTestPeer peer(session);
+    InitSessionToPrecomposition(&session);
+    peer.context_()->set_state(ImeContext::COMPOSITION);
+    commands::Input restricted;
+    restricted.mutable_context()->set_is_private_input(true);
+    peer.PrepareNagamochi(restricted);
+    ASSERT_FALSE(peer.CanPersistZenzLearningFromInput());
+    peer.context_()->set_state(ImeContext::PRECOMPOSITION);
+    commands::Command next;
+    ASSERT_TRUE(SetSendKeyCommand("a", &next));
+    auto* ctx = next.mutable_input()->mutable_context();
+    ctx->set_revision(0);
+    ctx->set_preceding_text("前文");
+    ctx->set_zenz_preceding_text("以前の前文");
+    ctx->set_following_text("後文");
+    auto* result = next.mutable_output()->mutable_result();
+    result->set_value("猫");
+    result->set_selected_alternative(false);
+    peer.RefreshClientContextAfterCommitForNextInput(next);
+    EXPECT_FALSE(result->has_selected_alternative());
+    EXPECT_TRUE(peer.CanPersistZenzLearningFromInput());
+    const auto& start = session.context().client_context();
+    EXPECT_FALSE(start.has_preceding_text());
+    EXPECT_FALSE(start.has_revision());
+    EXPECT_TRUE(start.has_zenz_preceding_text());
+    EXPECT_TRUE(start.zenz_preceding_text().empty());
+    EXPECT_EQ(start.following_text(), "後文");
+
+    peer.context_()->set_state(ImeContext::COMPOSITION);
+    auto& pending = peer.pending_zenz_live_();
+    pending.pending = true;
+    commands::Input callback;
+    callback.set_type(commands::Input::SEND_COMMAND);
+    callback.mutable_command()->set_type(
+        commands::SessionCommand::APPLY_ZENZ_LIVE_CORRECTION);
+    callback.mutable_context()->set_revision(0);
+    peer.PrepareNagamochi(callback);
+    ASSERT_TRUE(pending.pending);
+    if (missing) {
+      callback.mutable_context()->clear_revision();
+    } else {
+      callback.mutable_context()->set_revision(1);
+    }
+    peer.PrepareNagamochi(callback);
+    EXPECT_FALSE(pending.pending);
+    EXPECT_FALSE(peer.CanPersistZenzLearningFromInput());
+  }
+}
+
+TEST_F(SessionTest, LinuxUndoCombinesOriginalAndRestoringAiRestrictions) {
+  for (bool at_undo : {false, true}) {
+    for (bool password : {false, true}) {
+      SCOPED_TRACE(::testing::Message() << at_undo << password);
+      MockEngine engine;
+      auto converter = CreateEngineConverterMock(&engine);
+      Session session(engine);
+      SessionTestPeer peer(session);
+      InitSessionToPrecomposition(&session);
+      commands::Input restricted;
+      if (password) {
+        restricted.mutable_context()->set_input_field_type(
+            commands::Context::PASSWORD);
+      } else {
+        restricted.mutable_context()->set_is_private_input(true);
+      }
+      peer.context_()->set_state(ImeContext::COMPOSITION);
+      if (!at_undo) peer.PrepareNagamochi(restricted);
+      peer.PushUndoContext();
+      peer.context_()->set_state(ImeContext::PRECOMPOSITION);
+      peer.PrepareNagamochi(at_undo ? restricted : commands::Input());
+      peer.PopUndoContext();
+      // The rearmed timer carries no veto of its own. A password forbids
+      // even a reading-only query. Private mode permits that query.
+      auto& pending = peer.pending_zenz_live_();
+      pending.pending = true;
+      peer.PrepareNagamochi(commands::Input());
+      EXPECT_EQ(pending.pending, !password);
+      EXPECT_FALSE(peer.CanPersistZenzLearningFromInput());
+      EXPECT_FALSE(peer.MayUseZenzSurroundings(commands::Input()));
+      EXPECT_FALSE(peer.MayUseNagamochi(commands::Input()));
+      EXPECT_FALSE(peer.MayUseReferenceText(commands::Input()));
+    }
+  }
+}
+
+#ifdef MOZKEY_LINUX_SESSION_FEEDBACK
+TEST_F(SessionTest, LinuxIncognitoSourcesRevokeBothSidesOfPendingPrompt) {
+  enum class Source { kSaved, kRequest, kEvent, kEmbeddedRequest };
+  for (Source source : {Source::kSaved, Source::kRequest, Source::kEvent,
+                        Source::kEmbeddedRequest}) {
+    for (int side : {0, 1, 2}) {
+      SCOPED_TRACE(::testing::Message() << static_cast<int>(source) << side);
+      MockEngine engine;
+      auto converter = CreateEngineConverterMock(&engine);
+      Session session(engine);
+      SessionTestPeer peer(session);
+      InitSessionToPrecomposition(&session);
+      commands::Input ordinary;
+      ASSERT_TRUE(peer.MayUseZenzSurroundings(ordinary));
+      peer.context_()->set_state(ImeContext::COMPOSITION);
+      auto& pending = peer.pending_zenz_live_();
+      pending.pending = true;
+      pending.forced = true;
+      if (side == 1) pending.left_context = "前";
+      if (side == 2) pending.right_context = "後";
+      commands::Input event;
+      if (source == Source::kSaved) {
+        config::Config saved;
+        saved.set_incognito_mode(true);
+        session.SetConfig(saved);
+      } else if (source == Source::kRequest) {
+        commands::Request request;
+        request.set_is_incognito_mode(true);
+        session.SetRequest(request);
+      } else if (source == Source::kEmbeddedRequest) {
+        event.mutable_request()->set_is_incognito_mode(true);
+      } else {
+        event.mutable_config()->set_incognito_mode(true);
+      }
+      EXPECT_FALSE(peer.MayUseZenzSurroundings(event));
+      if (source == Source::kEvent || source == Source::kEmbeddedRequest) {
+        peer.PrepareNagamochi(event);
+      }
+      EXPECT_EQ(pending.pending, side == 0);
+      session.SetRequest(commands::Request::default_instance());
+      session.SetConfig(config::Config::default_instance());
+      peer.PrepareNagamochi(ordinary);
+      EXPECT_FALSE(peer.MayUseZenzSurroundings(ordinary));
+      EXPECT_EQ(pending.pending, side == 0);
+      pending.pending = false;
+      peer.context_()->set_state(ImeContext::PRECOMPOSITION);
+      peer.PrepareNagamochi(ordinary);
+      EXPECT_TRUE(peer.MayUseZenzSurroundings(ordinary));
+    }
+  }
+}
+
+TEST_F(SessionTest, LinuxIncognitoAtStartWinsOverAbsentFrontendHint) {
+  for (bool request : {false, true}) {
+    MockEngine engine;
+    auto converter = CreateEngineConverterMock(&engine);
+    Session session(engine);
+    SessionTestPeer peer(session);
+    InitSessionToPrecomposition(&session);
+    config::Config saved;
+    saved.set_incognito_mode(!request);
+    session.SetConfig(saved);
+    commands::Request mode;
+    mode.set_is_incognito_mode(request);
+    session.SetRequest(mode);
+    commands::Input input;
+    input.mutable_context()->set_preceding_text("前");
+    input.mutable_context()->set_following_text("後");
+    peer.PrepareNagamochi(input);
+    EXPECT_FALSE(peer.MayUseZenzSurroundings(input));
+    EXPECT_FALSE(peer.MayUseZenzSurroundings(commands::Input()));
+  }
+}
+
+TEST_F(SessionTest, LinuxIncognitoTransitionRevokesExistingReading) {
+  for (bool request : {false, true}) {
+    SCOPED_TRACE(request);
+    MockEngine engine;
+    auto converter = CreateEngineConverterMock(&engine);
+    Session session(engine);
+    SessionTestPeer peer(session);
+    InitSessionToPrecomposition(&session);
+    config::Config config;
+    config.set_use_nagamochi_history(true);
+    config.set_use_nagamochi_reference_text(true);
+    config.set_nagamochi_reference_text("参考文");
+    session.SetConfig(config);
+    peer.context_()->set_state(ImeContext::COMPOSITION);
+    ASSERT_TRUE(peer.CanPersistZenzLearningFromInput());
+    if (request) {
+      commands::Request private_request;
+      private_request.set_is_incognito_mode(true);
+      session.SetRequest(private_request);
+      session.SetRequest(commands::Request::default_instance());
+    } else {
+      config.set_incognito_mode(true);
+      session.SetConfig(config);
+      config.set_incognito_mode(false);
+      session.SetConfig(config);
+    }
+    peer.PrepareNagamochi(commands::Input());
+    EXPECT_FALSE(peer.CanPersistZenzLearningFromInput());
+    EXPECT_FALSE(peer.MayUseNagamochi(commands::Input()));
+    EXPECT_FALSE(peer.MayUseReferenceText(commands::Input()));
+    EXPECT_FALSE(peer.MayUseZenzSurroundings(commands::Input()));
+  }
+}
+#endif
+
+TEST_F(SessionTest, LinuxRevokedDeferredCorrectionKeepsVisiblePreedit) {
+  for (const bool settings_change : {false, true}) {
+    SCOPED_TRACE(settings_change);
+    MockEngine engine;
+    auto converter = CreateEngineConverterMock(&engine);
+    Session session(engine);
+    SessionTestPeer peer(session);
+    InitSessionToPrecomposition(&session);
+    config::Config cfg;
+    config::ConfigHandler::GetDefaultConfig(&cfg);
+    cfg.set_use_live_conversion(true);
+    cfg.set_live_conversion_delay_msec(0);
+    cfg.set_live_conversion_min_key_length(2);
+    cfg.set_use_zenz_live_correction(true);
+    cfg.set_zenz_live_correction_min_key_length(2);
+    cfg.set_defer_live_conversion_display_until_zenz_result(true);
+    cfg.set_zenz_live_correction_delay_msec(1000);
+    session.SetConfig(cfg);
+
+    Segments segments;
+    auto* segment = segments.add_segment();
+    segment->set_key("あい");
+    AddCandidate("あい", "愛", segment);
+    EXPECT_CALL(*converter, StartConversion(_, _))
+        .WillOnce(DoAll(SetArgPointee<1>(segments), Return(true)));
+    commands::Command cmd;
+    InsertCharacterString("あい", "ai", &session, &cmd);
+    ASSERT_TRUE(cmd.output().zenz_live_correction_pending());
+    EXPECT_PREEDIT("あい", cmd);
+    const auto event = cmd.output().callback().session_command();
+    ASSERT_EQ(event.type(), commands::SessionCommand::APPLY_ZENZ_LIVE_CORRECTION);
+    peer.context_()->mutable_client_context()->set_revision(1);
+    if (settings_change) {
+      cfg.set_use_zenz_live_correction(false);
+      session.SetConfig(cfg);
+    }
+
+    for (int i = 0; i < 2; ++i) {
+      cmd.Clear();
+      cmd.mutable_input()->set_type(commands::Input::SEND_COMMAND);
+      *cmd.mutable_input()->mutable_command() = event;
+      cmd.mutable_input()->mutable_context()->set_revision(
+          settings_change || i ? 1 : 2);
+      ASSERT_TRUE(session.SendCommand(&cmd));
+      EXPECT_FALSE(peer.pending_zenz_live_().pending);
+      EXPECT_FALSE(cmd.output().zenz_live_correction_pending());
+      EXPECT_FALSE(cmd.output().has_callback());
+      EXPECT_FALSE(cmd.output().has_result());
+      EXPECT_PREEDIT("あい", cmd);
+    }
+    cmd.Clear();
+    ASSERT_TRUE(SendSpecialKey(commands::KeyEvent::ENTER, &session, &cmd));
+    EXPECT_RESULT("あい", cmd);
+  }
+}
+
+TEST_F(SessionTest, LinuxDisablingAutomaticCorrectionRevokesOnlyAutomaticWork) {
+  for (const bool live_off : {false, true}) {
+    for (const bool manual : {false, true}) {
+      for (const bool submitted : {false, true}) {
+        SCOPED_TRACE(::testing::Message() << live_off << manual << submitted);
+        MockEngine engine;
+        auto converter = CreateEngineConverterMock(&engine);
+        Session session(engine);
+        SessionTestPeer peer(session);
+        config::Config cfg;
+        cfg.set_use_live_conversion(true);
+        cfg.set_use_zenz_live_correction(true);
+        cfg.set_use_nagamochi_history(false);
+        cfg.set_use_nagamochi_reference_text(false);
+        session.SetConfig(cfg);
+        auto& pending = peer.pending_zenz_live_();
+        pending.pending = true;
+        pending.forced = manual;
+        pending.submitted = submitted;
+        session.SetConfig(cfg);
+        ASSERT_TRUE(pending.pending);
+        auto next = cfg;
+        if (live_off) {
+          next.set_use_live_conversion(false);
+        } else {
+          next.set_use_zenz_live_correction(false);
+        }
+        session.SetConfig(next);
+        EXPECT_EQ(pending.pending, manual);
+        EXPECT_EQ(pending.submitted, manual && submitted);
+        session.SetConfig(cfg);
+        EXPECT_EQ(pending.pending, manual);
+      }
+    }
+  }
+}
+
+TEST_F(SessionTest, LinuxZenzRequestMustFitCurrentContextLimits) {
+  for (bool manual : {false, true}) {
+    for (bool submitted : {false, true}) {
+      for (int change = 0; change < 5; ++change) {
+        SCOPED_TRACE(::testing::Message() << manual << submitted << change);
+        MockEngine engine;
+        auto converter = CreateEngineConverterMock(&engine);
+        Session session(engine);
+        SessionTestPeer peer(session);
+        config::Config cfg;
+        cfg.set_use_live_conversion(true);
+        cfg.set_use_zenz_live_correction(true);
+        cfg.set_use_nagamochi_history(false);
+        cfg.set_use_nagamochi_reference_text(false);
+        cfg.set_use_zenz_live_correction_right_context(true);
+        cfg.set_zenz_live_correction_left_context_length(24);
+        cfg.set_zenz_live_correction_right_context_length(24);
+        session.SetConfig(cfg);
+        auto& pending = peer.pending_zenz_live_();
+        pending.pending = true;
+        pending.forced = manual;
+        pending.submitted = submitted;
+        pending.left_context = "昨日扉が";
+        if (change != 4) pending.right_context = "気がする";
+        pending.prompt = "合成データ";
+        auto next = cfg;
+        switch (change) {
+          case 0:
+            next.set_zenz_live_correction_left_context_length(3);
+            break;
+          case 1:
+            next.set_zenz_live_correction_right_context_length(3);
+            break;
+          case 2:
+          case 4:
+            next.set_use_zenz_live_correction_right_context(false);
+            break;
+          case 3:
+            // Count Unicode scalars, not UTF-8 bytes or the previous cap.
+            next.set_zenz_live_correction_left_context_length(4);
+            next.set_zenz_live_correction_right_context_length(4);
+            break;
+        }
+        session.SetConfig(next);
+        const bool fits = change >= 3;
+        EXPECT_EQ(pending.pending, fits);
+        EXPECT_EQ(pending.submitted, fits && submitted);
+        EXPECT_EQ(pending.prompt.empty(), !fits);
+        session.SetConfig(cfg);
+        EXPECT_EQ(pending.pending, fits);
+      }
+    }
+  }
+}
+
+TEST_F(SessionTest, LinuxAutomaticMinimumDoesNotRevokeManualCorrection) {
+  for (const bool manual : {false, true}) {
+    MockEngine engine;
+    auto converter = CreateEngineConverterMock(&engine);
+    Session session(engine);
+    SessionTestPeer peer(session);
+    config::Config cfg;
+    cfg.set_use_live_conversion(true);
+    cfg.set_use_zenz_live_correction(true);
+    cfg.set_zenz_live_correction_min_key_length(2);
+    session.SetConfig(cfg);
+    auto& pending = peer.pending_zenz_live_();
+    pending.pending = true;
+    pending.forced = manual;
+    pending.key = "あいた";
+    auto next = cfg;
+    next.set_zenz_live_correction_min_key_length(3);
+    session.SetConfig(next);
+    ASSERT_TRUE(pending.pending);
+    next.set_zenz_live_correction_min_key_length(4);
+    session.SetConfig(next);
+    EXPECT_EQ(pending.pending, manual);
+    session.SetConfig(cfg);
+    EXPECT_EQ(pending.pending, manual);
+  }
+}
+
+TEST_F(SessionTest, LinuxOnlyLegacyPromptsDependOnLegacyConditions) {
+  MockEngine engine;
+  auto converter = CreateEngineConverterMock(&engine);
+  Session session(engine);
+  SessionTestPeer peer(session);
+  config::Config cfg;
+  cfg.set_zenz_live_correction_profile("試験用設定");
+  session.SetConfig(cfg);
+  auto& pending = peer.pending_zenz_live_();
+  pending.key = "あいた";
+  pending.pending = true;
+  pending.forced = true;
+  auto next = cfg;
+  next.clear_zenz_live_correction_profile();
+  session.SetConfig(next);
+  session.SetConfig(cfg);
+#if defined(MOZKEY_LINUX_NAGAMOCHI) || defined(MOZC_TEST_NAGAMOCHI)
+  EXPECT_TRUE(pending.pending);
+#else
+  EXPECT_FALSE(pending.pending);
+#endif
+}
+
+TEST_F(SessionTest, LinuxInferenceBoundToTheOriginalFocus) {
+  using Cmd = commands::SessionCommand;
+  for (const auto type : {Cmd::APPLY_LIVE_CONVERSION,
+                          Cmd::APPLY_ZENZ_LIVE_CORRECTION,
+                          Cmd::RESUME_COMMAND_SEQUENCE}) {
+    SCOPED_TRACE(type);
+    for (const bool missing : {false, true}) {
+      SCOPED_TRACE(missing);
+      MockEngine engine;
+      auto converter = CreateEngineConverterMock(&engine);
+      Session session(engine);
+      SessionTestPeer peer(session);
+      config::Config cfg;
+      cfg.set_use_live_conversion(false);
+      cfg.set_use_nagamochi_history(false);
+      cfg.set_use_nagamochi_reference_text(false);
+      session.SetConfig(cfg);
+      InitSessionToConversionWithAiueo(&session, converter.get());
+      auto* client = peer.context_()->mutable_client_context();
+      commands::Input timer;
+      timer.set_type(commands::Input::SEND_COMMAND);
+      timer.mutable_command()->set_type(type);
+      auto& pending = peer.pending_zenz_live_();
+      pending.pending = true;
+      pending.submitted = true;
+      // A legacy client without a revision may use reading-only correction.
+      peer.PrepareNagamochi(timer);
+      ASSERT_TRUE(pending.pending);
+      client->set_revision(0);
+      timer.mutable_context()->set_revision(0);
+      peer.PrepareNagamochi(timer);
+      ASSERT_TRUE(pending.pending);
+      if (missing) {
+        timer.mutable_context()->clear_revision();
+      } else {
+        timer.mutable_context()->set_revision(1);
+      }
+      peer.PrepareNagamochi(timer);
+      EXPECT_FALSE(pending.pending);
+      EXPECT_FALSE(pending.submitted);
+      // Revisiting the original field cannot reauthorize this composition.
+      timer.mutable_context()->set_revision(0);
+      peer.PrepareNagamochi(timer);
+      peer.live_conversion_active_() = true;
+      peer.live_conversion_key_() = "あいた";
+      peer.live_conversion_value_() = "空いた";
+      cfg.set_use_live_conversion(true);
+      cfg.set_use_zenz_live_correction(true);
+      cfg.set_zenz_live_correction_delay_msec(500);
+      session.SetConfig(cfg);
+      commands::Command next;
+      next.mutable_input()->mutable_context()->set_revision(0);
+      EXPECT_FALSE(peer.MaybeScheduleZenzLiveCorrection(&next, false, false));
+    }
+  }
+}
+
+TEST_F(SessionTest, RestrictionsLastThroughTheCurrentZenzComposition) {
+  MockEngine engine;
+  auto converter = CreateEngineConverterMock(&engine);
+  Session session(engine);
+  SessionTestPeer peer(session);
+  config::Config cfg;
+  cfg.set_use_live_conversion(false);
+  cfg.set_use_nagamochi_history(false);
+  cfg.set_use_nagamochi_reference_text(false);
+  session.SetConfig(cfg);
+  InitSessionToConversionWithAiueo(&session, converter.get());
+  peer.live_conversion_active_() = true;
+  peer.live_conversion_key_() = "あいた";
+  peer.live_conversion_value_() = "空いた";
+  peer.context_()->mutable_client_context()->set_preceding_text("閉まっていた扉が");
+  cfg.set_use_live_conversion(true);
+  cfg.set_use_zenz_live_correction(true);
+  cfg.set_zenz_live_correction_delay_msec(500);
+  session.SetConfig(cfg);
+  commands::Command cmd;
+  ASSERT_TRUE(peer.MaybeScheduleZenzLiveCorrection(&cmd, false, false));
+  EXPECT_FALSE(peer.pending_zenz_live_().left_context.empty());
+  ASSERT_FALSE(peer.pending_zenz_live_().submitted);
+  commands::Input veto;
+  veto.mutable_context()->set_is_private_input(true);
+  peer.PrepareNagamochi(veto);
+  EXPECT_FALSE(peer.pending_zenz_live_().pending);
+  // A subsequent ordinary key still belongs to the restricted composition.
+  peer.PrepareNagamochi(commands::Input());
+  cmd.Clear();
+  ASSERT_TRUE(peer.MaybeScheduleZenzLiveCorrection(&cmd, false, false));
+  EXPECT_TRUE(peer.pending_zenz_live_().left_context.empty());
+  const auto& prompt = peer.pending_zenz_live_().prompt;
+  EXPECT_EQ(prompt.find("閉まっていた扉が"), std::string::npos);
+  EXPECT_NE(prompt.find("\uEE00アイタ\uEE01"), std::string::npos);
+}
+
+TEST_F(SessionTest, RestrictedEventRevokesSurroundingsEvenWithoutHistory) {
+  for (const bool current_event : {false, true}) {
+    for (const bool left : {false, true}) {
+      MockEngine engine;
+      auto converter = CreateEngineConverterMock(&engine);
+      Session session(engine);
+      SessionTestPeer peer(session);
+      InitSessionToPrecomposition(&session);
+      auto& pending = peer.pending_zenz_live_();
+      pending.pending = true;
+      pending.submitted = true;
+      (left ? pending.left_context : pending.right_context) = "前後文";
+      peer.PrepareNagamochi(commands::Input());
+      ASSERT_TRUE(pending.pending);
+      commands::Input input;
+      auto* restricted = current_event
+                             ? input.mutable_context()
+                             : peer.context_()->mutable_client_context();
+      restricted->set_is_private_input(true);
+      peer.PrepareNagamochi(input);
+      EXPECT_FALSE(pending.pending);
+      EXPECT_FALSE(pending.submitted);
+      EXPECT_TRUE(pending.left_context.empty());
+      EXPECT_TRUE(pending.right_context.empty());
+      // A request carrying only the reading remains usable.
+      pending.pending = true;
+      peer.PrepareNagamochi(input);
+      EXPECT_TRUE(pending.pending);
+    }
+  }
+}
+#endif
+
+#if defined(__linux__) && !defined(__ANDROID__) && !defined(OS_CHROMEOS)
+commands::Command PrivacyChange(bool value) {
+  commands::Command cmd;
+  SetSendCommandCommand(commands::SessionCommand::RESTRICT_COMPOSITION, &cmd);
+  auto* field = cmd.mutable_input()->mutable_context();
+  field->set_revision(42);
+  field->set_input_field_type(commands::Context::NORMAL);
+  field->set_is_private_input(value);
+  return cmd;
+}
+
+TEST_F(SessionTest, LinuxRestrictCompositionKeepsPendingRomanAndPrivateCommit) {
+  for (bool initial : {false, true}) {
+    SCOPED_TRACE(initial);
+    MockEngine engine;
+    auto converter = CreateEngineConverterMock(&engine);
+    Session session(engine);
+    SessionTestPeer peer(session);
+    InitSessionToPrecomposition(&session);
+    config::Config cfg;
+    cfg.set_use_live_conversion(false);
+    cfg.set_history_learning_level(config::Config::DEFAULT_HISTORY);
+    session.SetConfig(cfg);
+    commands::Command cmd;
+    ASSERT_TRUE(SetSendKeyCommand("k", &cmd));
+    auto* ctx = cmd.mutable_input()->mutable_context();
+    ctx->set_revision(42);
+    ctx->set_is_private_input(initial);
+    if (!initial) {
+      ctx->set_preceding_text("先");
+      ctx->set_zenz_following_text("後");
+    }
+    ASSERT_TRUE(session.SendKey(&cmd));
+    const auto pending = GetComposition(cmd);
+    ASSERT_FALSE(pending.empty());
+    for (bool change : {true, false, true, false}) {
+      if (change == initial) continue;
+      cmd = PrivacyChange(change);
+      ASSERT_TRUE(session.SendCommand(&cmd));
+      ASSERT_TRUE(cmd.output().consumed());
+      EXPECT_EQ(GetComposition(cmd), pending);
+      EXPECT_FALSE(cmd.output().has_result());
+      EXPECT_FALSE(cmd.output().has_deletion_range());
+      EXPECT_FALSE(cmd.output().has_callback());
+      EXPECT_FALSE(cmd.output().has_candidate_window());
+      EXPECT_FALSE(cmd.output().has_all_candidate_words());
+      EXPECT_EQ(session.context().composer().GetRawString(), "k");
+      const auto& start = session.context().client_context();
+      EXPECT_TRUE(start.is_private_input());
+      EXPECT_FALSE(start.has_preceding_text());
+      EXPECT_FALSE(start.has_zenz_following_text());
+      EXPECT_FALSE(peer.CanEditCandidateData());
+      EXPECT_FALSE(peer.MayUseZenzSurroundings(commands::Input()));
+      initial = change;
+    }
+    ASSERT_TRUE(SetSendKeyCommand("a", &cmd));
+    ctx = cmd.mutable_input()->mutable_context();
+    ctx->set_revision(42);
+    ctx->set_is_private_input(false);
+    ctx->set_preceding_text("新");
+    ASSERT_TRUE(session.SendKey(&cmd));
+    EXPECT_PREEDIT("か", cmd);
+    EXPECT_EQ(session.context().composer().GetRawString(), "ka");
+    EXPECT_CALL(*converter, FinishConversion(_, _))
+        .WillOnce([](const ConversionRequest& request, Segments*) {
+          EXPECT_TRUE(request.context().is_private_input());
+          EXPECT_FALSE(request.context().has_preceding_text());
+          EXPECT_EQ(request.config().history_learning_level(),
+                    config::Config::READ_ONLY);
+        });
+    SetSendCommandCommand(commands::SessionCommand::SUBMIT, &cmd);
+    ctx = cmd.mutable_input()->mutable_context();
+    ctx->set_revision(42);
+    ctx->set_is_private_input(false);
+    ctx->set_preceding_text("新");
+    ASSERT_TRUE(session.SendCommand(&cmd));
+    EXPECT_RESULT("か", cmd);
+    ASSERT_TRUE(SetSendKeyCommand("a", &cmd));
+    cmd.mutable_input()->mutable_context()->set_revision(42);
+    ASSERT_TRUE(session.SendKey(&cmd));
+    EXPECT_FALSE(session.context().client_context().is_private_input());
+    EXPECT_PREEDIT("あ", cmd);
+  }
+}
+
+TEST_F(SessionTest, LinuxPrivateReassertionKeepsOnlySameFocusTypedReading) {
+  MockEngine engine;
+  auto converter = CreateEngineConverterMock(&engine);
+  Session session(engine);
+  SessionTestPeer peer(session);
+  InitSessionToPrecomposition(&session);
+  config::Config cfg;
+  cfg.set_incognito_mode(true);
+  cfg.set_use_live_conversion(false);
+  session.SetConfig(cfg);
+  commands::Command cmd;
+  ASSERT_TRUE(SetSendKeyCommand("k", &cmd));
+  auto* ctx = cmd.mutable_input()->mutable_context();
+  ctx->set_revision(42);
+  ctx->set_is_private_input(true);
+  ASSERT_TRUE(session.SendKey(&cmd));
+  const auto pending = GetComposition(cmd);
+  ASSERT_FALSE(pending.empty());
+  for (int event = 0; event < 5; ++event) {
+    cmd = PrivacyChange(true);
+    if (event == 1) cmd.mutable_input()->mutable_context()->set_revision(43);
+    if (event == 2) cmd.mutable_input()->mutable_context()->set_preceding_text("文");
+    if (event == 3) cmd.mutable_input()->mutable_command()->set_text("選択");
+    ASSERT_TRUE(session.SendCommand(&cmd));
+    const bool allowed = event == 0 || event == 4;
+    EXPECT_EQ(cmd.output().consumed(), allowed);
+    EXPECT_EQ(cmd.output().has_preedit(), allowed);
+    if (allowed) EXPECT_EQ(GetComposition(cmd), pending);
+    EXPECT_FALSE(cmd.output().has_candidate_window());
+    EXPECT_FALSE(cmd.output().has_result());
+    EXPECT_FALSE(cmd.output().has_deletion_range());
+    EXPECT_FALSE(cmd.output().has_callback());
+    EXPECT_TRUE(session.context().client_context().is_private_input());
+    EXPECT_FALSE(peer.CanEditCandidateData());
+    EXPECT_EQ(session.context().composer().GetRawString(), "k");
+  }
+}
+
+TEST_F(SessionTest, LinuxRestrictCompositionDropsConversionAndPendingWork) {
+  MockEngine engine;
+  auto converter = CreateEngineConverterMock(&engine);
+  Session session(engine);
+  SessionTestPeer peer(session);
+  InitSessionToConversionWithAiueo(&session, converter.get(), true);
+  peer.PushUndoContext();
+  ASSERT_TRUE(peer.HasUndoContext());
+  peer.pending_zenz_live_().pending = true;
+  peer.pending_zenz_live_().prompt = "旧";
+  peer.pending_command_sequence_key_() = "あいうえお";
+  const auto previous = peer.command_sequence_generation_();
+  EXPECT_CALL(*converter, FinishConversion(_, _)).Times(0);
+  EXPECT_CALL(*converter, ResetConversion(_)).Times(1);
+  auto cmd = PrivacyChange(true);
+  ASSERT_TRUE(session.SendCommand(&cmd));
+  ASSERT_TRUE(cmd.output().consumed());
+  EXPECT_PREEDIT("あいうえお", cmd);
+  EXPECT_FALSE(cmd.output().has_result());
+  EXPECT_FALSE(cmd.output().has_callback());
+  EXPECT_FALSE(cmd.output().has_candidate_window());
+  EXPECT_EQ(session.context().state(), ImeContext::COMPOSITION);
+  EXPECT_FALSE(session.context().converter().IsActive());
+  EXPECT_FALSE(peer.HasUndoContext());
+  EXPECT_FALSE(peer.pending_zenz_live_().pending);
+  EXPECT_TRUE(peer.pending_zenz_live_().prompt.empty());
+  EXPECT_TRUE(peer.pending_command_sequence_key_().empty());
+  EXPECT_NE(previous, peer.command_sequence_generation_());
+}
+
+TEST_F(SessionTest, LinuxRestrictCompositionRejectsForeignOrNonTypingInput) {
+  MockEngine engine;
+  auto converter = CreateEngineConverterMock(&engine);
+  Session session(engine);
+  SessionTestPeer peer(session);
+  InitSessionToPrecomposition(&session);
+  auto cmd = PrivacyChange(true);
+  ASSERT_TRUE(session.SendCommand(&cmd));
+  EXPECT_FALSE(cmd.output().consumed());
+  EXPECT_FALSE(cmd.output().has_preedit());
+  ASSERT_TRUE(SetSendKeyCommand("a", &cmd));
+  cmd.mutable_input()->mutable_context()->set_revision(42);
+  ASSERT_TRUE(session.SendKey(&cmd));
+  for (int i = 0; i < 10; ++i) {
+    SCOPED_TRACE(i);
+    cmd = PrivacyChange(true);
+    auto* ctx = cmd.mutable_input()->mutable_context();
+    switch (i) {
+      case 0: ctx->clear_is_private_input(); break;
+      case 1: ctx->set_is_private_input(false); break;
+      case 2: ctx->clear_revision(); break;
+      case 3: ctx->set_revision(43); break;
+      case 4: ctx->set_input_field_type(commands::Context::PASSWORD); break;
+      case 5: ctx->set_input_field_type(commands::Context::NUMBER); break;
+      case 6: ctx->set_preceding_text("前"); break;
+      case 7: ctx->set_zenz_following_text("後"); break;
+      case 8: cmd.mutable_input()->mutable_command()->set_text("選択"); break;
+      case 9: peer.context_()->mutable_composer()->set_source_text("元"); break;
+    }
+    ASSERT_TRUE(session.SendCommand(&cmd));
+    EXPECT_FALSE(cmd.output().consumed());
+    EXPECT_FALSE(cmd.output().has_preedit());
+    EXPECT_FALSE(cmd.output().has_result());
+    EXPECT_FALSE(cmd.output().has_deletion_range());
+    EXPECT_EQ(session.context().composer().GetRawString(), "a");
+  }
+}
 #endif
 
 TEST_F(SessionTest, MacCommandKatakanaDoesNotInsertK) {
@@ -10197,8 +11786,14 @@ TEST_F(SessionTest,
 
     ASSERT_TRUE(session_peer.pending_zenz_live_().pending);
     ASSERT_TRUE(session_peer.pending_zenz_live_().submitted);
-    session_peer.pending_zenz_live_().issued_at -=
-        absl::Milliseconds(explicit_timeout ? 301 : 251);
+    // A later preference change must not extend an already hidden result.
+    if (explicit_timeout) {
+      config.set_defer_live_conversion_display_until_zenz_result(false);
+      config.set_zenz_deferred_presentation_timeout_msec(3000);
+      session.SetConfig(config);
+    }
+    session_peer.pending_zenz_live_().submitted_at -=
+        std::chrono::milliseconds(explicit_timeout ? 301 : 251);
 
     command.Clear();
     command.mutable_input()->set_type(commands::Input::SEND_COMMAND);
@@ -13170,6 +14765,22 @@ class ShiftAsciiLiveTest : public SessionTest {
     }
   }
 
+  void StartDeferredMixedConversion() {
+    cfg_.set_use_zenz_live_correction(true);
+    cfg_.set_zenz_live_correction_min_key_length(2);
+    cfg_.set_zenz_live_correction_delay_msec(500);
+    cfg_.set_use_zenz_feedback_promotion(false);
+    cfg_.set_defer_live_conversion_display_until_zenz_result(true);
+    cfg_.set_use_nagamochi_history(true);
+    Configure();
+    commands::Context original;
+    original.set_revision(41);
+    InsertCharacterCharsWithContext("kyouGPT", original, session_.get(), &cmd_);
+    ASSERT_EQ(cmd_.output().callback().session_command().live_conversion_key(),
+              "きょうGPT");
+    ExpectConversion({{"きょう", "今日"}, {"GPT", "GPT"}});
+  }
+
   void Apply(commands::SessionCommand timer) {
     cmd_.Clear();
     auto* input = cmd_.mutable_input();
@@ -13460,23 +15071,29 @@ TEST_F(ShiftAsciiLiveTest, DeferredResultIsNotCommittedOnReturn) {
   EXPECT_FALSE(cmd_.output().has_preedit());
 }
 
+#if defined(__linux__) && !defined(__ANDROID__)
+TEST_F(ShiftAsciiLiveTest, MixedTimerWithoutOriginalRevisionCannotStartCorrection) {
+  ASSERT_NO_FATAL_FAILURE(StartDeferredMixedConversion());
+  // Omit the revision after a key that supplied one. Local conversion
+  // may complete, but this timer cannot authorize deferred inference.
+  ASSERT_NO_FATAL_FAILURE(Apply(cmd_.output().callback().session_command()));
+  EXPECT_FALSE(cmd_.output().zenz_live_correction_pending());
+  EXPECT_FALSE(cmd_.output().has_callback());
+  EXPECT_FALSE(cmd_.output().has_result());
+}
+#endif
+
 // A deferred Mozc candidate was never visible. A stale AI response must
 // neither expose it nor change what Enter commits, even when replayed.
 TEST_F(ShiftAsciiLiveTest, DeferredCorrectionCannotCrossInputScope) {
-  cfg_.set_use_zenz_live_correction(true);
-  cfg_.set_zenz_live_correction_min_key_length(2);
-  cfg_.set_zenz_live_correction_delay_msec(500);
-  cfg_.set_use_zenz_feedback_promotion(false);
-  cfg_.set_defer_live_conversion_display_until_zenz_result(true);
-  cfg_.set_use_nagamochi_history(true);
-  Configure();
-  commands::Context original;
-  original.set_revision(41);
-  InsertCharacterCharsWithContext("kyouGPT", original, session_.get(), &cmd_);
-  ASSERT_EQ(cmd_.output().callback().session_command().live_conversion_key(),
-            "きょうGPT");
-  ExpectConversion({{"きょう", "今日"}, {"GPT", "GPT"}});
-  ASSERT_NO_FATAL_FAILURE(Apply(cmd_.output().callback().session_command()));
+  ASSERT_NO_FATAL_FAILURE(StartDeferredMixedConversion());
+  const auto live_timer = cmd_.output().callback().session_command();
+  cmd_.Clear();
+  cmd_.mutable_input()->set_type(commands::Input::SEND_COMMAND);
+  cmd_.mutable_input()->mutable_context()->set_revision(41);
+  *cmd_.mutable_input()->mutable_command() = live_timer;
+  ASSERT_TRUE(session_->SendCommand(&cmd_));
+  EXPECT_FALSE(cmd_.output().has_result());
   EXPECT_PREEDIT("きょうGPT", cmd_);
   ASSERT_TRUE(cmd_.output().zenz_live_correction_pending());
   const auto timer = cmd_.output().callback().session_command();
@@ -17360,10 +18977,24 @@ TEST_F(SessionTest, Conversion) {
 
 class FakeMitsumeWorker final : public mitsume::Worker {
  public:
+  std::vector<mitsume::Model> preparations;
+  void PrepareForInput(mitsume::Model model) override {
+    preparations.push_back(model);
+  }
+  bool nano_available = true;
+  bool medium_available = true;
+  mutable std::vector<mitsume::Model> checked_models;
+  bool IsModelAvailable(mitsume::Model model) const override {
+    checked_models.push_back(model);
+    return model == mitsume::Model::kNano ? nano_available : medium_available;
+  }
   bool busy = false;
   Ticket expedited = 0;
-  void Expedite(Ticket ticket, Deadline) override {
+  Deadline preview_limit{};
+  void Expedite(Ticket ticket, Deadline start, Deadline limit) override {
     EXPECT_EQ(active, ticket);
+    EXPECT_LT(start, limit);
+    preview_limit = limit;
     expedited = ticket;
   }
   bool Settled(Ticket ticket) override { return ticket != active || !busy; }
@@ -17539,6 +19170,177 @@ class MitsumeEditTest : public SessionTest {
   commands::Command command_;
   std::unique_ptr<Session> session_;
 };
+
+#if defined(__linux__) && !defined(__ANDROID__)
+TEST_F(MitsumeEditTest, LinuxRuntimeHintRequiresExplicitPublicLiveComposition) {
+  enum Policy { kPublic, kUnknown, kPrivate, kNoFocus, kOff, kReadOnly, kShort };
+  for (auto policy : {kPublic, kUnknown, kPrivate, kNoFocus, kOff, kReadOnly,
+                      kShort}) {
+    SCOPED_TRACE(policy);
+    Init(true, 400);
+    cfg_.set_use_zenz_live_correction(policy != kOff);
+    cfg_.set_zenz_live_correction_min_key_length(policy == kShort ? 5 : 2);
+    if (policy == kReadOnly) {
+      cfg_.set_history_learning_level(config::Config::READ_ONLY);
+    }
+    session_->SetConfig(cfg_);
+    ctx_ = MitsumeContext();
+    if (policy != kUnknown) ctx_.set_is_private_input(policy == kPrivate);
+    if (policy == kNoFocus) ctx_.clear_revision();
+    SessionTestPeer peer(*session_);
+    Type("ha");
+    EXPECT_EQ(peer.zenz_live_corrector_(), nullptr);
+    Type("shi");
+#ifdef MOZKEY_LINUX_NAGAMOCHI
+    EXPECT_EQ(peer.zenz_live_corrector_() != nullptr, policy == kPublic);
+#else
+    EXPECT_EQ(peer.zenz_live_corrector_(), nullptr);
+#endif
+    EXPECT_FALSE(peer.pending_zenz_live_().pending);
+    EXPECT_FALSE(command_.output().has_result());
+    session_.reset();
+  }
+}
+
+TEST_F(MitsumeEditTest, LinuxPreparesOnPermittedInputBeforeReadingResolves) {
+  Init(false);
+  ctx_.set_mitsume_context_policy(commands::Context::MITSUME_ALLOWED);
+  EXPECT_TRUE(worker_->preparations.empty());
+  Type("h");
+  ASSERT_EQ(worker_->preparations.size(), 1);
+  EXPECT_EQ(worker_->preparations.front(), mitsume::Model::kMedium);
+  EXPECT_EQ(worker_->submits, 0);
+  Type("ashi");
+  ASSERT_NE(worker_->active, 0);
+  EXPECT_EQ(worker_->last.reading, "はし");
+  worker_->preparations.clear();
+  KeyPress(Key::LEFT);
+  Type("i");
+  EXPECT_TRUE(worker_->preparations.empty());
+  EXPECT_EQ(worker_->active, 0);
+}
+
+TEST_F(MitsumeEditTest, LinuxPreparationNeedsCurrentExplicitPermission) {
+  for (int scenario = 0; scenario < 7; ++scenario) {
+    SCOPED_TRACE(scenario);
+    Init(false);
+    ctx_ = MitsumeContext();
+    ctx_.set_mitsume_context_policy(commands::Context::MITSUME_ALLOWED);
+    switch (scenario) {
+      case 0: ctx_.clear_mitsume_context_policy(); break;
+      case 1:
+        ctx_.set_mitsume_context_policy(commands::Context::MITSUME_BLOCKED);
+        break;
+      case 2:
+        ctx_.set_mitsume_context_policy(
+            commands::Context::MITSUME_CONTINUATION_ONLY);
+        break;
+      case 3: ctx_.set_is_private_input(true); break;
+      case 4: ctx_.clear_revision(); break;
+      case 5: ctx_.set_input_field_type(commands::Context::PASSWORD); break;
+      case 6:
+        cfg_.set_use_mitsume_unified_ranking(false);
+        session_->SetConfig(cfg_);
+        break;
+    }
+    Type("h");
+    EXPECT_TRUE(worker_->preparations.empty());
+    EXPECT_EQ(worker_->submits, 0);
+  }
+}
+
+TEST_F(MitsumeEditTest, LinuxMitsumeHonorsAnInterveningFocusVeto) {
+  Init(false);
+  ctx_.set_mitsume_context_policy(commands::Context::MITSUME_ALLOWED);
+  for (const bool missing : {false, true}) {
+    SCOPED_TRACE(missing);
+    const auto initial = worker_->submits;
+    Type("h");
+    if (missing) {
+      ctx_.clear_revision();
+    } else {
+      ctx_.set_revision(18);
+    }
+    Type("a");
+    ctx_.set_revision(17);
+    Type("shi");
+    EXPECT_EQ(session_->context().composer().GetQueryForConversion(), "はし");
+    EXPECT_EQ(worker_->submits, initial);
+    EXPECT_EQ(worker_->active, 0);
+    ASSERT_TRUE(SendCommand(commands::SessionCommand::RESET_CONTEXT,
+                            session_.get(), &command_));
+  }
+  Type("hashi");
+  ASSERT_NE(worker_->active, 0);
+  EXPECT_EQ(worker_->last.reading, "はし");
+}
+
+TEST_F(MitsumeEditTest, LinuxNotificationRevokesPendingMitsume) {
+  Init(false);
+  ctx_.set_mitsume_context_policy(commands::Context::MITSUME_ALLOWED);
+  for (int scenario = 0; scenario < 5; ++scenario) {
+    SCOPED_TRACE(scenario);
+    Type("hashi");
+    ASSERT_NE(worker_->active, 0);
+    const auto count = worker_->submits;
+    commands::Command notification;
+    SetSendCommandCommand(commands::SessionCommand::GET_STATUS, &notification);
+    auto* now = notification.mutable_input()->mutable_context();
+    now->set_revision(ctx_.revision());
+    if (scenario == 0) now->set_is_private_input(true);
+    if (scenario == 1) now->set_input_field_type(commands::Context::NUMBER);
+    if (scenario == 2) now->set_revision(ctx_.revision() + 1);
+    if (scenario >= 3) {
+      now->set_mitsume_context_policy(commands::Context::MITSUME_BLOCKED);
+      now->set_mitsume_preedit_only(scenario == 4);
+    }
+    ASSERT_TRUE(session_->SendCommand(&notification));
+    EXPECT_EQ(worker_->active, 0);
+    Type("wo");
+    EXPECT_EQ(session_->context().composer().GetQueryForConversion(), "はしを");
+    EXPECT_EQ(worker_->submits, count);
+    ASSERT_TRUE(SendCommand(commands::SessionCommand::RESET_CONTEXT,
+                            session_.get(), &command_));
+  }
+}
+
+TEST_F(MitsumeEditTest, LinuxRankingSettingsCheckedOnNotification) {
+  Init(false);
+  ctx_.set_mitsume_context_policy(commands::Context::MITSUME_ALLOWED);
+  for (int scenario = 0; scenario < 8; ++scenario) {
+    SCOPED_TRACE(scenario);
+    Type("hashi");
+    const auto ticket = worker_->active;
+    ASSERT_NE(ticket, 0);
+    const auto submitted = worker_->submits;
+    commands::Command notification;
+    SetSendCommandCommand(commands::SessionCommand::GET_STATUS, &notification);
+    notification.mutable_input()->mutable_context()->set_revision(ctx_.revision());
+    auto* config = notification.mutable_input()->mutable_config();
+    switch (scenario) {
+      case 0: config->set_incognito_mode(true); break;
+      case 1: config->set_presentation_mode(true); break;
+      case 2:
+        config->set_history_learning_level(config::Config::NO_HISTORY);
+        break;
+      case 3: config->set_use_mitsume_unified_ranking(false); break;
+      case 4: config->set_mitsume_model(config::Config::MITSUME_NANO); break;
+      case 5: config->set_use_auto_conversion(true); break;
+      case 6: config->set_use_live_conversion(true); break;
+      case 7: config->set_mitsume_model(config::Config::MITSUME_MEDIUM); break;
+    }
+    ASSERT_TRUE(session_->SendCommand(&notification));
+    EXPECT_EQ(worker_->active, scenario == 7 ? ticket : 0);
+    Type("wo");
+    EXPECT_EQ(session_->context().composer().GetQueryForConversion(), "はしを");
+    // Privacy survives edits. A mode mismatch only discards the old ticket.
+    EXPECT_EQ(worker_->submits > submitted, scenario >= 3);
+    ASSERT_TRUE(SendCommand(commands::SessionCommand::RESET_CONTEXT,
+                            session_.get(), &command_));
+  }
+}
+#endif
+
 
 TEST_F(MitsumeEditTest, MixedBackspaceRetainsRankedPrefixAndReevaluates) {
   InitMixed();
@@ -17943,7 +19745,7 @@ TEST_F(SessionTest, MitsumePreeditOnlyRejectsInvalidSnapshots) {
 }
 
 TEST_F(SessionTest, MitsumePreeditVetoSurvivesLaterKeys) {
-  for (int scenario = 0; scenario < 4; ++scenario) {
+  for (int scenario = 0; scenario < 5; ++scenario) {
     SCOPED_TRACE(scenario);
     MockEngine engine;
     auto converter = CreateMitsumeConverter(&engine);
@@ -17967,7 +19769,8 @@ TEST_F(SessionTest, MitsumePreeditVetoSurvivesLaterKeys) {
     ASSERT_FALSE(veto.preceding_text().empty());
     if (scenario % 2 == 0) {
       veto.set_mitsume_context_policy(commands::Context::MITSUME_BLOCKED);
-      veto.clear_mitsume_preedit_only();
+      // A preedit-only key cannot continue a document-context grant.
+      veto.set_mitsume_preedit_only(scenario == 4);
     } else {
       veto.set_is_private_input(true);
     }
@@ -18278,6 +20081,7 @@ TEST_F(MitsumeEditTest, PendingPreviewReusesOneTicketUntilReady) {
   const auto ticket = worker_->active;
   EXPECT_NE(ticket, 0);
   EXPECT_EQ(worker_->expedited, ticket);
+  EXPECT_NE(worker_->preview_limit, mitsume::Worker::Deadline{});
   EXPECT_EQ(worker_->takes, 0);
   Fire(command_.output().callback().session_command());
   EXPECT_EQ(worker_->active, ticket);
@@ -18382,6 +20186,70 @@ TEST_F(MitsumeEditTest, SecurityS3SameReadingAcrossPrivateFocusChange) {
   EXPECT_FALSE(command_.output().has_result());
   EXPECT_SINGLE_SEGMENT("箸", command_);
   EXPECT_EQ(worker_->takes, 1);
+}
+
+TEST_F(MitsumeEditTest, EnglishPublicationKeepsAndRetiresRankingPerReading) {
+  Init(/*live=*/true, /*delay=*/228);
+  cfg_.set_enable_english_input_exceptions(true);
+  cfg_.clear_english_input_exceptions();
+  auto first = std::make_shared<const config::Config>(cfg_);
+  session_->SetConfigSnapshot(first);
+  Type("hashi");
+  ASSERT_TRUE(command_.output().has_callback());
+  const auto old = command_.output().callback().session_command();
+  const auto first_ticket = worker_->active;
+  ASSERT_NE(first_ticket, 0);
+
+  auto* rule = cfg_.add_english_input_exceptions();
+  rule->set_input("hashi");
+  rule->set_preferred("Hashi");
+  rule->set_behavior(config::Config::EnglishInputException::CANDIDATE_ONLY);
+  auto second = std::make_shared<const config::Config>(cfg_);
+  session_->StageEnglishDictionary(second);
+  EXPECT_EQ(worker_->active, first_ticket);
+  Fire(old);
+  EXPECT_EQ(&session_->context().GetConfig(), first.get());
+  EXPECT_SINGLE_SEGMENT("箸", command_);
+  EXPECT_EQ(worker_->takes, 1);
+
+  ASSERT_TRUE(SendCommand(commands::SessionCommand::RESET_CONTEXT,
+                          session_.get(), &command_));
+  Type("hashi");
+  ASSERT_TRUE(command_.output().has_callback());
+  EXPECT_EQ(&session_->context().GetConfig(), second.get());
+  // EngineConverter::PrepareMitsume deliberately excludes exact
+  // candidate-only matches. This must remain true after publication.
+  const auto guarded = command_.output().callback().session_command();
+  ASSERT_NE(guarded.live_conversion_generation(),
+            old.live_conversion_generation());
+  EXPECT_EQ(worker_->active, 0);
+  Fire(old);
+  EXPECT_EQ(worker_->active, 0);
+  EXPECT_EQ(worker_->takes, 1);
+  EXPECT_FALSE(command_.output().has_result());
+
+  // Re-enable ranking for this reading, then deliver both stale timers.
+  // Neither may consume or discard the fresh ticket for the same kana.
+  cfg_.clear_english_input_exceptions();
+  auto third = std::make_shared<const config::Config>(cfg_);
+  session_->StageEnglishDictionary(third);
+  ASSERT_TRUE(SendCommand(commands::SessionCommand::RESET_CONTEXT,
+                          session_.get(), &command_));
+  Type("hashi");
+  ASSERT_TRUE(command_.output().has_callback());
+  EXPECT_EQ(&session_->context().GetConfig(), third.get());
+  const auto current = command_.output().callback().session_command();
+  ASSERT_NE(current.live_conversion_generation(),
+            guarded.live_conversion_generation());
+  const auto ticket = worker_->active;
+  ASSERT_GT(ticket, first_ticket);
+  Fire(old);
+  Fire(guarded);
+  EXPECT_EQ(worker_->active, ticket);
+  EXPECT_EQ(worker_->takes, 1);
+  Fire(current);
+  EXPECT_EQ(worker_->takes, 2);
+  EXPECT_SINGLE_SEGMENT("箸", command_);
 }
 
 TEST_F(MitsumeEditTest, EditingAwayAndBackRejectsOldGeneration) {
@@ -18960,6 +20828,122 @@ TEST_F(SessionTest, MitsumeClickAndUndoUseOriginalIdWithCaretInComposition) {
     EXPECT_EQ(command.output().deletion_range().length(), 1);
     EXPECT_EQ(worker->takes, 1);
   }
+}
+
+TEST_F(SessionTest, MitsumeMissingSelectedModelDoesNotSubmitOrFallback) {
+  for (bool medium : {false, true}) {
+    SCOPED_TRACE(medium);
+    for (bool live : {false, true}) {
+      SCOPED_TRACE(live);
+      MockEngine engine;
+      auto converter = CreateEngineConverterMock(&engine);
+      EXPECT_CALL(*converter, StartConversionWithAlternatives(_, _)).Times(0);
+      auto worker = std::make_shared<FakeMitsumeWorker>();
+      // The other model is installed. Never probe it or change the selection.
+      worker->nano_available = medium;
+      worker->medium_available = !medium;
+      Session session(engine, worker);
+      InitSessionToPrecomposition(&session);
+      auto cfg = MitsumeConfig(live);
+      cfg.set_live_conversion_delay_msec(0);
+      const auto selected = medium ? config::Config::MITSUME_MEDIUM
+                                   : config::Config::MITSUME_NANO;
+      cfg.set_mitsume_model(selected);
+      session.SetConfig(cfg);
+      session.SetKeyMapManager(std::make_shared<keymap::KeyMapManager>(cfg));
+
+      Segments segments;
+      auto* seg = segments.add_segment();
+      seg->set_key("あい");
+      AddCandidate("あい", "愛", seg);
+      AddCandidate("あい", "藍", seg);
+      EXPECT_CALL(*converter, StartConversion(_, _))
+          .WillOnce(DoAll(SetArgPointee<1>(segments), Return(true)));
+      const auto ctx = MitsumeContext();
+      commands::Command command;
+      InsertCharacterCharsWithContext("ai", ctx, &session, &command);
+      if (!live) {
+        EXPECT_PREEDIT("あい", command);
+        ASSERT_TRUE(MitsumeSpace(ctx, &session, &command));
+      }
+      EXPECT_SINGLE_SEGMENT("愛", command);
+      EXPECT_FALSE(command.output().has_callback());
+      ASSERT_TRUE(SendKey("Enter", &session, &command));
+      EXPECT_RESULT("愛", command);
+      EXPECT_TRUE(session.context().GetConfig().use_mitsume_unified_ranking());
+      EXPECT_EQ(session.context().GetConfig().mitsume_model(), selected);
+      EXPECT_THAT(worker->checked_models,
+                  ::testing::ElementsAre(medium ? mitsume::Model::kMedium
+                                                : mitsume::Model::kNano));
+      EXPECT_EQ(worker->submits, 0);
+      EXPECT_EQ(worker->takes, 0);
+    }
+  }
+}
+
+TEST_F(SessionTest, MitsumeModelAvailabilityRefreshesAtConfigBoundary) {
+  MockEngine engine;
+  auto converter = CreateMitsumeConverter(&engine);
+  auto worker = std::make_shared<FakeMitsumeWorker>();
+  worker->medium_available = false;
+  Session session(engine, worker);
+  InitSessionToPrecomposition(&session);
+  auto cfg = MitsumeConfig();
+  cfg.set_mitsume_model(config::Config::MITSUME_MEDIUM);
+  cfg.set_use_mitsume_unified_ranking(false);
+  session.SetConfig(cfg);
+  EXPECT_TRUE(worker->checked_models.empty());
+  cfg.set_use_mitsume_unified_ranking(true);
+  const auto published = std::make_shared<const config::Config>(cfg);
+  session.SetConfigSnapshot(published);
+  session.SetKeyMapManager(std::make_shared<keymap::KeyMapManager>(cfg));
+  constexpr auto medium = mitsume::Model::kMedium;
+  ASSERT_THAT(worker->checked_models, ::testing::ElementsAre(medium));
+
+  // Installation alone must not trigger a filesystem probe on every key.
+  worker->medium_available = true;
+  auto ctx = MitsumeContext();
+  commands::Command command;
+  InsertCharacterCharsWithContext("hashi", ctx, &session, &command);
+  EXPECT_EQ(worker->submits, 0);
+  ASSERT_TRUE(SendCommand(commands::SessionCommand::RESET_CONTEXT, &session,
+                          &command));
+  EXPECT_THAT(worker->checked_models, ::testing::ElementsAre(medium));
+
+  // Reapplying even the very same snapshot refreshes availability. It must
+  // not override the input field's privacy policy.
+  session.SetConfigSnapshot(published);
+  ctx.set_is_private_input(true);
+  InsertCharacterCharsWithContext("hashi", ctx, &session, &command);
+  EXPECT_EQ(worker->submits, 0);
+  ASSERT_TRUE(SendCommand(commands::SessionCommand::RESET_CONTEXT, &session,
+                          &command));
+  ctx.set_is_private_input(false);
+  InsertCharacterCharsWithContext("hashi", ctx, &session, &command);
+  ASSERT_NE(worker->active, 0);
+  EXPECT_EQ(worker->last.model, medium);
+  EXPECT_EQ(worker->last.reading, "はし");
+  EXPECT_THAT(worker->checked_models, ::testing::ElementsAre(medium, medium));
+
+  // Removal at a config boundary invalidates the pending ranking. Space
+  // must use the normal first candidate even when the reading is unchanged.
+  const auto submits = worker->submits;
+  worker->medium_available = false;
+  session.SetConfigSnapshot(published);
+  EXPECT_EQ(worker->active, 0);
+  ExpectHashiConversion(*converter, session);
+  ASSERT_TRUE(MitsumeSpace(ctx, &session, &command));
+  EXPECT_SINGLE_SEGMENT("橋", command);
+  // A fresh composition must also see the removal, not just the discarded
+  // ticket from the preceding composition.
+  ASSERT_TRUE(SendCommand(commands::SessionCommand::RESET_CONTEXT, &session,
+                          &command));
+  InsertCharacterCharsWithContext("hashi", ctx, &session, &command);
+  EXPECT_PREEDIT("はし", command);
+  EXPECT_EQ(worker->submits, submits);
+  EXPECT_EQ(worker->takes, 0);
+  EXPECT_THAT(worker->checked_models,
+              ::testing::ElementsAre(medium, medium, medium));
 }
 
 TEST_F(SessionTest, MitsumeUsesSavedModelAndBoundsOnlyExplicitSpace) {
@@ -21923,6 +23907,56 @@ TEST_F(SessionTest, RomajiInput) {
   EXPECT_SINGLE_SEGMENT("pan", command);
 }
 
+#if defined(__linux__) && !defined(__ANDROID__)
+TEST_F(SessionTest, NativeKanaVoicingCommitsAndEditsAsOneUnit) {
+  MockEngine engine;
+  auto converter = CreateEngineConverterMock(&engine);
+  config::Config cfg;
+  config::ConfigHandler::GetDefaultConfig(&cfg);
+  cfg.set_use_auto_conversion(false);
+  cfg.set_use_live_conversion(false);
+  cfg.set_use_mitsume_unified_ranking(false);
+  cfg.set_use_zenz_live_correction(false);
+  cfg.set_enable_simple_logical_layout(false);
+  cfg.set_session_keymap(config::Config::MSIME);
+  cfg.set_preedit_method(config::Config::KANA);
+  Session session(engine);
+  session.SetConfig(cfg);
+  session.SetKeyMapManager(std::make_shared<keymap::KeyMapManager>(cfg));
+  InitSessionToPrecomposition(&session);
+  auto table = std::make_shared<composer::Table>();
+  table->InitializeWithRequestAndConfig(commands::Request::default_instance(),
+                                        cfg);
+  session.SetTable(table);
+  commands::Command command;
+  const auto send = [&](const commands::KeyEvent& key) {
+    command.Clear();
+    command.mutable_input()->set_type(commands::Input::SEND_KEY);
+    *command.mutable_input()->mutable_key() = key;
+    ASSERT_TRUE(session.SendKey(&command));
+    ASSERT_TRUE(command.output().consumed());
+  };
+  const auto type = [&](char32_t cp, const char* text) {
+    commands::KeyEvent key;
+    key.set_key_code(cp);
+    key.set_key_string(text);
+    send(key);
+  };
+  type(U'が', "が");
+  type(U'は', "は");
+  type(U'゜', "゜");
+  EXPECT_PREEDIT("がぱ", command);
+  commands::KeyEvent special;
+  special.set_special_key(commands::KeyEvent::BACKSPACE);
+  send(special);
+  EXPECT_PREEDIT("が", command);
+  type(U'ぱ', "ぱ");
+  special.set_special_key(commands::KeyEvent::ENTER);
+  send(special);
+  EXPECT_EQ(command.output().result().value(), "がぱ");
+}
+#endif
+
 #ifdef _WIN32
 namespace {
 
@@ -24292,6 +26326,214 @@ class ShortcutCommitTest : public SessionTest {
   commands::Command command_;
 };
 
+#if defined(__linux__) && !defined(__ANDROID__) && !defined(OS_CHROMEOS) && \
+    !defined(GOOGLE_JAPANESE_INPUT_BUILD) && !defined(__wasm__)
+class SinglePanelGroupTest : public ShortcutCommitTest {
+ protected:
+  bool Key(absl::string_view name, std::optional<bool> capability = true) {
+    if (!SetSendKeyCommand(name, &command_)) return false;
+    if (capability.has_value()) {
+      command_.mutable_input()->mutable_config()->set_use_cascading_window(
+          *capability);
+    }
+    return session_->SendKey(&command_);
+  }
+
+  bool Select(int id) {
+    command_.Clear();
+    auto* input = command_.mutable_input();
+    input->set_type(commands::Input::SEND_COMMAND);
+    input->mutable_config()->set_use_cascading_window(true);
+    input->mutable_command()->set_type(commands::SessionCommand::SELECT_CANDIDATE);
+    input->mutable_command()->set_id(id);
+    return session_->SendCommand(&command_);
+  }
+
+  const commands::CandidateWindow& panel() const {
+    return command_.output().candidate_window();
+  }
+
+  void Open(std::optional<bool> saved = true,
+            std::optional<bool> capability = true) {
+    config_.clear_use_cascading_window();
+    if (saved.has_value()) config_.set_use_cascading_window(*saved);
+    ApplyConfig();
+    commands::Request request;
+    request.set_candidate_page_size(3);
+    session_->SetRequest(request);
+    InsertCharacterChars("aiueo", session_.get(), &command_);
+    Segments segments;
+    SetAiueo(&segments);
+    FillT13Ns(CreateConversionRequest(*session_), &segments);
+    ASSERT_GT(segments.conversion_segment(0).meta_candidates_size(), 0);
+    EXPECT_CALL(*converter_, StartConversion(_, _))
+        .WillOnce(DoAll(SetArgPointee<1>(segments), Return(true)));
+    ASSERT_TRUE(Key("SPACE", capability));
+    ASSERT_TRUE(command_.output().has_candidate_window());
+    ASSERT_EQ(panel().category(), commands::CONVERSION);
+    ASSERT_EQ(panel().candidate_size(), 3);
+  }
+
+  void CheckChild() {
+    ASSERT_FALSE(command_.output().has_result());
+    ASSERT_EQ(panel().category(), commands::TRANSLITERATION);
+    ASSERT_FALSE(panel().has_sub_candidate_window());
+    ASSERT_EQ(panel().page_size(), 3);
+    ASSERT_GT(panel().size(), 3);
+    EXPECT_EQ(panel().footer().label(), "そのほかの文字種");
+    ASSERT_TRUE(panel().has_focused_index());
+    const auto& all = command_.output().all_candidate_words();
+    ASSERT_TRUE(all.has_focused_index());
+    ASSERT_LT(all.focused_index(), all.candidates_size());
+    const auto& focus = all.candidates(all.focused_index());
+    ASSERT_EQ(all.focused_index(), panel().focused_index() + 2);
+    ASSERT_EQ(focus.value(), command_.output().preedit().segment(0).value());
+    bool found = false;
+    for (const auto& item : panel().candidate()) {
+      EXPECT_LT(item.id(), 0);
+      EXPECT_FALSE(item.pin_eligible());
+      if (item.index() == panel().focused_index()) {
+        found = true;
+        EXPECT_EQ(item.id(), focus.id());
+        EXPECT_EQ(item.value(), focus.value());
+      }
+    }
+    EXPECT_TRUE(found);
+  }
+};
+
+TEST_F(SinglePanelGroupTest, MissingProfileKeepsFlatList) {
+  ASSERT_NO_FATAL_FAILURE(Open(std::nullopt, true));
+  EXPECT_GT(panel().size(), 3);
+  EXPECT_NE(panel().candidate(2).value(), "そのほかの文字種");
+}
+
+TEST_F(SinglePanelGroupTest, LegacyClientKeepsFlatList) {
+  ASSERT_NO_FATAL_FAILURE(Open(true, std::nullopt));
+  EXPECT_GT(panel().size(), 3);
+  EXPECT_NE(panel().candidate(2).value(), "そのほかの文字種");
+}
+
+TEST_F(SinglePanelGroupTest, ExplicitOptOutKeepsFlatList) {
+  ASSERT_NO_FATAL_FAILURE(Open(false, true));
+  EXPECT_GT(panel().size(), 3);
+  EXPECT_NE(panel().candidate(2).value(), "そのほかの文字種");
+}
+
+TEST_F(SinglePanelGroupTest, GroupShortcutOpensThenLeafCommitsAndUndoRestores) {
+  ASSERT_NO_FATAL_FAILURE(Open());
+  ASSERT_EQ(panel().size(), 3);
+  ASSERT_EQ(panel().candidate(2).value(), "そのほかの文字種");
+  ASSERT_TRUE(Key("3"));
+  ASSERT_NO_FATAL_FAILURE(CheckChild());
+  ASSERT_TRUE(Key("DOWN"));
+  ASSERT_TRUE(Key("DOWN"));
+  ASSERT_NO_FATAL_FAILURE(CheckChild());
+  const auto previous = panel();
+  ASSERT_GT(previous.candidate(0).index(), 0);
+  const std::string value = previous.candidate(0).value();
+  EXPECT_EQ(previous.candidate(0).annotation().shortcut(), "1");
+  EXPECT_CALL(*converter_, FinishConversion(_, _)).Times(1);
+  ASSERT_TRUE(Key("1"));
+  ASSERT_TRUE(command_.output().has_result());
+  EXPECT_EQ(command_.output().result().value(), value);
+  command_.Clear();
+  ASSERT_TRUE(session_->Undo(&command_));
+  ASSERT_NO_FATAL_FAILURE(CheckChild());
+  EXPECT_EQ(panel().focused_index(), previous.focused_index());
+  EXPECT_EQ(panel().candidate(0).id(), previous.candidate(0).id());
+}
+
+TEST_F(SinglePanelGroupTest, MouseOpensGroupAndSelectsActualNegativeId) {
+  ASSERT_NO_FATAL_FAILURE(Open());
+  const int id = panel().candidate(2).id();
+  ASSERT_LT(id, 0);
+  ASSERT_TRUE(Select(id));
+  ASSERT_NO_FATAL_FAILURE(CheckChild());
+  const auto leaf = panel().candidate(1);
+  ASSERT_TRUE(Select(leaf.id()));
+  EXPECT_FALSE(command_.output().has_result());
+  EXPECT_FALSE(command_.output().has_candidate_window());
+  EXPECT_EQ(command_.output().preedit().segment(0).value(), leaf.value());
+  ASSERT_TRUE(Key("ENTER"));
+  EXPECT_EQ(command_.output().result().value(), leaf.value());
+}
+
+TEST_F(SinglePanelGroupTest, MouseReentryStartsAtTheFirstChild) {
+  ASSERT_NO_FATAL_FAILURE(Open());
+  const auto entry = panel().candidate(2);
+  ASSERT_TRUE(Select(entry.id()));
+  ASSERT_NO_FATAL_FAILURE(CheckChild());
+  const auto first = panel().candidate(0);
+  ASSERT_TRUE(Key("UP"));
+  ASSERT_EQ(panel().category(), commands::CONVERSION);
+  ASSERT_EQ(panel().candidate_size(), 3);
+  const auto reopened = panel().candidate(2);
+  EXPECT_EQ(reopened.id(), entry.id());
+  EXPECT_FALSE(reopened.pin_eligible());
+  EXPECT_FALSE(reopened.pinned());
+  ASSERT_TRUE(Select(reopened.id()));
+  ASSERT_NO_FATAL_FAILURE(CheckChild());
+  EXPECT_EQ(panel().focused_index(), 0);
+  EXPECT_EQ(panel().candidate(0).id(), first.id());
+  EXPECT_EQ(command_.output().preedit().segment(0).value(), first.value());
+}
+
+TEST_F(SinglePanelGroupTest, FixedChildPagesAndBoundaryReturn) {
+  config_.mutable_candidate_window_presentation()->set_fixed_pages(true);
+  config_.set_commit_on_candidate_shortcut(false);
+  ASSERT_NO_FATAL_FAILURE(Open());
+  ASSERT_TRUE(Key("3"));
+  ASSERT_NO_FATAL_FAILURE(CheckChild());
+  EXPECT_EQ(panel().focused_index(), 0);
+  EXPECT_FALSE(panel().footer().page_guide().empty());
+  ASSERT_TRUE(Key("PAGEDOWN"));
+  ASSERT_NO_FATAL_FAILURE(CheckChild());
+  EXPECT_EQ(panel().candidate(0).index(), 3);
+  const auto selected = panel().candidate(0).value();
+  ASSERT_TRUE(Key("1"));
+  ASSERT_NO_FATAL_FAILURE(CheckChild());
+  EXPECT_EQ(command_.output().preedit().segment(0).value(), selected);
+  ASSERT_TRUE(Key("PAGEUP"));
+  ASSERT_NO_FATAL_FAILURE(CheckChild());
+  ASSERT_TRUE(Key("UP"));
+  EXPECT_EQ(panel().category(), commands::CONVERSION);
+  EXPECT_EQ(panel().focused_index(), 1);
+  ASSERT_TRUE(Key("DOWN"));
+  ASSERT_NO_FATAL_FAILURE(CheckChild());
+  const int count = panel().size();
+  for (int i = 0; i < count; ++i) {
+    ASSERT_TRUE(Key("DOWN"));
+  }
+  EXPECT_EQ(panel().category(), commands::CONVERSION);
+  EXPECT_EQ(panel().focused_index(), 0);
+}
+
+TEST_F(SinglePanelGroupTest, LetterShortcutsFollowTheVisibleChild) {
+  config_.set_selection_shortcut(config::Config::SHORTCUT_ASDFGHJKL);
+  config_.set_commit_on_candidate_shortcut(false);
+  ASSERT_NO_FATAL_FAILURE(Open());
+  ASSERT_TRUE(Key("d"));
+  ASSERT_NO_FATAL_FAILURE(CheckChild());
+  const auto row = panel().candidate(1);
+  EXPECT_EQ(row.annotation().shortcut(), "s");
+  ASSERT_TRUE(Key("s"));
+  ASSERT_NO_FATAL_FAILURE(CheckChild());
+  EXPECT_EQ(command_.output().preedit().segment(0).value(), row.value());
+}
+
+TEST_F(SinglePanelGroupTest, RefreshDoesNotRemapAnOpenChild) {
+  ASSERT_NO_FATAL_FAILURE(Open());
+  ASSERT_TRUE(Key("3"));
+  ASSERT_NO_FATAL_FAILURE(CheckChild());
+  const auto selected = panel().candidate(1);
+  config_.set_use_cascading_window(false);
+  ApplyConfig();
+  ASSERT_TRUE(Key("2"));
+  EXPECT_EQ(command_.output().result().value(), selected.value());
+}
+#endif
+
 TEST_F(ShortcutCommitTest, SingleSegmentAndUndoPreservingLearning) {
   config_.set_preserve_learning_on_commit_undo(true);
   ASSERT_NO_FATAL_FAILURE(Start(1));
@@ -25844,11 +28086,14 @@ TEST_F(SessionTest, InsertSpaceWithCustomKeyBinding) {
 }
 
 TEST_F(SessionTest,
-       ReconvertSelectionOrInsertSpaceCommitsHalfWidthFallback) {
+       ReconversionHalfWidthFallbackFollowsPlatformPolicy) {
   config::Config config;
   constexpr absl::string_view kCustomKeymapTable =
       "status\tkey\tcommand\n"
       "Precomposition\tSpace\tReconvertSelectionOrInsertSpace\n";
+  config.set_linux_disable_reconversion_keys(false);
+  config.set_linux_panel_reconversion(true);
+  config.set_linux_reconversion_only(true);
   config.set_session_keymap(config::Config::CUSTOM);
   config.set_custom_keymap_table(kCustomKeymapTable);
   config.set_space_character_form(config::Config::FUNDAMENTAL_HALF_WIDTH);
@@ -25875,7 +28120,11 @@ TEST_F(SessionTest,
   // an explicit half-width space result instead of relying on pass-through.
   EXPECT_TRUE(SendKey("Space", &session, &command));
   EXPECT_TRUE(command.output().consumed());
+#if defined(__linux__) && !defined(__ANDROID__) && !defined(GOOGLE_JAPANESE_INPUT_BUILD)
+  EXPECT_FALSE(command.output().has_result());
+#else
   EXPECT_RESULT(" ", command);
+#endif
   ASSERT_TRUE(command.output().has_callback());
   ASSERT_TRUE(command.output().callback().has_session_command());
   EXPECT_EQ(command.output().callback().session_command().type(),
@@ -25883,8 +28132,11 @@ TEST_F(SessionTest,
 }
 
 TEST_F(SessionTest,
-       ReconvertSequenceCommitsHalfWidthSpaceFallback) {
+       ReconversionSequenceSpaceFollowsPlatformPolicy) {
   config::Config config;
+  config.set_linux_disable_reconversion_keys(false);
+  config.set_linux_panel_reconversion(true);
+  config.set_linux_reconversion_only(true);
   config.set_session_keymap(config::Config::CUSTOM);
   config.set_custom_keymap_table(
       "status\tkey\tcommand\n"
@@ -25908,14 +28160,18 @@ TEST_F(SessionTest,
   // delaying the later Zenz step must not swallow the half-width space.
   EXPECT_TRUE(SendKey("Space", &session, &command));
   EXPECT_TRUE(command.output().consumed());
+#if defined(__linux__) && !defined(__ANDROID__) && !defined(GOOGLE_JAPANESE_INPUT_BUILD)
+  EXPECT_FALSE(command.output().has_result());
+#else
   EXPECT_RESULT(" ", command);
+#endif
   ASSERT_TRUE(command.output().has_callback());
   EXPECT_EQ(command.output().callback().session_command().type(),
             commands::SessionCommand::RECONVERT_SELECTION_OR_INSERT_SPACE);
   EXPECT_FALSE(command.output().has_command_sequence_resume_generation());
 }
 
-#if defined(_WIN32)
+#if defined(_WIN32) || (defined(__linux__) && !defined(__ANDROID__) && !defined(GOOGLE_JAPANESE_INPUT_BUILD))
 TEST_F(SessionTest, ReconvertCommandSequenceResumesZenzAfterTsfPreedit) {
   MockEngine engine;
   std::shared_ptr<MockConverter> converter = CreateEngineConverterMock(&engine);
@@ -25924,7 +28180,7 @@ TEST_F(SessionTest, ReconvertCommandSequenceResumesZenzAfterTsfPreedit) {
       "status\tkey\tcommand\n"
       "Precomposition\tCtrl Space\t"
       "Revert|Reconvert|ForceZenzLiveCorrection\n",
-      &session);
+      &session, /*enable_reconversion=*/true);
   InitSessionToPrecomposition(&session);
   SessionTestPeer peer(session);
 
@@ -25968,7 +28224,7 @@ TEST_F(SessionTest, ReconvertCommandSequenceResumesCancelAfterTsfAck) {
   SetCustomKeymapForSession(
       "status\tkey\tcommand\n"
       "Precomposition\tCtrl Space\tReconvert|Cancel\n",
-      &session);
+      &session, /*enable_reconversion=*/true);
   InitSessionToPrecomposition(&session);
   SessionTestPeer peer(session);
 
@@ -26007,7 +28263,7 @@ TEST_F(SessionTest, ReconvertCommandSequenceInvalidatedByPhysicalKey) {
   SetCustomKeymapForSession(
       "status\tkey\tcommand\n"
       "Precomposition\tCtrl Space\tReconvert|ForceZenzLiveCorrection\n",
-      &session);
+      &session, /*enable_reconversion=*/true);
   InitSessionToPrecomposition(&session);
   SessionTestPeer peer(session);
 
@@ -26040,7 +28296,7 @@ TEST_F(SessionTest, ReconvertCommandSequenceDoesNotResumeOnReverseFailure) {
   SetCustomKeymapForSession(
       "status\tkey\tcommand\n"
       "Precomposition\tCtrl Space\tReconvert|ForceZenzLiveCorrection\n",
-      &session);
+      &session, /*enable_reconversion=*/true);
   InitSessionToPrecomposition(&session);
   SessionTestPeer peer(session);
 
@@ -26048,7 +28304,7 @@ TEST_F(SessionTest, ReconvertCommandSequenceDoesNotResumeOnReverseFailure) {
   ASSERT_TRUE(SendKey("Ctrl Space", &session, &command));
   ASSERT_EQ(peer.pending_command_sequence_().size(), 1);
 
-  // A reverse-conversion failure must not issue a TSF continuation token.
+  // A reverse-conversion failure must not issue a continuation token.
   SetupCommandForReverseConversion("改行\n禁止", command.mutable_input());
   ASSERT_TRUE(session.SendCommand(&command));
   EXPECT_EQ(session.context().state(), ImeContext::PRECOMPOSITION);
@@ -26058,13 +28314,16 @@ TEST_F(SessionTest, ReconvertCommandSequenceDoesNotResumeOnReverseFailure) {
   ASSERT_TRUE(SendKey("a", &session, &command));
   EXPECT_TRUE(peer.pending_command_sequence_().empty());
 }
-#endif  // defined(_WIN32)
+#endif  // Windows or desktop Linux
 
-TEST_F(SessionTest, ReconvertSelectionOrInsertSpaceCommitsFullWidthFallback) {
+TEST_F(SessionTest, ReconversionFullWidthFallbackFollowsPlatformPolicy) {
   config::Config config;
   constexpr absl::string_view kCustomKeymapTable =
       "status\tkey\tcommand\n"
       "Precomposition\tSpace\tReconvertSelectionOrInsertSpace\n";
+  config.set_linux_disable_reconversion_keys(false);
+  config.set_linux_panel_reconversion(true);
+  config.set_linux_reconversion_only(true);
   config.set_session_keymap(config::Config::CUSTOM);
   config.set_custom_keymap_table(kCustomKeymapTable);
   config.set_space_character_form(config::Config::FUNDAMENTAL_FULL_WIDTH);
@@ -26082,7 +28341,11 @@ TEST_F(SessionTest, ReconvertSelectionOrInsertSpaceCommitsFullWidthFallback) {
   EXPECT_FALSE(command.output().has_result());
   EXPECT_TRUE(SendKey("Space", &session, &command));
   EXPECT_TRUE(command.output().consumed());
+#if defined(__linux__) && !defined(__ANDROID__) && !defined(GOOGLE_JAPANESE_INPUT_BUILD)
+  EXPECT_FALSE(command.output().has_result());
+#else
   EXPECT_RESULT("　", command);
+#endif
   ASSERT_TRUE(command.output().has_callback());
   ASSERT_TRUE(command.output().callback().has_session_command());
   EXPECT_EQ(command.output().callback().session_command().type(),
@@ -27330,6 +29593,58 @@ TEST_F(SessionTest, ManualZenzPendingNextTextCommitsVisibleMozc) {
   EXPECT_EQ(session.context().composer().GetQueryForConversion(), "う");
   EXPECT_FALSE(peer.pending_zenz_live_().pending);
   EXPECT_FALSE(peer.manual_zenz_commit_on_next_input_());
+}
+
+TEST_F(SessionTest, ManualZenzImplicitCommitAdoptsStagedEnglishDictionary) {
+  MockEngine engine;
+  auto converter = CreateEngineConverterMock(&engine);
+  Session session(engine);
+  InitSessionToPrecomposition(&session);
+  config::Config cfg;
+  config::ConfigHandler::GetDefaultConfig(&cfg);
+  cfg.set_enable_english_input_exceptions(true);
+  cfg.clear_english_input_exceptions();
+  cfg.set_use_live_conversion(false);
+  cfg.set_use_zenz_live_correction(false);
+  cfg.set_use_zenz_synthetic_candidate(true);
+  cfg.set_zenz_live_correction_delay_msec(1000);
+  cfg.set_session_keymap(config::Config::CUSTOM);
+  cfg.set_custom_keymap_table(
+      "status\tkey\tcommand\n"
+      "Composition\tShift Space\tForceZenzLiveCorrection\n");
+  auto initial = std::make_shared<const config::Config>(cfg);
+  session.SetConfigSnapshot(initial);
+  session.SetKeyMapManager(std::make_shared<keymap::KeyMapManager>(cfg));
+  SessionTestPeer peer(session);
+
+  Segments segments;
+  auto* segment = segments.add_segment();
+  segment->set_key("あい");
+  AddCandidate("あい", "愛", segment);
+  EXPECT_CALL(*converter, StartConversion(_, _))
+      .WillOnce(DoAll(SetArgPointee<1>(segments), Return(true)));
+  commands::Command cmd;
+  InsertCharacterString("あい", "ai", &session, &cmd);
+  ASSERT_TRUE(SendKey("Shift Space", &session, &cmd));
+  ASSERT_TRUE(cmd.output().zenz_live_correction_pending());
+  const auto stale = cmd.output().callback().session_command();
+  ASSERT_EQ(stale.type(), commands::SessionCommand::APPLY_ZENZ_LIVE_CORRECTION);
+  auto* rule = cfg.add_english_input_exceptions();
+  rule->set_input("github");
+  rule->set_preferred("GitHub");
+  auto next = std::make_shared<const config::Config>(cfg);
+  session.StageEnglishDictionary(next);
+  EXPECT_EQ(&session.context().GetConfig(), initial.get());
+  InsertCharacterString("う", "u", &session, &cmd);
+  EXPECT_EQ(cmd.output().result().value(), "愛");
+  EXPECT_EQ(&session.context().GetConfig(), next.get());
+  EXPECT_FALSE(peer.pending_zenz_live_().pending);
+  cmd.Clear();
+  cmd.mutable_input()->set_type(commands::Input::SEND_COMMAND);
+  *cmd.mutable_input()->mutable_command() = stale;
+  ASSERT_TRUE(session.SendCommand(&cmd));
+  EXPECT_FALSE(cmd.output().has_result());
+  EXPECT_PREEDIT("う", cmd);
 }
 
 // A manual Zenz command is not equivalent to a live-composition origin.
@@ -28901,6 +31216,9 @@ TEST_F(SessionTest, Issue2223762) {
   // This tests the Windows MS-IME Space binding on all platforms.
   // KOTOERI uses InsertSpace instead of ReconvertSelectionOrInsertSpace.
   config::Config config;
+  config.set_linux_disable_reconversion_keys(false);
+  config.set_linux_panel_reconversion(true);
+  config.set_linux_reconversion_only(true);
   config.set_session_keymap(config::Config::MSIME);
 
   MockEngine engine;
@@ -28920,7 +31238,11 @@ TEST_F(SessionTest, Issue2223762) {
   EXPECT_TRUE(SendKey("Space", &session, &command));
   EXPECT_TRUE(command.output().consumed());
   EXPECT_FALSE(command.output().has_preedit());
+#if defined(__linux__) && !defined(__ANDROID__) && !defined(GOOGLE_JAPANESE_INPUT_BUILD)
+  EXPECT_FALSE(command.output().has_result());
+#else
   EXPECT_RESULT(" ", command);
+#endif
   EXPECT_EQ(command.output().mode(), commands::HALF_ASCII);
 }
 
@@ -29902,6 +32224,9 @@ TEST_F(SessionTest, IssueResetConversion) {
   std::shared_ptr<MockConverter> converter = CreateEngineConverterMock(&engine);
 
   Session session(engine);
+  SetCustomKeymapForSession(
+      "status\tkey\tcommand\nPrecomposition\tSpace\tInsertFullSpace\n",
+      &session);
   InitSessionToPrecomposition(&session);
   commands::Command command;
 
@@ -30713,6 +33038,9 @@ TEST_F(SessionTest, InputSpaceWithKatakanaMode) {
   std::shared_ptr<MockConverter> converter = CreateEngineConverterMock(&engine);
 
   Session session(engine);
+  SetCustomKeymapForSession(
+      "status\tkey\tcommand\nPrecomposition\tSpace\tInsertFullSpace\n",
+      &session);
   InitSessionToPrecomposition(&session);
 
   commands::Command command;
@@ -31561,6 +33889,400 @@ TEST_F(SessionTest, RequestConvertReverse) {
             commands::SessionCommand::CONVERT_REVERSE);
 }
 
+#if defined(__linux__) && !defined(__ANDROID__) && !defined(GOOGLE_JAPANESE_INPUT_BUILD)
+TEST_F(SessionTest, LinuxDefaultBlocksReconversionButAllowsExplicitSpace) {
+  MockEngine engine;
+  auto converter = CreateEngineConverterMock(&engine);
+  Session session(engine);
+  config::Config config;
+  config::ConfigHandler::GetDefaultConfig(&config);
+  ASSERT_FALSE(config.has_linux_disable_reconversion_keys());
+  config.set_session_keymap(config::Config::MSIME);
+  session.SetConfig(config);
+  session.SetKeyMapManager(std::make_shared<keymap::KeyMapManager>(config));
+  InitSessionToPrecomposition(&session);
+  for (const char* name : {"Space", "Henkan"}) {
+    commands::Command key;
+    ASSERT_TRUE(SendKey(name, &session, &key));
+    EXPECT_TRUE(key.output().consumed());
+    EXPECT_FALSE(key.output().has_callback());
+    EXPECT_FALSE(key.output().has_result());
+    EXPECT_FALSE(key.output().has_deletion_range());
+  }
+  commands::Command full;
+  ASSERT_TRUE(SendKey("Ctrl Shift Space", &session, &full));
+  EXPECT_RESULT("　", full);
+  commands::Command input;
+  ASSERT_TRUE(SendKey("a", &session, &input));
+  EXPECT_EQ(GetComposition(input), "あ");
+}
+
+TEST_F(SessionTest, LinuxDisabledReconversionConsumesTheWholeBinding) {
+  struct Policy {
+    bool explicit_block;
+    bool panel;
+    bool selection_only;
+    bool explicit_allow = false;
+  };
+  for (auto [explicit_block, panel, selection_only, explicit_allow] :
+       {Policy{false, false, false}, Policy{true, false, false},
+        Policy{false, true, false}, Policy{true, true, true},
+        Policy{false, false, false, true}, Policy{false, true, false, true},
+        Policy{false, false, true, true}}) {
+    SCOPED_TRACE(explicit_block);
+    SCOPED_TRACE(panel);
+    MockEngine engine;
+    auto converter = CreateEngineConverterMock(&engine);
+    Session session(engine);
+    config::Config config;
+    config::ConfigHandler::GetDefaultConfig(&config);
+    EXPECT_FALSE(config.linux_disable_reconversion_keys());
+    ASSERT_FALSE(config.has_linux_disable_reconversion_keys());
+    if (explicit_block) {
+      config.set_linux_disable_reconversion_keys(true);
+    }
+    if (explicit_allow) config.set_linux_disable_reconversion_keys(false);
+    config.set_linux_panel_reconversion(panel);
+    config.set_linux_reconversion_only(selection_only);
+    config.set_session_keymap(config::Config::CUSTOM);
+    config.set_custom_keymap_table(
+        "status\tkey\tcommand\n"
+        "Precomposition\tSpace\tReconvertSelectionOrInsertSpace\n"
+        "Precomposition\tCtrl r\tReconvert\n"
+        "Precomposition\tCtrl g\tInsertFullSpace|Delay(700)|Reconvert\n"
+        "Precomposition\tCtrl h\tReconvertSelectionOrInsertSpace|InsertFullSpace\n"
+        "Precomposition\tCtrl j\tInsertFullSpace\n");
+    session.SetConfig(config);
+    session.SetKeyMapManager(std::make_shared<keymap::KeyMapManager>(config));
+    InitSessionToPrecomposition(&session);
+    SessionTestPeer peer(session);
+    peer.PushUndoContext();
+    commands::Command committed;
+    committed.mutable_output()->mutable_result()->set_key("あめ");
+    committed.mutable_output()->mutable_result()->set_value("雨");
+    ASSERT_TRUE(peer.SetPendingDirectCommitLearningFromCommittedResult(
+        committed, "before_disabled_binding"));
+    for (bool veto : {false, true}) {
+      for (const char* name : {"Space", "Ctrl r", "Ctrl g", "Ctrl h"}) {
+        SCOPED_TRACE(name);
+        commands::Command key;
+        ASSERT_TRUE(SetSendKeyCommand(name, &key));
+        key.mutable_input()->mutable_context()
+            ->set_suppress_selection_space_fallback(veto);
+        ASSERT_TRUE(session.SendKey(&key));
+        EXPECT_TRUE(key.output().consumed());
+        EXPECT_FALSE(key.output().has_result());
+        EXPECT_FALSE(key.output().has_callback());
+        EXPECT_FALSE(key.output().has_preedit());
+        EXPECT_FALSE(key.output().has_deletion_range());
+        EXPECT_TRUE(peer.HasUndoContext());
+        EXPECT_TRUE(peer.pending_direct_commit_learning_().pending);
+      }
+    }
+    commands::Command space;
+    ASSERT_TRUE(SetSendKeyCommand("Ctrl j", &space));
+    ASSERT_TRUE(session.SendKey(&space));
+    EXPECT_EQ(space.output().result().value(), "　");
+    EXPECT_FALSE(peer.HasUndoContext());
+  }
+}
+
+TEST_F(SessionTest, SelectionSpaceRefusalPreservesUndoAndPendingLearning) {
+  for (bool full_width : {false, true}) {
+    MockEngine engine;
+    auto converter = CreateEngineConverterMock(&engine);
+    Session session(engine);
+    config::Config config;
+    config::ConfigHandler::GetDefaultConfig(&config);
+    config.set_linux_disable_reconversion_keys(false);
+    config.set_linux_panel_reconversion(true);
+    config.set_linux_reconversion_only(true);
+    config.set_session_keymap(config::Config::CUSTOM);
+    config.set_custom_keymap_table(
+        "status\tkey\tcommand\n"
+        "Precomposition\tSpace\tReconvertSelectionOrInsertSpace\n"
+        "Precomposition\tCtrl j\tInsertSpace\n");
+    config.set_space_character_form(full_width
+                                        ? config::Config::FUNDAMENTAL_FULL_WIDTH
+                                        : config::Config::FUNDAMENTAL_HALF_WIDTH);
+    session.SetConfig(config);
+    session.SetKeyMapManager(std::make_shared<keymap::KeyMapManager>(config));
+    InitSessionToPrecomposition(&session);
+    SessionTestPeer peer(session);
+    peer.PushUndoContext();
+    commands::Command committed;
+    committed.mutable_output()->mutable_result()->set_key("あめ");
+    committed.mutable_output()->mutable_result()->set_value("雨");
+    ASSERT_TRUE(peer.SetPendingDirectCommitLearningFromCommittedResult(
+        committed, "before_selection"));
+    const auto* saved =
+        peer.pending_direct_commit_learning_().revert_context.get();
+    ASSERT_NE(saved, nullptr);
+
+    // The physical key precedes the reverse-conversion RPC. A speculative
+    // space here would already have closed both rollback windows.
+    commands::Command key;
+    ASSERT_TRUE(SetSendKeyCommand("Space", &key));
+    key.mutable_input()->mutable_context()
+        ->set_suppress_selection_space_fallback(true);
+    ASSERT_TRUE(session.TestSendKey(&key));
+    EXPECT_TRUE(key.output().consumed());
+    ASSERT_TRUE(SetSendKeyCommand("Space", &key));
+    key.mutable_input()->mutable_context()
+        ->set_suppress_selection_space_fallback(true);
+    ASSERT_TRUE(session.SendKey(&key));
+    ASSERT_TRUE(key.output().consumed());
+    EXPECT_FALSE(key.output().has_result());
+    EXPECT_FALSE(key.output().has_preedit());
+    EXPECT_FALSE(key.output().has_deletion_range());
+    EXPECT_EQ(key.output().callback().session_command().type(),
+              commands::SessionCommand::RECONVERT_SELECTION_OR_INSERT_SPACE);
+    EXPECT_TRUE(peer.HasUndoContext());
+    EXPECT_TRUE(peer.pending_direct_commit_learning_().pending);
+    EXPECT_EQ(peer.pending_direct_commit_learning_().revert_context.get(), saved);
+
+    commands::Command reverse;
+    SetupCommandForReverseConversion("雨", reverse.mutable_input());
+    EXPECT_CALL(*converter, StartReverseConversion(_, _)).WillOnce(Return(false));
+    ASSERT_TRUE(session.SendCommand(&reverse));
+    EXPECT_TRUE(reverse.output().consumed());
+    EXPECT_FALSE(reverse.output().has_result());
+    EXPECT_FALSE(reverse.output().has_preedit());
+    EXPECT_FALSE(reverse.output().has_deletion_range());
+    EXPECT_TRUE(peer.HasUndoContext());
+    EXPECT_TRUE(peer.pending_direct_commit_learning_().pending);
+    EXPECT_EQ(peer.pending_direct_commit_learning_().revert_context.get(), saved);
+
+    // A missing veto is not evidence of a caret. Only the dedicated
+    // space binding may confirm learning and replace the undo entry.
+    ASSERT_TRUE(SetSendKeyCommand("Space", &key));
+    key.mutable_input()->mutable_context()
+        ->set_suppress_selection_space_fallback(false);
+    ASSERT_TRUE(session.SendKey(&key));
+    EXPECT_TRUE(key.output().consumed());
+    EXPECT_FALSE(key.output().has_result());
+    EXPECT_TRUE(key.output().has_callback());
+    EXPECT_TRUE(peer.HasUndoContext());
+    EXPECT_EQ(peer.pending_direct_commit_learning_().revert_context.get(), saved);
+    ASSERT_TRUE(SetSendKeyCommand("Ctrl j", &key));
+    ASSERT_TRUE(session.SendKey(&key));
+    ASSERT_TRUE(key.output().has_result());
+    EXPECT_EQ(key.output().result().value(), full_width ? "　" : " ");
+    EXPECT_FALSE(peer.HasUndoContext());
+    EXPECT_FALSE(peer.pending_direct_commit_learning_().pending);
+  }
+}
+
+TEST_F(SessionTest, NoFallbackEvenIfSelectionVetoChangesDuringKeymapDelay) {
+  for (bool veto : {true, false}) {
+    MockEngine engine;
+    auto converter = CreateEngineConverterMock(&engine);
+    Session session(engine);
+    SetCustomKeymapForSession(
+        "status\tkey\tcommand\n"
+        "Precomposition\tCtrl Space\tIMEOn|Delay(700)|"
+        "ReconvertSelectionOrInsertSpace\n",
+        &session, /*enable_reconversion=*/true);
+    InitSessionToPrecomposition(&session);
+    commands::Command key;
+    ASSERT_TRUE(SetSendKeyCommand("Ctrl Space", &key));
+    key.mutable_input()->mutable_context()
+        ->set_suppress_selection_space_fallback(!veto);
+    ASSERT_TRUE(session.SendKey(&key));
+    ASSERT_EQ(key.output().callback().session_command().type(),
+              commands::SessionCommand::RESUME_COMMAND_SEQUENCE);
+
+    SessionTestPeer peer(session);
+    peer.PushUndoContext();
+    commands::Command committed;
+    committed.mutable_output()->mutable_result()->set_key("あめ");
+    committed.mutable_output()->mutable_result()->set_value("雨");
+    ASSERT_TRUE(peer.SetPendingDirectCommitLearningFromCommittedResult(
+        committed, "before_resume"));
+
+    commands::Command resume;
+    resume.mutable_input()->set_type(commands::Input::SEND_COMMAND);
+    *resume.mutable_input()->mutable_command() =
+        key.output().callback().session_command();
+    resume.mutable_input()->mutable_context()
+        ->set_suppress_selection_space_fallback(veto);
+    ASSERT_TRUE(session.SendCommand(&resume));
+    EXPECT_TRUE(resume.output().consumed());
+    EXPECT_EQ(resume.output().callback().session_command().type(),
+              commands::SessionCommand::RECONVERT_SELECTION_OR_INSERT_SPACE);
+    EXPECT_FALSE(resume.output().has_result());
+    EXPECT_FALSE(resume.output().has_deletion_range());
+    EXPECT_TRUE(peer.HasUndoContext());
+    EXPECT_TRUE(peer.pending_direct_commit_learning_().pending);
+  }
+}
+
+TEST_F(SessionTest, SelectionSpaceVetoFollowsBindingAndSuspendsSequence) {
+  MockEngine engine;
+  auto converter = CreateEngineConverterMock(&engine);
+  Session session(engine);
+  SetCustomKeymapForSession(
+      "status\tkey\tcommand\n"
+      "Precomposition\tSpace\tInsertFullSpace\n"
+      "Precomposition\tShift Space\t"
+      "ReconvertSelectionOrInsertSpace|Delay(700)|ForceZenzLiveCorrection\n",
+      &session, /*enable_reconversion=*/true);
+  InitSessionToPrecomposition(&session);
+  SessionTestPeer peer(session);
+  commands::Command key;
+  ASSERT_TRUE(SetSendKeyCommand("Space", &key));
+  key.mutable_input()->mutable_context()
+      ->set_suppress_selection_space_fallback(true);
+  ASSERT_TRUE(session.SendKey(&key));
+  EXPECT_RESULT("　", key);
+  EXPECT_FALSE(key.output().has_callback());
+
+  peer.PushUndoContext();
+  for (bool valid : {false, true}) {
+    ASSERT_TRUE(SetSendKeyCommand("Shift Space", &key));
+    key.mutable_input()->mutable_context()
+        ->set_suppress_selection_space_fallback(true);
+    ASSERT_TRUE(session.SendKey(&key));
+    EXPECT_TRUE(key.output().consumed());
+    EXPECT_FALSE(key.output().has_result());
+    EXPECT_EQ(key.output().callback().session_command().type(),
+              commands::SessionCommand::RECONVERT_SELECTION_OR_INSERT_SPACE);
+    ASSERT_FALSE(peer.pending_command_sequence_().empty());
+    const auto generation = peer.command_sequence_generation_();
+    EXPECT_TRUE(peer.HasUndoContext());
+
+    commands::Command reverse;
+    SetupCommandForReverseConversion(valid ? "次" : "改行\n禁止",
+                                     reverse.mutable_input());
+    if (valid) SetupMockForReverseConversion("次", "つぎ", converter.get());
+    ASSERT_TRUE(session.SendCommand(&reverse));
+    EXPECT_FALSE(reverse.output().has_result());
+    EXPECT_FALSE(reverse.output().has_deletion_range());
+    if (valid) {
+      EXPECT_EQ(GetComposition(reverse), "次");
+      EXPECT_EQ(reverse.output().command_sequence_resume_generation(), generation);
+      EXPECT_FALSE(peer.HasUndoContext());
+    } else {
+      EXPECT_FALSE(reverse.output().has_preedit());
+      EXPECT_FALSE(reverse.output().has_command_sequence_resume_generation());
+      EXPECT_TRUE(peer.pending_command_sequence_().empty());
+      EXPECT_NE(peer.command_sequence_generation_(), generation);
+      EXPECT_TRUE(peer.HasUndoContext());
+    }
+  }
+}
+#endif
+
+TEST_F(SessionTest, ReverseRefusalPreservesUndoAndAllowsImmediateRetry) {
+  MockEngine engine;
+  auto converter = CreateEngineConverterMock(&engine);
+  Session session(engine);
+  InitSessionToPrecomposition(&session);
+  SessionTestPeer peer(session);
+  peer.PushUndoContext();
+  ASSERT_TRUE(peer.HasUndoContext());
+
+  // First reject before lookup. Then simulate a forward converter that
+  // abandons its partially populated result. Neither may publish anything.
+  const ConversionDeadline expired{ConversionDeadline::Clock::time_point::min()};
+  for (bool before_lookup : {true, false}) {
+    commands::Command command;
+    SetupCommandForReverseConversion("字", command.mutable_input());
+    if (before_lookup) {
+      EXPECT_CALL(*converter, StartReverseConversion(_, _)).Times(0);
+      EXPECT_CALL(*converter, StartConversion(_, _)).Times(0);
+      command.mutable_output()->mutable_deletion_range()->set_length(1);
+      command.mutable_output()->set_command_sequence_resume_generation(12);
+      ASSERT_TRUE(peer.ConvertReverseUntil(&command, expired));
+    } else {
+      Segments segments;
+      auto* segment = segments.add_segment();
+      segment->set_key("字");
+      auto* candidate = segment->add_candidate();
+      candidate->key = "字";
+      candidate->value = "じ";
+      EXPECT_CALL(*converter, StartReverseConversion(_, _))
+          .WillOnce(DoAll(SetArgPointee<0>(segments), Return(true)));
+      EXPECT_CALL(*converter, StartConversion(_, _))
+          .WillOnce([](const ConversionRequest& request, Segments* draft) {
+#if defined(__linux__) && !defined(__ANDROID__) && !defined(GOOGLE_JAPANESE_INPUT_BUILD)
+            EXPECT_NE(request.options().deadline, ConversionDeadline{});
+#endif
+            draft->add_segment()->add_candidate()->value = "字";
+            return false;
+          });
+      ASSERT_TRUE(session.SendCommand(&command));
+    }
+    EXPECT_TRUE(command.output().consumed());
+    EXPECT_FALSE(command.output().has_preedit());
+    EXPECT_FALSE(command.output().has_result());
+    EXPECT_FALSE(command.output().has_candidate_window());
+    EXPECT_FALSE(command.output().has_deletion_range());
+    EXPECT_FALSE(command.output().has_callback());
+    EXPECT_FALSE(command.output().has_command_sequence_resume_generation());
+    EXPECT_TRUE(session.context().composer().Empty());
+    EXPECT_TRUE(session.context().composer().source_text().empty());
+    // SendCommand reports the retained undo entry after the operation.
+    // Direct calls to the test peer have no dispatch epilogue.
+    EXPECT_EQ(command.output().status().undo_available(), !before_lookup);
+    EXPECT_FALSE(command.output().status().has_mode());
+    EXPECT_FALSE(command.output().status().has_activated());
+    EXPECT_FALSE(command.output().has_mode());
+    EXPECT_TRUE(peer.HasUndoContext());
+  }
+
+  commands::Command retry;
+  SetupMockForReverseConversion("次", "つぎ", converter.get());
+  SetupCommandForReverseConversion("次", retry.mutable_input());
+  ASSERT_TRUE(session.SendCommand(&retry));
+  EXPECT_EQ(GetComposition(retry), "次");
+  EXPECT_FALSE(peer.HasUndoContext());
+}
+
+TEST_F(SessionTest, ReverseConversionNeverPublishesPartialReading) {
+  MockEngine engine;
+  auto converter = CreateEngineConverterMock(&engine);
+  Session session(engine);
+  InitSessionToPrecomposition(&session);
+  const size_t limit = session.context().composer().max_length();
+  std::string reading;
+  for (size_t i = 0; i < limit; ++i) reading += "あ";
+  for (const auto& rejected :
+       std::vector<std::string>{reading + "い", "", "あ\x80"}) {
+    Segments segments;
+    auto* segment = segments.add_segment();
+    segment->set_key("字");
+    auto* candidate = segment->add_candidate();
+    candidate->key = "字";
+    candidate->value = rejected;
+    EXPECT_CALL(*converter, StartReverseConversion(_, _))
+        .WillOnce(DoAll(SetArgPointee<0>(segments), Return(true)));
+    EXPECT_CALL(*converter, StartConversion(_, _)).Times(0);
+    commands::Command command;
+    SetupCommandForReverseConversion("字", command.mutable_input());
+    ASSERT_TRUE(session.SendCommand(&command));
+    EXPECT_TRUE(command.output().consumed());
+    EXPECT_FALSE(command.output().has_preedit());
+    EXPECT_FALSE(command.output().has_result());
+    EXPECT_FALSE(command.output().has_deletion_range());
+    EXPECT_FALSE(command.output().has_command_sequence_resume_generation());
+    EXPECT_TRUE(session.context().composer().Empty());
+    EXPECT_TRUE(session.context().composer().source_text().empty());
+  }
+  // A later conversion at the exact limit must still work and Esc must
+  // restore only that conversion's source.
+  commands::Command command;
+  SetupMockForReverseConversion("次", reading, converter.get());
+  SetupCommandForReverseConversion("次", command.mutable_input());
+  ASSERT_TRUE(session.SendCommand(&command));
+  EXPECT_EQ(GetComposition(command), "次");
+  EXPECT_EQ(session.context().composer().GetLength(), limit);
+  SendKey("ESC", &session, &command);
+  SendKey("ESC", &session, &command);
+  ASSERT_TRUE(command.output().has_result());
+  EXPECT_EQ(command.output().result().value(), "次");
+}
+
 TEST_F(SessionTest, ConvertReverseFails) {
   MockEngine engine;
   std::shared_ptr<MockConverter> converter = CreateEngineConverterMock(&engine);
@@ -31623,6 +34345,37 @@ TEST_F(SessionTest, EscapeFromConvertReverse) {
   // Fixed KANJI should be output
   EXPECT_FALSE(command.output().has_preedit());
   EXPECT_RESULT(kKanjiAiueo, command);
+}
+
+TEST_F(SessionTest, RetainedReconversionDoesNotReinsertOnCancel) {
+  MockEngine engine;
+  std::shared_ptr<MockConverter> converter = CreateEngineConverterMock(&engine);
+  Session session(engine);
+  InitSessionToPrecomposition(&session);
+
+  // No-op cancellation is per edit. A subsequent legacy reverse conversion
+  // must still restore its source, including non-normalized code points.
+  for (bool retained : {true, false}) {
+    commands::Command command;
+    SetupCommandForReverseConversion("ゔ", command.mutable_input());
+    if (retained) {
+      command.mutable_input()->mutable_command()->set_reconversion_source_retained(
+          true);
+    }
+    SetupMockForReverseConversion("ゔ", "ゔ", converter.get());
+    ASSERT_TRUE(session.SendCommand(&command));
+    ASSERT_TRUE(command.output().has_preedit());
+    SendKey("ESC", &session, &command);
+    SendKey("ESC", &session, &command);
+    EXPECT_TRUE(command.output().consumed());
+    EXPECT_FALSE(command.output().has_preedit());
+    EXPECT_FALSE(command.output().has_deletion_range());
+    if (retained) {
+      EXPECT_FALSE(command.output().has_result());
+    } else {
+      EXPECT_RESULT_AND_KEY("ゔ", "ゔ", command);
+    }
+  }
 }
 
 TEST_F(SessionTest, SecondEscapeFromConvertReverse) {
@@ -32035,6 +34788,9 @@ TEST_F(SessionTest, CommandsAfterZeroQuerySuggest) {
 
   {  // Space should be inserted directly.
     Session session(engine);
+    SetCustomKeymapForSession(
+        "status\tkey\tcommand\nPrecomposition\tSpace\tInsertFullSpace\n",
+        &session);
     commands::Request request;
     commands::Command command;
     SetupZeroQuerySuggestion(&session, &request, &command, converter.get());
@@ -33471,6 +36227,251 @@ TEST_F(SessionTest, SuppressSuggestion) {
   EXPECT_TRUE(command.output().has_candidate_window());
 
 }
+
+#if defined(__linux__) && !defined(__ANDROID__) && !defined(OS_CHROMEOS)
+TEST_F(SessionTest, CandidatePrivacySurvivesUndoAndEndsOnFreshInput) {
+  MockEngine engine;
+  auto converter = CreateEngineConverterMock(&engine);
+  Session session(engine);
+  InitSessionToConversionWithAiueo(&session, converter.get());
+  SessionTestPeer peer(session);
+  commands::Command event;
+  SetSendCommandCommand(commands::SessionCommand::GET_STATUS, &event);
+  event.mutable_input()->mutable_context()->set_is_private_input(true);
+  ASSERT_TRUE(session.SendCommand(&event));
+  EXPECT_FALSE(peer.CanEditCandidateData());
+  peer.PushUndoContext();
+  peer.context_()->set_state(ImeContext::PRECOMPOSITION);
+  ASSERT_TRUE(SetSendKeyCommand("Ctrl Backspace", &event));
+  peer.ObserveCandidatePrivacy(event.input());
+  EXPECT_TRUE(peer.CanEditCandidateData());
+  peer.PopUndoContext();
+  EXPECT_FALSE(peer.CanEditCandidateData());
+  peer.context_()->set_state(ImeContext::PRECOMPOSITION);
+  ASSERT_TRUE(SetSendKeyCommand("a", &event));
+  peer.ObserveCandidatePrivacy(event.input());
+  EXPECT_TRUE(peer.CanEditCandidateData());
+}
+
+TEST_F(SessionTest, CandidatePrivacyIncludesExistingFieldType) {
+  MockEngine engine;
+  auto converter = CreateEngineConverterMock(&engine);
+  Session session(engine);
+  SessionTestPeer peer(session);
+  SwitchInputFieldType(commands::Context::NUMBER, &session);
+  commands::Command event;
+  ASSERT_TRUE(SetSendKeyCommand("a", &event));
+  peer.ObserveCandidatePrivacy(event.input());
+  peer.context_()->set_state(ImeContext::COMPOSITION);
+  SwitchInputFieldType(commands::Context::NORMAL, &session);
+  EXPECT_FALSE(peer.CanEditCandidateData());
+}
+
+TEST_F(SessionTest, SuppressionCannotCrossSessionsOrReplayAWrite) {
+  using Cmd = commands::SessionCommand;
+  MockEngine engine;
+  auto converter = CreateEngineConverterMock(&engine);
+  Session first(engine);
+  Session replay(engine);
+  commands::Command page;
+  InitSessionToConversionWithAiueo(&first, converter.get());
+  ASSERT_TRUE(first.ConvertNext(&page));
+  const auto& window = page.output().candidate_window();
+  ASSERT_GE(window.candidate_size(), 2);
+  ASSERT_TRUE(window.candidate(1).annotation().suppressible());
+  InitSessionToConversionWithAiueo(&replay, converter.get());
+  commands::Command same;
+  ASSERT_TRUE(replay.ConvertNext(&same));
+  EXPECT_NE(window.candidate_page_generation(),
+            same.output().candidate_window().candidate_page_generation());
+
+  EXPECT_CALL(*converter, AddSuppressionEntry(_, _)).Times(0);
+  EXPECT_CALL(*converter, DeleteCandidateFromHistory(_, _, _)).Times(0);
+  commands::Command cmd;
+  SetSendCommandCommand(Cmd::SUPPRESS_CANDIDATE, &cmd);
+  auto* hide = cmd.mutable_input()->mutable_command();
+  hide->set_id(window.candidate(1).id());
+  hide->set_pin_reading(window.pin_reading());
+  hide->set_text(window.candidate(1).value());
+  hide->set_candidate_page_generation(window.candidate_page_generation());
+  ASSERT_TRUE(replay.SendCommand(&cmd));
+  EXPECT_PREEDIT("アイウエオ", cmd);
+  EXPECT_FALSE(cmd.output().candidate_suppressed());
+  for (const auto* key : {"べつ", "あいうえお"}) {
+    SetSendCommandCommand(Cmd::RESTORE_SUPPRESSED_READING, &cmd);
+    cmd.mutable_input()->mutable_command()->set_pin_reading(key);
+    ASSERT_TRUE(replay.SendCommand(&cmd));
+    EXPECT_FALSE(cmd.output().candidate_suppressed());
+    EXPECT_FALSE(cmd.output().has_result());
+    EXPECT_FALSE(cmd.output().has_deletion_range());
+    if (key == window.pin_reading()) {
+      EXPECT_PREEDIT("あいうえお", cmd);
+      EXPECT_EQ(replay.context().state(), ImeContext::COMPOSITION);
+    } else {
+      EXPECT_PREEDIT("アイウエオ", cmd);
+      EXPECT_EQ(replay.context().state(), ImeContext::CONVERSION);
+    }
+  }
+}
+
+TEST_F(SessionTest, SuppressCandidateRequiresCurrentPublicConversion) {
+  using Cmd = commands::SessionCommand;
+  for (const std::string mode : {"ordinary", "probe", "write failure",
+                                 "no page", "revisited", "no id", "wrong id",
+                                 "wrong text", "wrong reading", "private",
+                                 "number", "incognito", "extra input"}) {
+    SCOPED_TRACE(mode);
+    MockEngine engine;
+    auto converter = CreateEngineConverterMock(&engine);
+    Session session(engine);
+    InitSessionToConversionWithAiueo(&session, converter.get());
+    commands::Command page;
+    ASSERT_TRUE(session.ConvertNext(&page));
+    const auto& window = page.output().candidate_window();
+    ASSERT_GT(window.candidate_page_generation(), 0);
+    ASSERT_EQ(window.pin_reading(), "あいうえお");
+    ASSERT_GE(window.candidate_size(), 2);
+    const auto& row = window.candidate(1);
+    ASSERT_EQ(row.value(), "アイウエオ");
+    ASSERT_TRUE(row.pin_eligible());
+    ASSERT_TRUE(row.annotation().suppressible());
+
+    commands::Command cmd;
+    SetSendCommandCommand(Cmd::SUPPRESS_CANDIDATE, &cmd);
+    auto* input = cmd.mutable_input();
+    auto* action = input->mutable_command();
+    action->set_id(row.id());
+    action->set_text(row.value());
+    action->set_pin_reading(window.pin_reading());
+    action->set_candidate_page_generation(window.candidate_page_generation());
+    if (mode == "probe") {
+      commands::Command probe;
+      ASSERT_TRUE(SetSendKeyCommand("Ctrl Delete", &probe));
+      probe.mutable_input()->set_type(commands::Input::TEST_SEND_KEY);
+      ASSERT_TRUE(session.TestSendKey(&probe));
+      EXPECT_FALSE(
+          probe.output().candidate_window().has_candidate_page_generation());
+    }
+    if (mode == "revisited") {
+      commands::Command other;
+      ASSERT_TRUE(session.ConvertPrev(&other));
+      other.Clear();
+      ASSERT_TRUE(session.ConvertNext(&other));
+      const auto& again = other.output().candidate_window();
+      ASSERT_GE(again.candidate_size(), 2);
+      ASSERT_EQ(again.candidate(1).id(), row.id());
+      ASSERT_EQ(again.candidate(1).value(), row.value());
+      ASSERT_NE(again.candidate_page_generation(),
+                window.candidate_page_generation());
+    }
+    if (mode == "no page") action->clear_candidate_page_generation();
+    if (mode == "no id") action->clear_id();
+    if (mode == "wrong id") action->set_id(window.candidate(0).id());
+    if (mode == "wrong text") action->set_text("表示");
+    if (mode == "wrong reading") action->set_pin_reading("べつ");
+    if (mode == "extra input") action->add_composition_events();
+    if (mode == "private") input->mutable_context()->set_is_private_input(true);
+    if (mode == "number") {
+      input->mutable_context()->set_input_field_type(commands::Context::NUMBER);
+    }
+    if (mode == "incognito") input->mutable_config()->set_incognito_mode(true);
+    const bool saved = mode == "ordinary" || mode == "probe";
+    EXPECT_CALL(*converter, DeleteCandidateFromHistory(_, _, _)).Times(0);
+    if (saved || mode == "write failure") {
+      EXPECT_CALL(*converter, AddSuppressionEntry("あいうえお", "アイウエオ"))
+          .WillOnce(Return(saved));
+    } else {
+      EXPECT_CALL(*converter, AddSuppressionEntry(_, _)).Times(0);
+    }
+    ASSERT_TRUE(session.SendCommand(&cmd));
+    EXPECT_EQ(cmd.output().candidate_suppressed(), saved);
+    EXPECT_TRUE(cmd.output().consumed());
+    EXPECT_FALSE(cmd.output().has_result());
+    EXPECT_FALSE(cmd.output().has_deletion_range());
+    if (saved) {
+      EXPECT_EQ(session.context().state(), ImeContext::COMPOSITION);
+      EXPECT_PREEDIT("あいうえお", cmd);
+    } else {
+      EXPECT_EQ(session.context().state(), ImeContext::CONVERSION);
+      EXPECT_PREEDIT("アイウエオ", cmd);
+    }
+    if (mode == "private" || mode == "number" || mode == "incognito") {
+      EXPECT_FALSE(
+          cmd.output().candidate_window().has_candidate_page_generation());
+    }
+  }
+}
+
+TEST_F(SessionTest, CandidateEditsRespectPrivateComposition) {
+  for (const std::string mode : {"ordinary", "probe", "private", "number",
+                                 "local", "config", "request", "notification"}) {
+    SCOPED_TRACE(mode);
+    MockEngine engine;
+    auto converter = CreateEngineConverterMock(&engine);
+    Session session(engine);
+    SetCustomKeymapForSession(
+        "status\tkey\tcommand\n"
+        "Conversion\tCtrl Delete\tDeleteSelectedCandidate\n",
+        &session);
+    InitSessionToConversionWithAiueo(&session, converter.get());
+    commands::Command cmd;
+    if (mode == "config") {
+      const auto cfg = session.context().GetConfig();
+      auto restricted = cfg;
+      restricted.set_incognito_mode(true);
+      session.SetConfig(restricted);
+      session.SetConfig(cfg);
+    } else if (mode == "request") {
+      const auto request = session.context().GetRequest();
+      auto restricted = request;
+      restricted.set_is_incognito_mode(true);
+      session.SetRequest(restricted);
+      session.SetRequest(request);
+    } else if (mode == "notification") {
+      SetSendCommandCommand(commands::SessionCommand::GET_STATUS, &cmd);
+      cmd.mutable_input()->mutable_context()->set_is_private_input(true);
+      ASSERT_TRUE(session.SendCommand(&cmd));
+    } else if (mode == "probe") {
+      ASSERT_TRUE(SetSendKeyCommand("Ctrl Delete", &cmd));
+      cmd.mutable_input()->set_type(commands::Input::TEST_SEND_KEY);
+      cmd.mutable_input()->mutable_context()->set_is_private_input(true);
+      ASSERT_TRUE(session.TestSendKey(&cmd));
+    }
+    ASSERT_TRUE(SetSendKeyCommand("Ctrl Delete", &cmd));
+    auto* input = cmd.mutable_input();
+    if (mode == "private") input->mutable_context()->set_is_private_input(true);
+    if (mode == "local") input->mutable_config()->set_incognito_mode(true);
+    if (mode == "number") {
+      input->mutable_context()->set_input_field_type(commands::Context::NUMBER);
+    }
+    const bool allowed = mode == "ordinary" || mode == "probe";
+    EXPECT_CALL(*converter, AddSuppressionEntry(_, _)).Times(allowed ? 1 : 0);
+    EXPECT_CALL(*converter, DeleteCandidateFromHistory(_, _, _)).Times(0);
+    ASSERT_TRUE(session.SendKey(&cmd));
+    EXPECT_TRUE(cmd.output().consumed());
+    EXPECT_FALSE(cmd.output().has_result());
+    EXPECT_FALSE(cmd.output().has_deletion_range());
+    if (allowed) continue;
+    EXPECT_EQ(session.context().state(), ImeContext::CONVERSION);
+    // A context-free repeat must not write after a restricted event.
+    ASSERT_TRUE(SendKey("Ctrl Delete", &session, &cmd));
+    EXPECT_EQ(session.context().state(), ImeContext::CONVERSION);
+    commands::Output ui;
+    auto* window = ui.mutable_candidate_window();
+    window->set_category(commands::CONVERSION);
+    window->set_pin_reading("あいうえお");
+    window->set_focused_index(0);
+    window->mutable_footer()->set_label("Ctrl+Delで候補非表示");
+    auto* row = window->add_candidate();
+    row->set_index(0);
+    row->mutable_annotation()->set_suppressible(true);
+    SessionTestPeer(session).MaybeUpdateCandidateActionFooter(&ui);
+    EXPECT_FALSE(row->annotation().suppressible());
+    EXPECT_TRUE(window->pin_reading().empty());
+    EXPECT_TRUE(window->footer().label().empty());
+  }
+}
+#endif
 
 TEST_F(SessionTest, CandidateActionFooterUsesCompactConfiguredKeyNames) {
   MockEngine engine;
@@ -35517,8 +38518,172 @@ void ZenzV12RunWorkerResponse(Session* session, SessionTestPeer* peer,
 }
 }  // namespace
 
+TEST_F(SessionTest, ExpiredZenzPollIgnoresAnAlreadyReturnedCorrection) {
+  MockEngine engine;
+  auto converter = CreateEngineConverterMock(&engine);
+  Session session(engine);
+  SessionTestPeer peer(session);
+  InitSessionToPrecomposition(&session);
+  config::Config cfg;
+  config::ConfigHandler::GetDefaultConfig(&cfg);
+  cfg.set_use_live_conversion(false);
+  cfg.set_use_zenz_live_correction(true);
+  cfg.set_zenz_live_correction_min_key_length(2);
+  cfg.set_zenz_live_correction_delay_msec(0);
+  cfg.set_defer_live_conversion_display_until_zenz_result(false);
+  cfg.set_use_zenz_feedback_reuse(false);
+  cfg.set_live_conversion_min_key_length(2);
+  session.SetConfig(cfg);
+  auto state = std::make_shared<ZenzNameProxyTransportState>();
+  peer.zenz_live_corrector_() = std::make_unique<ZenzLiveCorrector>(
+      std::make_unique<ZenzNameProxySingleReplyClient>(state, "開いた"));
+  commands::Command cmd;
+  InsertCharacterString("あいた", "ait", &session, &cmd);
+  Segments segments;
+  auto* segment = segments.add_segment();
+  segment->set_key("あいた");
+  AddCandidate("あいた", "空いた", segment);
+  EXPECT_CALL(*converter, StartConversion(_, _))
+      .WillOnce(DoAll(SetArgPointee<1>(segments), Return(true)));
+  cfg.set_use_live_conversion(true);
+  session.SetConfig(cfg);
+  cmd.Clear();
+  ASSERT_TRUE(peer.MaybeStartLiveConversion(&cmd));
+  ASSERT_TRUE(cmd.output().has_callback());
+  EXPECT_PREEDIT("空いた", cmd);
+  const auto callback = cmd.output().callback().session_command();
+  ZenzNameProxyWaitForWorker(state.get());
+  ASSERT_EQ(state->calls.load(), 1);
+  // The session was descheduled past its poll window. Do not accept an
+  // expired reply just because a worker finished while it was asleep.
+  peer.pending_zenz_live_().submitted_at -= std::chrono::seconds(3);
+  ASSERT_TRUE(ZenzNameProxySendSessionCallback(&session, callback, &cmd));
+  EXPECT_FALSE(peer.pending_zenz_live_().pending);
+  EXPECT_FALSE(cmd.output().has_callback());
+  EXPECT_FALSE(cmd.output().has_result());
+  EXPECT_FALSE(cmd.output().zenz_live_correction_applied());
+  EXPECT_EQ(cmd.output().zenz_live_correction_debug(), "zenz_async_timeout");
+  EXPECT_PREEDIT("空いた", cmd);
+}
+
+TEST_F(SessionTest, StrictReadingMismatchOffersOnlyManualNativeChoices) {
+  enum class Action {
+    kManual, kBypass, kAuto, kMissing, kSuppressed, kPrivate, kIncognito,
+    kReverseFailure, kTurnStrictOff, kTurnStrictOn,
+  };
+  for (const auto action : {Action::kManual, Action::kBypass, Action::kAuto,
+                            Action::kMissing, Action::kSuppressed, Action::kPrivate,
+                            Action::kIncognito, Action::kReverseFailure,
+                            Action::kTurnStrictOff, Action::kTurnStrictOn}) {
+    SCOPED_TRACE(static_cast<int>(action));
+    MockEngine engine;
+    auto converter = CreateEngineConverterMock(&engine);
+    Session session(engine);
+    SessionTestPeer peer(session);
+    InitSessionToPrecomposition(&session);
+    config::Config config;
+    config::ConfigHandler::GetDefaultConfig(&config);
+    config.set_use_live_conversion(false);
+    config.set_use_zenz_live_correction(true);
+    config.set_live_conversion_min_key_length(2);
+    config.set_zenz_live_correction_min_key_length(2);
+    config.set_live_conversion_delay_msec(0);
+    config.set_zenz_live_correction_delay_msec(1000);
+    config.set_use_zenz_strict_reading_preservation(
+        action != Action::kTurnStrictOn);
+    config.set_incognito_mode(action == Action::kIncognito);
+    config.set_use_zenz_synthetic_candidate(true);
+    config.set_use_nagamochi_history(false);
+    config.set_use_nagamochi_reference_text(false);
+    config.set_session_keymap(config::Config::CUSTOM);
+    config.set_custom_keymap_table(
+        "status\tkey\tcommand\n"
+        "Composition\tShift Space\tForceZenzLiveCorrection\n"
+        "Composition\tCtrl Space\tForceZenzLiveCorrectionWithoutFeedback\n");
+    session.SetConfig(config);
+    session.SetKeyMapManager(std::make_shared<keymap::KeyMapManager>(config));
+    auto state = std::make_shared<ZenzNameProxyTransportState>();
+    peer.zenz_live_corrector_() = std::make_unique<ZenzLiveCorrector>(
+        std::make_unique<ZenzNameProxySingleReplyClient>(state, "開いた"));
+    commands::Command command;
+    InsertCharacterString("あいた", "ait", &session, &command);
+    Segments segments;
+    Segment* segment = segments.add_segment();
+    segment->set_key("あいた");
+    AddCandidate("あいた", "空いた", segment);
+    AddCandidate("あいた", action == Action::kMissing ? "会いた" : "開いた",
+                 segment);
+    EXPECT_CALL(*converter, StartConversion(_, _))
+        .WillOnce(DoAll(SetArgPointee<1>(segments), Return(true)));
+    if (action == Action::kAuto) {
+      config.set_use_live_conversion(true);
+      session.SetConfig(config);
+      command.Clear();
+      ASSERT_TRUE(peer.MaybeStartLiveConversion(&command));
+    } else {
+      ASSERT_TRUE(SetSendKeyCommand(
+          action == Action::kBypass ? "Ctrl Space" : "Shift Space", &command));
+      if (action == Action::kSuppressed) {
+        command.mutable_input()->mutable_context()->set_suppress_suggestion(true);
+      }
+      ASSERT_TRUE(session.SendKey(&command));
+    }
+    ASSERT_TRUE(peer.pending_zenz_live_().pending);
+    ASSERT_EQ(peer.pending_zenz_live_().bypass_automatic_feedback,
+              action == Action::kBypass);
+    if (action == Action::kTurnStrictOn || action == Action::kTurnStrictOff) {
+      config.set_use_zenz_strict_reading_preservation(
+          action == Action::kTurnStrictOn);
+      session.SetConfig(config);
+      ASSERT_TRUE(peer.pending_zenz_live_().pending);
+    }
+    if (action == Action::kReverseFailure) {
+      EXPECT_CALL(*converter, StartReverseConversion(_, "開いた"))
+          .WillOnce(Return(false));
+    } else {
+      ExpectZenzReverseReading(converter.get(), "開いた", "ひらいた");
+      ExpectZenzReverseReading(converter.get(), "あいた", "あいた");
+    }
+    ZenzLiveResponse response;
+    response.ok = true;
+    response.value = "開いた";
+    command.Clear();
+    if (action == Action::kPrivate) {
+      command.mutable_input()->mutable_context()->set_is_private_input(true);
+    }
+    ASSERT_TRUE(peer.ApplyZenzLiveCorrectionResult(response, &command));
+    EXPECT_PREEDIT("空いた", command);
+    EXPECT_FALSE(command.output().has_result());
+    EXPECT_FALSE(command.output().zenz_live_correction_applied());
+    EXPECT_FALSE(peer.pending_zenz_live_().pending);
+    EXPECT_FALSE(peer.pending_zenz_feedback_().pending);
+    EXPECT_EQ(command.output().zenz_live_correction_debug(),
+              action == Action::kReverseFailure ? "reading_unavailable"
+                                                : "reading_mismatch");
+    if (action != Action::kManual && action != Action::kBypass &&
+        action != Action::kTurnStrictOn && action != Action::kTurnStrictOff) {
+      EXPECT_FALSE(command.output().has_candidate_window());
+      continue;
+    }
+    EXPECT_FALSE(command.output().live_conversion());
+    auto& window = command.output().candidate_window();
+    ASSERT_GE(window.candidate_size(), 2);
+    EXPECT_EQ(window.category(), commands::CONVERSION);
+    EXPECT_EQ(window.focused_index(), 0);
+    EXPECT_EQ(window.candidate(0).value(), "空いた");
+    ASSERT_EQ(window.candidate(1).value(), "開いた");
+    const int native_id = window.candidate(1).id();
+    SetSendCommandCommand(commands::SessionCommand::SELECT_CANDIDATE, &command);
+    command.mutable_input()->mutable_command()->set_id(native_id);
+    ASSERT_TRUE(session.SendCommand(&command));
+    EXPECT_PREEDIT("開いた", command);
+    EXPECT_FALSE(command.output().zenz_live_correction_applied());
+    EXPECT_FALSE(peer.pending_zenz_feedback_().pending);
+  }
+}
+
 #if defined(_WIN32) || (defined(__APPLE__) && TARGET_OS_OSX) || \
-    defined(MOZC_TEST_NAGAMOCHI)
+    defined(MOZC_TEST_NAGAMOCHI) || defined(MOZKEY_LINUX_NAGAMOCHI)
 TEST_F(SessionTest, NagamochiAutomaticRespectsSelectedContextualHistory) {
   using RC = converter::RankingConstraint;
   for (const bool enabled : {false, true}) {

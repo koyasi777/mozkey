@@ -172,7 +172,8 @@ TEST_F(ExternalDictionaryConverterE2ETest, AtomicReplacementAndDisable) {
   EXPECT_TRUE(manager_->LookupExact("ぐうぐる").empty());
 }
 
-#if defined(_WIN32) || defined(__APPLE__)
+#if defined(_WIN32) || defined(__APPLE__) || \
+    (defined(__linux__) && !defined(__ANDROID__) && !defined(OS_CHROMEOS))
 class LexiconFileTest : public testing::TestWithTempUserProfile {
  protected:
   void SetUp() override {

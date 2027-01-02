@@ -58,7 +58,7 @@ bool ExternalDictionaryRewriter::Rewrite(
 
   Segment* segment = segments->mutable_conversion_segment(0);
   const auto snapshot = manager_->GetSnapshot();
-  if (snapshot->entries.empty()) return false;
+  if (snapshot->entries().empty()) return false;
 
   // Raw Roman input is an additional lookup key, never a segment key.
   // Only use it when the composer still describes this entire conversion.
@@ -78,11 +78,11 @@ bool ExternalDictionaryRewriter::Rewrite(
       raw_key.clear();
     }
   }
-  const auto found = snapshot->entries.find(full_key);
-  const auto raw_found = raw_key.empty() ? snapshot->entries.end()
-                                        : snapshot->entries.find(raw_key);
+  const auto found = snapshot->entries().find(full_key);
+  const auto raw_found = raw_key.empty() ? snapshot->entries().end()
+                                        : snapshot->entries().find(raw_key);
   const auto prefix_values = snapshot->LookupPrefix(full_key, raw_key);
-  if (found == snapshot->entries.end() && raw_found == snapshot->entries.end() &&
+  if (found == snapshot->entries().end() && raw_found == snapshot->entries().end() &&
       prefix_values.empty()) {
     return false;
   }
@@ -140,7 +140,7 @@ bool ExternalDictionaryRewriter::Rewrite(
   // all prefix matches. The insertion helper deduplicates candidate surfaces.
   constexpr size_t kMaxExactCandidates = 64;
   const auto insert_exact = [&](const auto& matches) {
-    if (matches == snapshot->entries.end()) return;
+    if (matches == snapshot->entries().end()) return;
     for (const std::string& value : matches->second) {
       if (insertion_index - 1 == kMaxExactCandidates) return;
       insert(value, false);

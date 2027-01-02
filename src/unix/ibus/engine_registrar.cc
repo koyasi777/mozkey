@@ -50,11 +50,59 @@ struct IBusMozcEngine {
 
 IBusEngineClass* g_parent_class = nullptr;
 
+// IBus may park a globally enabled engine on a synthetic context between
+// clients. The documented "fake" client means no text input is possible.
+// That context advertises surrounding-text support too. Its requests could
+// otherwise be delivered to whichever input field receives the engine next.
+void OnFocusInId(IBusEngine* engine, const gchar* path, const gchar* client,
+                 gpointer) {
+  using Kind = EngineInterface::FocusKind;
+  Kind kind = Kind::kAnonymous;
+  if (client && *client && path && *path) {
+    kind = Kind::kInput;
+    if (g_str_equal(client, "fake")) {
+      kind = Kind::kBackground;
+    } else if (g_str_equal(client, "wayland")) {
+      // The IBus Wayland transport advertises surrounding text but lacks a
+      // delete-surrounding-text handler and can omit field privacy hints.
+      // This identifier can only reduce authority, never grant it.
+      kind = Kind::kSelectionOnly;
+    }
+  }
+  IbusEngineWrapper wrapper(engine);
+  g_engine->FocusIn(&wrapper, kind);
+}
+
+void OnFocusOutId(IBusEngine* engine, const gchar*, gpointer) {
+  IbusEngineWrapper wrapper(engine);
+  g_engine->FocusOut(&wrapper);
+}
+
 GObject* IBusMozcEngineClassConstructor(
     GType type, uint n_construct_properties,
     GObjectConstructParam* construct_properties) {
-  return G_OBJECT_CLASS(g_parent_class)
-      ->constructor(type, n_construct_properties, construct_properties);
+  // The default IBus factory constructs registered types itself. Enable the
+  // construct-only property where libibus provides both corresponding signals.
+  // Older daemons can still use the original FocusIn/FocusOut callbacks.
+  bool with_id = false;
+  for (uint i = 0; i < n_construct_properties; ++i) {
+    auto& param = construct_properties[i];
+    if (g_str_equal(g_param_spec_get_name(param.pspec), "has-focus-id") &&
+        g_signal_lookup("focus-in-id", type) &&
+        g_signal_lookup("focus-out-id", type)) {
+      g_value_set_boolean(param.value, TRUE);
+      with_id = true;
+      break;
+    }
+  }
+  GObject* object = G_OBJECT_CLASS(g_parent_class)
+                        ->constructor(type, n_construct_properties,
+                                      construct_properties);
+  if (object && with_id) {
+    g_signal_connect(object, "focus-in-id", G_CALLBACK(OnFocusInId), nullptr);
+    g_signal_connect(object, "focus-out-id", G_CALLBACK(OnFocusOutId), nullptr);
+  }
+  return object;
 }
 
 void IBusMozcEngineClassDestroy(IBusObject* engine) {
@@ -105,7 +153,7 @@ GType RegisterEngine(EngineInterface* engine) {
 bool EngineRegistrar::Register(IBusEngineClass* engine_class) {
   DCHECK(g_engine) << "engine is no registered";
 
-  engine_class->cursor_down = CursorDown;
+  engine_class->set_surrounding_text = SetSurroundingText;
   engine_class->candidate_clicked = CandidateClicked;
   engine_class->cursor_down = CursorDown;
   engine_class->cursor_up = CursorUp;
@@ -129,7 +177,7 @@ bool EngineRegistrar::Register(IBusEngineClass* engine_class) {
 EngineInterface* EngineRegistrar::Unregister(IBusEngineClass* engine_class) {
   DCHECK(g_engine) << "engine is not registered";
 
-  engine_class->cursor_down = nullptr;
+  engine_class->set_surrounding_text = nullptr;
   engine_class->candidate_clicked = nullptr;
   engine_class->cursor_down = nullptr;
   engine_class->cursor_up = nullptr;
@@ -181,7 +229,7 @@ void EngineRegistrar::Enable(IBusEngine* engine) {
 
 void EngineRegistrar::FocusIn(IBusEngine* engine) {
   IbusEngineWrapper engine_wrapper(engine);
-  g_engine->FocusIn(&engine_wrapper);
+  g_engine->FocusIn(&engine_wrapper, EngineInterface::FocusKind::kAnonymous);
 }
 
 void EngineRegistrar::FocusOut(IBusEngine* engine) {
@@ -239,6 +287,12 @@ void EngineRegistrar::SetCursorLocation(IBusEngine* engine, gint x, gint y,
                                         gint w, gint h) {
   IbusEngineWrapper engine_wrapper(engine);
   g_engine->SetCursorLocation(&engine_wrapper, x, y, w, h);
+}
+
+void EngineRegistrar::SetSurroundingText(IBusEngine* engine, IBusText* text,
+                                          guint cursor, guint anchor) {
+  IbusEngineWrapper wrapper(engine);
+  g_engine->SetSurroundingText(&wrapper, text, cursor, anchor);
 }
 
 void EngineRegistrar::SetContentType(IBusEngine* engine, guint purpose,

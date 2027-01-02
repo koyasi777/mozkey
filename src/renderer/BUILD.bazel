@@ -277,6 +277,8 @@ mozc_cc_library(
         "//gui/config_dialog:__pkg__",
         "//mac:__pkg__",
         "//renderer:__subpackages__",
+        "//unix/common:__pkg__",
+        "//unix/ibus:__pkg__",
         "//win32:__subpackages__",
     ],
     deps = [

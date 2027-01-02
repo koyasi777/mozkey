@@ -30,6 +30,34 @@ TEST(NagamochiHistoryTest, StageTwoQueryOmitsAbsentContext) {
                 "\uEE00ナマエ\uEE01");
 }
 
+TEST(NagamochiHistoryTest, ContextLimitDoesNotSplitTextUnits) {
+  for (const std::string unit : {"か\u3099", "は\u309A", "ｶﾞ", "ﾊﾟ",
+                                 "神\U000E0100", "葛\uFE00", "🇯🇵", "👩‍💻"}) {
+    SCOPED_TRACE(unit);
+    const std::string inner = FillBytes(39 * 3);
+    const auto query = NagamochiHistory::Query(
+        "あう", "先" + unit + inner, inner + unit + "後");
+    EXPECT_EQ(query, "\uEE02" + inner + "\uEE07" + inner + "\uEE00アウ\uEE01");
+  }
+  const std::string inner = FillBytes(38 * 3);
+  EXPECT_EQ(NagamochiHistory::Query("あう", "先ｶﾞ" + inner, inner + "か\u3099後"),
+            "\uEE02ｶﾞ" + inner + "\uEE07" + inner + "か\u3099\uEE00アウ\uEE01");
+}
+
+TEST(NagamochiHistoryTest, OmitsEmptyContextWithoutLosingHistoryOrReference) {
+  std::string unit = "か";
+  for (int i = 0; i < 40; ++i) unit += "\u3099";
+  const auto query = NagamochiHistory::Query("あう", unit, unit);
+  EXPECT_EQ(query, "\uEE00アウ\uEE01");
+  NagamochiHistory h;
+  ASSERT_NE(h.Record("前の確定"), 0);
+  EXPECT_EQ(h.WithHistory(query, {}, {}, {}, nullptr, "参考"),
+            std::string("前の確定") + '\0' + "\uEE04参考" + query);
+  // A disallowed marker beyond the budget still invalidates the whole side.
+  EXPECT_EQ(NagamochiHistory::Query("あう", "\uEE00" + unit + "後",
+                                  "先" + unit + "\uEE01"), query);
+}
+
 TEST(NagamochiHistoryTest, ReferenceFollowsEosAndPrecedesBothContexts) {
   const auto query = NagamochiHistory::Query("あう", "また", "日");
   const std::string eos(1, '\0');
@@ -317,6 +345,13 @@ TEST(NagamochiHistoryTest, TailKeepsGraphemesAndOriginalPrivacy) {
   EXPECT_TRUE(h.empty());
   ASSERT_NE(h.Record("先頭" + tail + "字ab"), 0);
   EXPECT_EQ(h.WithHistory(query), tail + "字ab" + eos + query);
+}
+
+TEST(NagamochiHistoryTest, TrimmedHistoryStillSkipsIsolatedTrailingJamo) {
+  NagamochiHistory history;
+  const auto suffix = FillBytes(nagamochi::kMaxRecordBytes - 7);
+  ASSERT_NE(history.Record("前\u11A8\u1161" + suffix), 0);
+  EXPECT_EQ(history.WithHistory("q"), suffix + '\0' + "q");
 }
 
 TEST(NagamochiHistoryTest, TailKeepsWholeUnitsAtEveryByteBoundary) {

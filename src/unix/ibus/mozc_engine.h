@@ -32,12 +32,17 @@
 
 #include <cstdint>
 #include <memory>
+#include <optional>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "absl/container/flat_hash_map.h"
 #include "protocol/commands.pb.h"
 #include "protocol/config.pb.h"
+#include "renderer/renderer_interface.h"
+#include "unix/common/output_util.h"
+#include "unix/common/surrounding_text.h"
 #include "unix/ibus/candidate_window_handler.h"
 #include "unix/ibus/delayed_command_scheduler.h"
 #include "unix/ibus/engine_interface.h"
@@ -79,7 +84,7 @@ class MozcEngine : public EngineInterface {
   void CursorUp(IbusEngineWrapper* engine) override;
   void Disable(IbusEngineWrapper* engine) override;
   void Enable(IbusEngineWrapper* engine) override;
-  void FocusIn(IbusEngineWrapper* engine) override;
+  void FocusIn(IbusEngineWrapper* engine, FocusKind kind) override;
   void FocusOut(IbusEngineWrapper* engine) override;
   void PageDown(IbusEngineWrapper* engine) override;
   void PageUp(IbusEngineWrapper* engine) override;
@@ -95,40 +100,103 @@ class MozcEngine : public EngineInterface {
   void SetCapabilities(IbusEngineWrapper* engine, uint capabilities) override;
   void SetCursorLocation(IbusEngineWrapper* engine, int x, int y, int w,
                          int h) override;
+  void SetSurroundingText(IbusEngineWrapper* engine, IBusText* text,
+                          uint cursor, uint anchor) override;
   void SetContentType(IbusEngineWrapper* engine, uint purpose,
                       uint hints) override;
 
  private:
+  MozcEngine(std::unique_ptr<client::ClientInterface> client,
+             std::optional<std::string_view> config_data,
+             std::unique_ptr<renderer::RendererInterface> candidate_renderer);
+
+  bool IsActive(IbusEngineWrapper* engine);
+  void Activate(IbusEngineWrapper* engine,
+                FocusKind kind = FocusKind::kAnonymous);
+  bool HasInputFocus() const;
+  bool CanObserveSelection() const;
+  bool SuppressSpaceFallback() const {
+    return reconversion_only_ || has_selection_;
+  }
+  bool IsPrivateField() const;
+  void RevokeEditAuthority();
+  bool IsPrivate() const;
+  bool RestrictComposition(IbusEngineWrapper* engine);
+  void FinishRestriction(IbusEngineWrapper* engine);
+  // An interruption in the same field can leave a confirmation pending
+  // after all permission to read or edit the document has been revoked.
+  enum class ResetKind { kExplicit, kInterruption };
+  void InvalidateSession(IbusEngineWrapper* engine,
+                         ResetKind kind = ResetKind::kInterruption);
+  // False if a nested event took ownership. Transport failure of the
+  // current reset is recorded independently in reset_pending_.
+  bool SendControlCommand(const commands::SessionCommand& command,
+                          commands::Output* output);
+  bool ResetSession(IbusEngineWrapper* engine,
+                    ResetKind kind = ResetKind::kExplicit);
+  void RefusePanelReconversion(IbusEngineWrapper* engine);
+  void ObserveConfirmationCaret(IbusEngineWrapper* engine, bool valid);
+  bool IsExplicitPanelRequest(const commands::Output& output) const;
+  bool CanUseSurroundingText() const;
+  bool VerticalWriting() const;
+  void RefreshWritingDirection(IbusEngineWrapper* engine);
+  void ScheduleSurroundingRequest(IbusEngineWrapper* engine);
+  void RequestSurroundingText(IbusEngineWrapper* engine);
+  commands::Context MakeCommandContext() const;
+  void RetireCandidatePage(IbusEngineWrapper* engine);
+  void SendAndApply(IbusEngineWrapper* engine,
+                    const commands::SessionCommand& command, EditTarget target,
+                    std::optional<uint64_t> candidate_target = std::nullopt);
+  struct ReplyScope {
+    uint64_t generation;
+    uint64_t notification;
+    std::optional<uint64_t> confirmation = std::nullopt;
+  };
+  ReplyScope KeyReplyScope() const;
+  bool CanApplyReply(IbusEngineWrapper* engine, ReplyScope scope,
+                     EditTarget target,
+                     const commands::Output& output);
+  void RendererCandidateClicked(IbusEngineWrapper* engine, uint index);
+  bool CanSubmitSuggestion(IbusEngineWrapper* engine);
+  void SendCandidateCommand(IbusEngineWrapper* engine,
+                            commands::SessionCommand::CommandType type,
+                            std::optional<int32_t> id = std::nullopt);
+  bool TryReconversion(IbusEngineWrapper* engine,
+                       const commands::Output& output);
+
   // Updates the preedit text and the candidate window and inserts result
   // based on the content of |output|.
-  bool UpdateAll(IbusEngineWrapper* engine, const commands::Output& output);
+  bool UpdateAll(IbusEngineWrapper* engine, const commands::Output& output,
+                 unix_frontend::EditOrigin origin =
+                     unix_frontend::EditOrigin::kOrdinary,
+                 std::optional<EditTarget> sequence_target = std::nullopt);
+  // Routes candidate rows to the renderer or the IBus panel. The auxiliary
+  // text is always owned by IBus, including when the renderer is in use.
+  void UpdateCandidates(IbusEngineWrapper* engine,
+                        const commands::Output& output);
   // Inserts a result text based on the content of |output|.
-  bool UpdateResult(IbusEngineWrapper* engine,
-                    const commands::Output& output) const;
+  bool UpdateResult(IbusEngineWrapper* engine, const commands::Output& output);
   // Updates |unique_candidate_ids_|.
-  bool UpdateCandidateIDMapping(const commands::Output& output);
+  void UpdateCandidateIDMapping(const commands::Output& output);
   // Updates the deletion range message based on the content of |output|.
   bool UpdateDeletionRange(IbusEngineWrapper* engine,
                            const commands::Output& output);
 
   // Updates the callback message based on the content of |output|.
   bool ExecuteCallback(IbusEngineWrapper* engine,
-                       const commands::Output& output);
+                       const commands::Output& output, EditTarget target);
 
   // Launches Mozc tool with appropriate arguments.
   bool LaunchTool(const commands::Output& output) const;
 
-  // Updates internal preedit_method (Roman/Kana) state
-  void UpdatePreeditMethod();
+  void RefreshConfig(IbusEngineWrapper* engine);
+  void ShowMode(IbusEngineWrapper* engine);
+  unix_frontend::ModeIndicator mode_indicator_;
 
   // Calls SyncData command. if |force| is false, SyncData is called
   // at an appropriate timing to reduce IPC calls. if |force| is true,
   // always calls SyncData.
   void SyncData(bool force);
-
-  // Reverts internal state of mozc_server by sending SessionCommand::REVERT IPC
-  // message, then hides a preedit string and the candidate window.
-  void RevertSession(IbusEngineWrapper* engine);
 
   CandidateWindowHandlerInterface* GetCandidateWindowHandler(
       IbusEngineWrapper* engine);
@@ -146,10 +214,70 @@ class MozcEngine : public EngineInterface {
   // TODO(nona): Introduce CandidateWindowHandlerManager to avoid direct access.
   CandidateWindowHandler mozc_candidate_window_handler_;
   IBusCandidateWindowHandler ibus_candidate_window_handler_;
-  config::Config::PreeditMethod preedit_method_;
+  bool japanese_layout_ = true;
+  config::Config::YenSignCharacter yen_ = config::Config::YEN_SIGN;
+  bool kana_by_position_ = false;
+  bool show_reading_ = false;
+  bool ruby_window_ = false;
+  unix_frontend::CandidatePreview preview_;
+  bool panel_reconversion_ = false;
+  bool reconversion_only_ = false;
+  unix_frontend::ReconversionNotice reconversion_notice_;
+  // An explicit binding is known only when its first reply arrives. A
+  // same-field interruption can preserve the right to show a refusal,
+  // never the permission to apply that reply or edit a selection.
+  uint64_t confirmation_scope_ = 0;
+  config::Config::LinuxPreeditPlacement preedit_mode_ =
+      config::Config::LINUX_PREEDIT_INLINE;
+  // Ownership starts with the request, before reverse-conversion IPC.
+  // Ordinary candidate keys do not change the origin of a panel reading.
+  std::optional<unix_frontend::EditOrigin> panel_preedit_;
+  bool japanese_labels_ = false;
+  unix_frontend::ConversionIndicator indicator_;
+  config::Config::LinuxCandidateMenuKey menu_key_ =
+      config::Config::MENU_KEY_ONLY;
+  // A missing profile cannot grant document access. Keep the toolkit
+  // privacy state independent so capability transitions remain observable.
+  bool profile_private_ = true;
+  bool last_used_renderer_ = false;
 
   // Unique IDs of candidates that are currently shown.
-  std::vector<int32_t> unique_candidate_ids_;
+  std::vector<std::optional<int32_t>> unique_candidate_ids_;
+  std::optional<int32_t> next_id_;
+  std::optional<int32_t> previous_id_;
+
+  // IBus can reuse a single engine across multiple application fields.
+  int32_t revision_ = 0;
+  // Invalidate pending replies on reset or on a nested update. Unlike the
+  // field revision, this also changes within one composition.
+  uint64_t generation_ = 0;
+  uint purpose_ = IBUS_INPUT_PURPOSE_FREE_FORM;
+  uint hints_ = IBUS_INPUT_HINT_NONE;
+  bool reset_pending_ = false;
+  // A public hint cannot make a reading that crossed PRIVATE public again.
+  bool restricted_composition_ = false;
+  bool updating_ = false;
+  // A subscription belongs to the input client, not to the engine or to a
+  // conversion. It never constitutes a snapshot or grants text access.
+  FocusKind focus_kind_ = FocusKind::kAnonymous;
+  struct FocusRequest;
+  std::shared_ptr<FocusRequest> focus_request_;
+  bool subscription_due_ = false;
+  std::optional<unix_frontend::SurroundingText> surrounding_;
+  unix_frontend::CommitUndo undo_;
+  // A reported selection can outlive the readable snapshot within a
+  // field. On its own it can only prevent replacement.
+  bool has_selection_ = false;
+  // Counts actual notifications, including selection changes within one field.
+  uint64_t surrounding_generation_ = 0;
+  // Identical reports do not advance the edit target. The snapshot retains
+  // the absolute start, cursor offset and reported size before clipping.
+  EditTarget target_;
+  // A new page retires in-flight activations, even at the same text cursor.
+  uint64_t page_generation_ = 0;
+  // Server page, bound to the current Qt ticket. The IBus native panel
+  // cannot return the pressed page and never uses this for single-click.
+  uint64_t suggestion_page_ = 0;
   IbusConfig ibus_config_;
 
   friend class MozcEngineTestPeer;

@@ -115,6 +115,10 @@ absl::Status Modules::Init(std::unique_ptr<const DataManager> data_manager) {
     absl::StatusOr<std::unique_ptr<SystemDictionary>> sysdic =
         SystemDictionary::Builder(dictionary_data.data(),
                                   dictionary_data.size())
+#if defined(__linux__) && !defined(__ANDROID__) && !defined(GOOGLE_JAPANESE_INPUT_BUILD)
+            // Keep startup and forward-only sessions free of indexing work.
+            .SetOptions(SystemDictionary::LAZY_REVERSE_LOOKUP_INDEX)
+#endif
             .Build();
     if (!sysdic.ok()) {
       return std::move(sysdic).status();

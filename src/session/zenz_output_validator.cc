@@ -10,6 +10,7 @@
 
 #include "absl/strings/match.h"
 #include "base/util.h"
+#include "session/zenz_control_codepoint.h"
 
 namespace mozc {
 namespace session {
@@ -569,8 +570,7 @@ bool ZenzOutputValidator::ContainsSpecialToken(absl::string_view text) {
       return true;
     }
 
-    // zenz prompt private-use markers: U+EE00..U+EE06.
-    if (0xEE00 <= cp && cp <= 0xEE06) {
+    if (IsZenzControlCodepoint(cp)) {
       return true;
     }
   }
@@ -910,7 +910,7 @@ ZenzValidationResult ZenzOutputValidator::ValidateReadingPreservation(
   return Reject("reading_mismatch");
 }
 
-ZenzValidationResult ZenzOutputValidator::Validate(
+ZenzValidationResult ZenzOutputValidator::ValidateCandidateText(
     const ZenzValidationInput& input) const {
   if (input.key.empty()) {
     return Reject("empty_key");
@@ -966,6 +966,13 @@ ZenzValidationResult ZenzOutputValidator::Validate(
     return Reject("secret_like");
   }
 
+  return Accept(/*synthetic=*/false, "valid_candidate_text");
+}
+
+ZenzValidationResult ZenzOutputValidator::Validate(
+    const ZenzValidationInput& input) const {
+  const auto text = ValidateCandidateText(input);
+  if (!text.accept) return text;
   if (!input.allow_synthetic_candidate) {
     return Reject("synthetic_disabled");
   }

@@ -34,10 +34,12 @@
 #include <utility>
 #include <vector>
 
+#include "absl/status/status.h"
 #include "absl/strings/str_cat.h"
 #include "absl/strings/string_view.h"
 #include "base/file/temp_dir.h"
 #include "base/file_util.h"
+#include "base/file_util_mock.h"
 #include "base/thread.h"
 #include "storage/encrypted_string_storage.h"
 #include "testing/gmock.h"
@@ -317,6 +319,77 @@ TEST_F(UserHistoryStorageTest, SyncTest) {
   // When cleared, file is removed.
   storage.Clear();
   EXPECT_FALSE(FileUtil::FileExists(file.path()).ok());
+}
+
+// Exercise a mutation after Save copied the old state, before the rename
+// returned. Use the real storage and file, without depending on thread timing.
+TEST_F(UserHistoryStorageTest, MutationDuringSaveSurvivesNextSync) {
+  const TempFile file = testing::MakeTempFileOrDie();
+  UserHistoryStorage storage(file.path());
+  storage.Wait();
+  Entry entry = MakeEntry(1);
+  entry.set_suggestion_freq(1);
+  storage.Insert(entry);
+  ASSERT_TRUE(storage.Save());
+  entry.set_suggestion_freq(2);
+  storage.Insert(entry);
+
+  class MutateOnRename : public FileUtilMock {
+   public:
+    explicit MutateOnRename(UserHistoryStorage& storage) : storage_(storage) {}
+
+    absl::Status AtomicRename(absl::string_view from,
+                              absl::string_view to) const override {
+      // This is the last step of the background save. The main thread can
+      // update the entry with its previous frequency during a commit undo.
+      FileUtil::SetMockForUnitTest(nullptr);
+      Thread undo([this] {
+        auto current = storage_.MutableLookup(MakeEntry(1));
+        ASSERT_TRUE(current);
+        current->set_suggestion_freq(1);
+      });
+      undo.Join();
+      return FileUtil::AtomicRename(from, to);
+    }
+
+   private:
+    UserHistoryStorage& storage_;
+  };
+  {
+    MutateOnRename mock(storage);
+    storage.AsyncSave();
+    storage.Wait();
+  }
+  {
+    const auto current = storage.Lookup(entry);
+    ASSERT_TRUE(current);
+    ASSERT_EQ(current->suggestion_freq(), 1);
+  }
+  ASSERT_TRUE(storage.Save());
+  UserHistoryStorage reopened(file.path());
+  reopened.Wait();
+  const auto persisted = reopened.Lookup(entry);
+  ASSERT_TRUE(persisted);
+  EXPECT_EQ(persisted->suggestion_freq(), 1);
+}
+
+TEST_F(UserHistoryStorageTest, FailedSaveKeepsDirtySnapshot) {
+  const TempFile file = testing::MakeTempFileOrDie();
+  UserHistoryStorage storage(file.path());
+  storage.Wait();
+  storage.Insert(MakeEntry(1));
+  ASSERT_TRUE(storage.Save());
+  storage.Insert(MakeEntry(2));
+  {
+    // FileUtilMock only knows files created through its interface, so it
+    // rejects renaming the real temporary file.
+    FileUtilMock mock;
+    EXPECT_FALSE(storage.Save());
+  }
+  ASSERT_TRUE(storage.Save());
+  UserHistoryStorage reopened(file.path());
+  reopened.Wait();
+  EXPECT_TRUE(reopened.Contains(MakeEntry(2)));
 }
 
 TEST_F(UserHistoryStorageTest, CancelTest) {

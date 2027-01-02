@@ -31,11 +31,13 @@
 
 #include <optional>
 #include <string>
+#include <string_view>
 #include <tuple>
 
 #include "absl/log/check.h"
 #include "absl/strings/string_view.h"
 #include "base/container/flat_map.h"
+#include "base/strings/unicode.h"
 #include "base/vlog.h"
 
 namespace mozc {
@@ -52,6 +54,7 @@ constexpr auto kSpecialKeyMap =
         {IBUS_Delete, commands::KeyEvent::DEL},
         {IBUS_BackSpace, commands::KeyEvent::BACKSPACE},
         {IBUS_Insert, commands::KeyEvent::INSERT},
+        {IBUS_Kanji, commands::KeyEvent::KANJI},
         {IBUS_Henkan, commands::KeyEvent::HENKAN},
         {IBUS_Muhenkan, commands::KeyEvent::MUHENKAN},
         {IBUS_Hiragana, commands::KeyEvent::KANA},
@@ -105,13 +108,21 @@ constexpr auto kSpecialKeyMap =
         {IBUS_KP_Equal, commands::KeyEvent::EQUALS},         // [=]
         {IBUS_KP_Multiply, commands::KeyEvent::MULTIPLY},    // [*]
         {IBUS_KP_Add, commands::KeyEvent::ADD},              // [+]
-        {IBUS_KP_Separator, commands::KeyEvent::SEPARATOR},  // enter
+        // XKB uses KP_Separator for a decimal comma. Mozc's SEPARATOR
+        // means keypad Enter, which is already handled by KP_Enter.
+        {IBUS_KP_Separator, commands::KeyEvent::COMMA},
+        {IBUS_KP_Begin, commands::KeyEvent::CLEAR},
         {IBUS_KP_Subtract, commands::KeyEvent::SUBTRACT},    // [-]
         {IBUS_KP_Decimal, commands::KeyEvent::DECIMAL},      // [.]
         {IBUS_KP_Divide, commands::KeyEvent::DIVIDE},        // [/]
         {IBUS_KP_Space, commands::KeyEvent::SPACE},
         {IBUS_KP_Tab, commands::KeyEvent::TAB},
         {IBUS_KP_Enter, commands::KeyEvent::ENTER},
+        {IBUS_ISO_Enter, commands::KeyEvent::ENTER},
+        {IBUS_KP_F1, commands::KeyEvent::F1},
+        {IBUS_KP_F2, commands::KeyEvent::F2},
+        {IBUS_KP_F3, commands::KeyEvent::F3},
+        {IBUS_KP_F4, commands::KeyEvent::F4},
         {IBUS_KP_Home, commands::KeyEvent::HOME},
         {IBUS_KP_Left, commands::KeyEvent::LEFT},
         {IBUS_KP_Up, commands::KeyEvent::UP},
@@ -149,6 +160,76 @@ constexpr auto kIbusModifierMaskMap = CreateFlatMap<uint, uint>({
     {IBUS_Alt_R, IBUS_MOD1_MASK},
 });
 
+// XKB jp(kana) already selects the letter (including small kana) using
+// the active group and shift level. The contiguous X11 kana block follows
+// JIS X 0201 order. Use the same hiragana and spacing marks as the JIS map
+// below so the composer can combine a following dakuten or handakuten.
+constexpr std::u32string_view kKanaKeysyms =
+    U"。「」、・をぁぃぅぇぉゃゅょっー"
+    U"あいうえおかきくけこさしすせそ"
+    U"たちつてとなにぬねのはひふへほ"
+    U"まみむめもやゆよらりるれろわん゛゜";
+static_assert(kKanaKeysyms.size() ==
+              IBUS_semivoicedsound - IBUS_kana_fullstop + 1);
+
+// XKB Latin-1 keysyms encode their scalar directly. Also recognize the
+// Unicode form of Latin Extended-A/B and Latin Extended Additional.
+// Legacy symbols belong to independent tables. Preserve their high bits.
+std::optional<uint> PositionalLatin(uint sym,
+                                    ibus::KeyTranslator::UnicodeLookup lookup) {
+  if ((sym >= '!' && sym <= '~') ||
+      (sym >= 0xa1 && sym <= 0xff && sym != 0xad)) {
+    return sym;
+  }
+  const auto extended_latin = [](uint scalar) {
+    return (scalar >= 0x100 && scalar <= 0x24f) ||
+           (scalar >= 0x1e00 && scalar <= 0x1eff);
+  };
+  constexpr uint kUnicodeBase = 0x01000000;
+  if (sym >= kUnicodeBase && extended_latin(sym - kUnicodeBase)) {
+    return sym - kUnicodeBase;
+  }
+  // Legacy text keysyms occupy a separate namespace. Restrict the result
+  // to the same Latin extensions as above, excluding other scripts, dead
+  // keys, function keys, keypad aliases and unmapped symbols.
+  if (lookup && sym > 0xff && sym < 0x2000) {
+    const uint scalar = lookup(sym);
+    if (extended_latin(scalar)) return scalar;
+  }
+  return std::nullopt;
+}
+
+// XKB encodes Unicode keysyms as 0x01000000 + the code point.
+// Some layouts emit the result of a kana.tsv voicing rule as a single
+// keysym. Preserve that one editing unit, including katakana equivalents.
+// Standalone combining marks cannot safely modify an earlier application
+// character. Only spacing marks go through the composer's two-key rules.
+// These already describe the selected level, independently of key position.
+std::optional<char32_t> NativeKana(uint keyval) {
+  if (keyval >= IBUS_kana_fullstop && keyval <= IBUS_semivoicedsound) {
+    return kKanaKeysyms[keyval - IBUS_kana_fullstop];
+  }
+  constexpr uint kUnicodeBase = 0x01000000;
+  if (keyval < kUnicodeBase + U'、' || keyval > kUnicodeBase + U'ﾟ') {
+    return std::nullopt;
+  }
+  char32_t cp = keyval - kUnicodeBase;
+  static_assert(kKanaKeysyms.size() == U'ﾟ' - U'｡' + 1);
+  if (cp >= U'｡') {
+    return kKanaKeysyms[cp - U'｡'];
+  }
+  if (cp >= U'ァ' && cp <= U'ヶ') {
+    cp -= U'ァ' - U'ぁ';
+  }
+  // All 86 letters have a one-to-one katakana counterpart, including
+  // ゎゐゑゕゖ. Punctuation and spacing marks still use the JIS repertoire.
+  // No combining marks, iteration signs or multi-scalar transliteration.
+  if ((cp >= U'ぁ' && cp <= U'ゖ') || kKanaKeysyms.find(cp) != kKanaKeysyms.npos) {
+    return cp;
+  }
+  return std::nullopt;
+}
+
 struct Kana {
   absl::string_view non_shift;
   absl::string_view shift;
@@ -184,7 +265,7 @@ constexpr auto kKanaJpMap = CreateFlatMap<uint, Kana>({
     {'0', {"わ", "を"}},
     {'-', {"ほ", "ほ"}},
     {'=', {"ほ", "ほ"}},
-    {'^', {"へ", "を"}},
+    {'^', {"へ", "へ"}},
     {'~', {"へ", "を"}},
     {'|', {"ー", "ー"}},
     {'q', {"た", "た"}},
@@ -298,6 +379,28 @@ constexpr auto kKanaUsMap = CreateFlatMap<uint, Kana>({
     {'?', {"め", "・"}},
 });
 
+// Map evdev positions to the unshifted symbols of the requested table.
+// Only kana lookup uses them. The original keysym remains available to
+// shortcuts, key bindings and alphanumeric conversion. Shift is applied
+// exactly once by GetKanaValue. Never infer a position from the keysym.
+std::optional<uint> KanaPosition(uint code, bool jp) {
+  if (code >= 2 && code <= 13) {
+    return (jp ? "1234567890-^" : "1234567890-=")[code - 2];
+  }
+  if (code >= 16 && code <= 27) {
+    return (jp ? "qwertyuiop@[" : "qwertyuiop[]")[code - 16];
+  }
+  if (code >= 30 && code <= 40) {
+    return (jp ? "asdfghjkl;:" : "asdfghjkl;'")[code - 30];
+  }
+  if (code >= 44 && code <= 53) return "zxcvbnm,./"[code - 44];
+  if (code == 43) return jp ? ']' : '\\';
+  if (code == 41 && !jp) return '`';
+  if (code == 89 && jp) return '\\';  // KEY_RO
+  if (code == 124 && jp) return U'¥';  // KEY_YEN
+  return std::nullopt;
+}
+
 std::optional<absl::string_view> GetKanaValue(uint keyval, bool layout_is_jp,
                                               bool is_shift) {
   const Kana* kana = layout_is_jp ? kKanaJpMap.FindOrNull(keyval)
@@ -313,11 +416,11 @@ std::optional<absl::string_view> GetKanaValue(uint keyval, bool layout_is_jp,
 
 namespace ibus {
 
-// TODO(nona): Fix 'Shift-0' behavior b/4338394
 bool KeyTranslator::Translate(uint keyval, uint keycode, uint modifiers,
                               config::Config::PreeditMethod method,
                               bool layout_is_jp,
-                              commands::KeyEvent* out_event) const {
+                              commands::KeyEvent* out_event,
+                              bool by_position) const {
   DCHECK(out_event) << "out_event is nullptr";
   out_event->Clear();
 
@@ -329,6 +432,39 @@ bool KeyTranslator::Translate(uint keyval, uint keycode, uint modifiers,
   if (IsHiraganaKatakanaKeyWithShift(keyval, keycode, modifiers)) {
     modifiers &= ~IBUS_SHIFT_MASK;
     keyval = IBUS_Katakana;
+  }
+  // XKB may already have consumed Shift when choosing ISO_Left_Tab.
+  // The keysym encodes backward navigation even without a modifier bit.
+  if (keyval == IBUS_ISO_Left_Tab) {
+    modifiers |= IBUS_SHIFT_MASK;
+  }
+  if (const auto kana = NativeKana(keyval)) {
+    // Keysyms are not Unicode scalar values. Never send 0x04xx as a raw
+    // Cyrillic character, reinterpret Shift, or take application shortcuts.
+    if (method != config::Config::KANA ||
+        (modifiers & (IBUS_CONTROL_MASK | IBUS_MOD1_MASK))) {
+      return false;
+    }
+    out_event->set_key_code(*kana);
+    out_event->set_key_string(strings::Char32ToUtf8(*kana));
+    return true;
+  }
+  constexpr uint kNonTextModifiers =
+      IBUS_CONTROL_MASK | IBUS_MOD1_MASK | IBUS_MOD3_MASK | IBUS_MOD4_MASK |
+      IBUS_MOD5_MASK | IBUS_SUPER_MASK | IBUS_HYPER_MASK | IBUS_META_MASK;
+  if (by_position && method == config::Config::KANA &&
+      !(modifiers & kNonTextModifiers)) {
+    const auto scalar = PositionalLatin(keyval, lookup_);
+    const auto position = KanaPosition(keycode, layout_is_jp);
+    std::string kana;
+    if (scalar && position &&
+        IsKanaAvailable(*position, keycode, modifiers, layout_is_jp, &kana)) {
+      // Shift already chose a kana level. Keep the actual character for
+      // raw input, even when XKB reported a non-ASCII Latin letter.
+      out_event->set_key_code(*scalar);
+      out_event->set_key_string(kana);
+      return true;
+    }
   }
   std::string kana_key_string;
   if ((method == config::Config::KANA) &&
@@ -350,14 +486,13 @@ bool KeyTranslator::Translate(uint keyval, uint keycode, uint modifiers,
              key != nullptr) {
     out_event->set_special_key(*key);
   } else {
-    MOZC_VLOG(1) << "Unknown keyval: " << keyval;
+    MOZC_VLOG(1) << "Unsupported keysym";
     return false;
   }
 
   // Modifier keys
   if (modifiers & IBUS_SHIFT_MASK && !IsPrintable(keyval, keycode, modifiers)) {
-    // Only set a SHIFT modifier when `keyval` is a printable key by following
-    // the Mozc's rule.
+    // Printable characters already encode the effect of Shift.
     out_event->add_modifier_keys(commands::KeyEvent::SHIFT);
   }
   if (modifiers & IBUS_CONTROL_MASK) {
@@ -381,15 +516,25 @@ bool KeyTranslator::IsKanaAvailable(uint keyval, uint keycode, uint modifiers,
     return false;
   }
 
-  // When a Japanese keyboard is in use, the yen-sign key and the backslash
-  // key generate the same |keyval|. In this case, we have to check |keycode|
-  // to return an appropriate string. See the following IBus issue for
-  // details: https://github.com/ibus/ibus/issues/73
-  if (layout_is_jp && keyval == '\\' && keycode == IBUS_bar) {
-    keyval = U'¥';  // U+00A5
+  bool is_shift = (modifiers & IBUS_SHIFT_MASK);
+  if (layout_is_jp) {
+    // In XKB jp(106), AE10 and AE12 both produce '~' on level 2,
+    // and AE13 and AB11 both produce backslash on level 1. Resolve
+    // only these collisions by evdev position. Unknown positions
+    // retain the historical symbol-based fallback.
+    constexpr uint kDigitZero = 11;  // AE10
+    constexpr uint kCaret = 13;      // AE12
+    constexpr uint kYen = 124;       // AE13
+    if (keyval == '\\' && keycode == kYen) {
+      keyval = U'¥';
+    } else if (keyval == '~' && keycode == kCaret) {
+      keyval = '^';
+    } else if (keyval == '~' && keycode == kDigitZero) {
+      keyval = '0';
+      is_shift = true;
+    }
   }
 
-  const bool is_shift = (modifiers & IBUS_SHIFT_MASK);
   std::optional<absl::string_view> kana =
       GetKanaValue(keyval, layout_is_jp, is_shift);
 
@@ -402,7 +547,6 @@ bool KeyTranslator::IsKanaAvailable(uint keyval, uint keycode, uint modifiers,
   return true;
 }
 
-// TODO(nona): resolve S-'0' problem (b/4338394).
 // TODO(nona): Current printable detection is weak. To enhance accuracy, use xkb
 // key map
 bool KeyTranslator::IsPrintable(uint keyval, uint keycode, uint modifiers) {

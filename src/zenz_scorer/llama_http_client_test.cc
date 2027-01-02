@@ -245,24 +245,53 @@ TEST(LlamaHttpClientTest, PostsCompletionAndParsesPartialResponse) {
   EXPECT_EQ(response.debug, "ok");
 }
 
-#if defined(__APPLE__) || defined(MOZC_TEST_NAGAMOCHI)
-TEST(LlamaHttpClientTest, DoesNotReturnPartialNagamochiText) {
-  FakeHttpServer server;
-  ASSERT_TRUE(server.Start([](int fd, const std::string&) {
-    const std::string body =
-        R"({"content":"途中","stop_type":"limit","truncated":false})";
-    const std::string response = "HTTP/1.1 200 OK\r\nContent-Length: " +
-                                 std::to_string(body.size()) + "\r\n\r\n" + body;
-    return SendAll(fd, response, true);
-  }));
-  const auto response = PostLlamaHttpCompletion(MakeRequest(server.port()));
-  server.Join();
-  EXPECT_TRUE(server.ok());
-  EXPECT_EQ(response.status, LlamaHttpCompletionStatus::kError);
-  EXPECT_TRUE(response.value.empty());
-  EXPECT_EQ(response.debug, "incomplete_completion");
+// Completeness is independent of which model or wire version we use.
+TEST(LlamaHttpClientTest, RejectsPartialModelResponse) {
+  for (const std::string body : {
+           R"({"content":"途中","stop_type":"limit","truncated":false})",
+           R"({"truncated":true,"content":"途中"})",
+           R"({"content":"途中","stopped_limit":true})"}) {
+    FakeHttpServer server;
+    ASSERT_TRUE(server.Start([body](int fd, const std::string&) {
+      return SendAll(fd, "HTTP/1.1 200 OK\r\nContent-Length: " +
+                             std::to_string(body.size()) + "\r\n\r\n" + body,
+                     true);
+    }));
+    const auto response = PostLlamaHttpCompletion(MakeRequest(server.port()));
+    server.Join();
+    EXPECT_TRUE(server.ok());
+    EXPECT_EQ(response.status, LlamaHttpCompletionStatus::kError);
+    EXPECT_TRUE(response.value.empty());
+    EXPECT_EQ(response.debug, "incomplete_completion");
+  }
 }
-#endif
+
+TEST(LlamaHttpClientTest, RejectsWholeValueInsteadOfReturningPrefix) {
+  // The scalar budget also applies when multiple characters share a token.
+  // Preserve the previous conversion on partial UTF-8, overlong encodings,
+  // surrogate encodings or a combining sequence crossing the budget.
+  for (const char* suffix : {"です", "か\u3099", "\\u0000",
+                             "\xe3\x81", "\xc0\x80",
+                             "\xe0\x80\x80", "\xed\xa0\x80",
+                             "\xf0\x80\x80\x80", "\xf4\x90\x80\x80"}) {
+    FakeHttpServer server;
+    ASSERT_TRUE(server.Start([suffix](int fd, const std::string&) {
+      const std::string body =
+          std::string(R"({"content":"日本)") + suffix + R"(","stop_type":"eos"})";
+      return SendAll(fd, "HTTP/1.1 200 OK\r\nContent-Length: " +
+                             std::to_string(body.size()) + "\r\n\r\n" + body,
+                     false);
+    }));
+    auto request = MakeRequest(server.port());
+    request.max_output_chars = 3;
+    const auto response = PostLlamaHttpCompletion(request);
+    server.Join();
+    EXPECT_TRUE(server.ok());
+    EXPECT_EQ(response.status, LlamaHttpCompletionStatus::kError);
+    EXPECT_TRUE(response.value.empty());
+    EXPECT_EQ(response.debug, "invalid_completion");
+  }
+}
 
 TEST(LlamaHttpClientTest, ParsesChunkedUnicodeResponse) {
   FakeHttpServer server;
@@ -287,6 +316,17 @@ TEST(LlamaHttpClientTest, ParsesChunkedUnicodeResponse) {
   EXPECT_TRUE(server.ok());
   EXPECT_EQ(response.status, LlamaHttpCompletionStatus::kOk);
   EXPECT_EQ(response.value, "日本😀");
+}
+
+TEST(LlamaHttpClientTest, ExpiredParentDeadlinePreventsConnection) {
+  // No listener is required. Connecting at all would produce a different
+  // error (or a result) rather than request expiry.
+  LlamaHttpCompletionRequest request = MakeRequest(1);
+  request.deadline = std::chrono::steady_clock::now();
+  const auto result = PostLlamaHttpCompletion(request);
+  EXPECT_EQ(result.status, LlamaHttpCompletionStatus::kTimeout);
+  EXPECT_EQ(result.debug, "http_connect_timeout");
+  EXPECT_TRUE(result.value.empty());
 }
 
 TEST(LlamaHttpClientTest, TimesOutWaitingForResponse) {

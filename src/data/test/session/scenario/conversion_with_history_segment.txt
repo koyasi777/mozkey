@@ -1,3 +1,4 @@
+SET_CONFIG	session_keymap	MSIME
 # Enable IME
 SEND_KEY	ON
 RESET_CONTEXT
@@ -31,8 +32,9 @@ EXPECT_PREEDIT	きき
 SEND_KEY	SPACE
 EXPECT_IN_ALL_CANDIDATE_WORDS	危機
 SUBMIT_CANDIDATE_BY_VALUE	危機
-# Insert space.
-SEND_KEY	SPACE
+# Use a dedicated insertion command to exercise the history boundary.
+SEND_KEY	CTRL SHIFT SPACE
+EXPECT_RESULT	　
 SEND_KEYS	ippatsu
 EXPECT_PREEDIT	いっぱつ
 SEND_KEY	SPACE

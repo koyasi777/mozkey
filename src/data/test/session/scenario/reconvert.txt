@@ -1,3 +1,7 @@
+# Enable retained-source reconversion, without a space fallback.
+SET_CONFIG	linux_panel_reconversion	true
+SET_CONFIG	linux_reconversion_only	true
+SET_CONFIG	linux_disable_reconversion_keys	false
 # This file tests RECONVERT command.
 
 ################################################################################
