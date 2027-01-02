@@ -471,6 +471,101 @@ TEST_F(KeyMapTest, ZenzBlockMustBeStandalone) {
                                "Commit|BlockVisibleZenzCorrection"));
 }
 
+TEST_F(KeyMapTest, LiveEditingPresetMatrix) {
+  for (const auto kind : {config::Config::ATOK, config::Config::MSIME,
+                          config::Config::KOTOERI, config::Config::MOBILE,
+                          config::Config::CHROMEOS}) {
+    SCOPED_TRACE(static_cast<int>(kind));
+    KeyMapManager manager(GetDefaultConfig(kind));
+    const auto edit = [&](const char* name, const char* action) {
+      SCOPED_TRACE(name);
+      commands::KeyEvent key;
+      ASSERT_TRUE(KeyParser::ParseKey(name, &key));
+      CommandSequence seq;
+      ASSERT_TRUE(manager.GetCommandSequenceComposition(key, &seq));
+      EXPECT_EQ(seq, CommandSequence{action});
+      bool specific = false;
+      ASSERT_TRUE(manager.GetCommandSequenceLiveConversion(key, &seq, &specific));
+      EXPECT_TRUE(specific);
+      EXPECT_EQ(seq, CommandSequence{action});
+      ASSERT_TRUE(manager.GetCommandSequenceZenzLiveConversion(
+          key, &seq, &specific));
+      EXPECT_TRUE(specific);
+      EXPECT_EQ(seq, CommandSequence{action});
+    };
+    edit("Backspace", "Backspace");
+    edit("Shift Backspace", "Backspace");
+    edit("LeftShift Backspace", "Backspace");
+    edit("RightShift Backspace", "Backspace");
+    edit("LeftCtrl h", "Backspace");
+    edit("RightCtrl h", "Backspace");
+    edit("Ctrl h", "Backspace");
+    edit("Delete", "Delete");
+    if (kind != config::Config::KOTOERI) edit("Ctrl g", "Delete");
+    if (kind == config::Config::MSIME || kind == config::Config::CHROMEOS)
+      edit("Ctrl Backspace", "Backspace");
+
+    commands::KeyEvent key;
+    ASSERT_TRUE(KeyParser::ParseKey("Ctrl h", &key));
+    CommandSequence seq;
+    ASSERT_TRUE(manager.GetCommandSequenceConversion(key, &seq));
+    EXPECT_EQ(seq, CommandSequence{"Cancel"});
+    ASSERT_TRUE(manager.GetCommandSequenceZenzConversion(key, &seq));
+    EXPECT_EQ(seq, CommandSequence{"Cancel"});
+    if (kind == config::Config::KOTOERI || kind == config::Config::MOBILE) {
+      const bool mobile = kind == config::Config::MOBILE;
+      key.Clear();
+      ASSERT_TRUE(KeyParser::ParseKey(mobile ? "Ctrl Backspace" : "Ctrl d",
+                                      &key));
+      bool specific = true;
+      ASSERT_TRUE(manager.GetCommandSequenceLiveConversion(key, &seq, &specific));
+      EXPECT_FALSE(specific);
+      EXPECT_EQ(seq, CommandSequence{mobile ? "Undo" : "SegmentFocusRight"});
+    }
+  }
+}
+
+TEST_F(KeyMapTest, LiveEditingPreservesCustomPriority) {
+  KeyMapManager manager;
+  KeyMapManagerTestPeer peer(manager);
+  peer.Reset();
+  ASSERT_TRUE(peer.AddCommand("Composition", "Ctrl h", "Backspace"));
+  ASSERT_TRUE(peer.AddCommand("Conversion", "Ctrl h", "Cancel"));
+  commands::KeyEvent key;
+  ASSERT_TRUE(KeyParser::ParseKey("Ctrl h", &key));
+  CommandSequence seq;
+  bool specific = true;
+  ASSERT_TRUE(manager.GetCommandSequenceLiveConversion(key, &seq, &specific));
+  EXPECT_FALSE(specific);
+  EXPECT_EQ(seq, CommandSequence{"Cancel"});
+  ASSERT_TRUE(peer.AddCommand("LiveConversion", "Ctrl h", "Commit"));
+  ASSERT_TRUE(peer.AddCommand("ZenzConversion", "Ctrl h", "Cancel"));
+  ASSERT_TRUE(manager.GetCommandSequenceLiveConversion(key, &seq, &specific));
+  EXPECT_TRUE(specific);
+  EXPECT_EQ(seq, CommandSequence{"Commit"});
+  ASSERT_TRUE(manager.GetCommandSequenceZenzLiveConversion(key, &seq, &specific));
+  EXPECT_TRUE(specific);
+  EXPECT_EQ(seq, CommandSequence{"Cancel"});
+}
+
+TEST_F(KeyMapTest, LiveEditingCustomSideAndSequenceWin) {
+  KeyMapManager manager;
+  KeyMapManagerTestPeer peer(manager);
+  peer.Reset();
+  ASSERT_TRUE(peer.AddCommand("LiveConversion", "Shift Backspace", "Backspace"));
+  ASSERT_TRUE(peer.AddCommand("LiveConversion", "LeftShift Backspace",
+                              "Cancel|Delay(25)|Backspace"));
+  commands::KeyEvent key;
+  CommandSequence seq;
+  ASSERT_TRUE(KeyParser::ParseKey("LeftShift Backspace", &key));
+  ASSERT_TRUE(manager.GetCommandSequenceLiveConversion(key, &seq));
+  EXPECT_EQ(seq, (CommandSequence{"Cancel", "Delay(25)", "Backspace"}));
+  key.Clear();
+  ASSERT_TRUE(KeyParser::ParseKey("RightShift Backspace", &key));
+  ASSERT_TRUE(manager.GetCommandSequenceLiveConversion(key, &seq));
+  EXPECT_EQ(seq, CommandSequence{"Backspace"});
+}
+
 TEST_F(KeyMapTest, BuiltinKeymapsInheritZenzBackspaceFromOrigin) {
   commands::KeyEvent backspace;
   ASSERT_TRUE(KeyParser::ParseKey("Backspace", &backspace));

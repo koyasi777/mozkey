@@ -13205,6 +13205,126 @@ class ShiftAsciiLiveTest : public SessionTest {
   commands::Command cmd_;
 };
 
+TEST_F(ShiftAsciiLiveTest, LiveEditingShiftBackspaceDeletesOnFirstPress) {
+  ASSERT_NO_FATAL_FAILURE(Type("kyouGPT"));
+  ExpectConversion({{"きょう", "今日"}, {"GPT", "ＧＰＴ"}});
+  ASSERT_NO_FATAL_FAILURE(Apply(cmd_.output().callback().session_command()));
+  ASSERT_TRUE(cmd_.output().live_conversion());
+  ASSERT_TRUE(SendKey("Shift Backspace", session_.get(), &cmd_));
+  EXPECT_EQ(session_->context().composer().GetQueryForConversion(), "きょうGP");
+  EXPECT_FALSE(cmd_.output().has_result());
+  ASSERT_TRUE(cmd_.output().live_conversion_pending());
+  const auto stale = cmd_.output().callback().session_command();
+  ASSERT_TRUE(SendKey("Ctrl h", session_.get(), &cmd_));
+  EXPECT_EQ(session_->context().composer().GetQueryForConversion(), "きょうG");
+  ASSERT_NO_FATAL_FAILURE(Apply(stale));
+  EXPECT_EQ(session_->context().composer().GetQueryForConversion(), "きょうG");
+  EXPECT_FALSE(cmd_.output().has_result());
+}
+
+TEST_F(ShiftAsciiLiveTest, LiveEditingCtrlHAfterImeOn) {
+  ASSERT_NO_FATAL_FAILURE(Type("kyouGPT"));
+  ExpectConversion({{"きょう", "今日"}, {"GPT", "ＧＰＴ"}});
+  ASSERT_NO_FATAL_FAILURE(Apply(cmd_.output().callback().session_command()));
+  ASSERT_TRUE(SendSpecialKey(commands::KeyEvent::ON, session_.get(), &cmd_));
+  ASSERT_TRUE(cmd_.output().live_conversion());
+  ASSERT_TRUE(SendKey("Ctrl h", session_.get(), &cmd_));
+  EXPECT_EQ(session_->context().composer().GetQueryForConversion(), "きょうGP");
+  EXPECT_FALSE(cmd_.output().has_result());
+}
+
+TEST_F(ShiftAsciiLiveTest, LiveEditingDeleteAtEndKeepsPreview) {
+  ASSERT_NO_FATAL_FAILURE(Type("kyouGPT"));
+  ExpectConversion({{"きょう", "今日"}, {"GPT", "ＧＰＴ"}});
+  ASSERT_NO_FATAL_FAILURE(Apply(cmd_.output().callback().session_command()));
+  for (const char* key : {"Delete", "Ctrl g"}) {
+    ASSERT_TRUE(SendKey(key, session_.get(), &cmd_));
+    EXPECT_TRUE(cmd_.output().live_conversion());
+    EXPECT_PREEDIT("今日GPT", cmd_);
+    EXPECT_FALSE(cmd_.output().has_result());
+    EXPECT_EQ(session_->context().composer().GetQueryForConversion(), "きょうGPT");
+  }
+}
+
+TEST_F(ShiftAsciiLiveTest, LiveEditingShiftBackspaceBeforeDelay) {
+  ASSERT_NO_FATAL_FAILURE(Type("kyouGPT"));
+  const auto timer = cmd_.output().callback().session_command();
+  ASSERT_TRUE(SendKey("Shift Backspace", session_.get(), &cmd_));
+  EXPECT_PREEDIT("きょうGP", cmd_);
+  ASSERT_NO_FATAL_FAILURE(Apply(timer));
+  EXPECT_EQ(session_->context().composer().GetQueryForConversion(), "きょうGP");
+  EXPECT_FALSE(cmd_.output().has_result());
+}
+
+TEST_F(ShiftAsciiLiveTest, LiveEditingCtrlBackspaceWithReadingHold) {
+  cfg_.set_use_live_backspace_reading(true);
+  Configure();
+  ASSERT_NO_FATAL_FAILURE(Type("kyouGPT"));
+  ExpectConversion({{"きょう", "今日"}, {"GPT", "ＧＰＴ"}});
+  ASSERT_NO_FATAL_FAILURE(Apply(cmd_.output().callback().session_command()));
+  ASSERT_TRUE(SendKey("Ctrl Backspace", session_.get(), &cmd_));
+  EXPECT_EQ(session_->context().composer().GetQueryForConversion(), "きょうGP");
+  EXPECT_FALSE(cmd_.output().has_result());
+}
+
+TEST_F(ShiftAsciiLiveTest, LiveEditingManualCtrlHCancels) {
+  ASSERT_NO_FATAL_FAILURE(Type("kyouGPT"));
+  const auto timer = cmd_.output().callback().session_command();
+  Segments segments;
+  auto* first = segments.add_segment();
+  first->set_key("きょう");
+  AddCandidate("きょう", "今日", first)->content_value = "今日";
+  AddCandidate("きょう", "京", first)->content_value = "京";
+  auto* literal = segments.add_segment();
+  literal->set_key("GPT");
+  AddCandidate("GPT", "GPT", literal)->content_value = "GPT";
+  EXPECT_CALL(*converter_, StartConversion(_, _))
+      .WillOnce(DoAll(SetArgPointee<1>(segments), Return(true)));
+  ASSERT_NO_FATAL_FAILURE(Apply(timer));
+  ASSERT_TRUE(SendSpecialKey(commands::KeyEvent::ON, session_.get(), &cmd_));
+  EXPECT_PREEDIT("今日GPT", cmd_);
+  ASSERT_TRUE(SendKey("Space", session_.get(), &cmd_));
+  EXPECT_FALSE(cmd_.output().has_result());
+  EXPECT_FALSE(cmd_.output().live_conversion());
+  EXPECT_PREEDIT("京GPT", cmd_);
+  ASSERT_TRUE(SendKey("Ctrl h", session_.get(), &cmd_));
+  EXPECT_PREEDIT("きょうGPT", cmd_);
+  EXPECT_FALSE(cmd_.output().has_result());
+  ASSERT_NO_FATAL_FAILURE(Apply(timer));
+  EXPECT_PREEDIT("きょうGPT", cmd_);
+  EXPECT_FALSE(cmd_.output().live_conversion());
+}
+
+TEST_F(ShiftAsciiLiveTest, LiveEditingCtrlGAtCursor) {
+  ASSERT_NO_FATAL_FAILURE(Type("kyou"));
+  ExpectConversion({{"きょう", "今日"}});
+  ASSERT_NO_FATAL_FAILURE(Apply(cmd_.output().callback().session_command()));
+  ASSERT_NO_FATAL_FAILURE(Type("GPT"));
+  const auto timer = cmd_.output().callback().session_command();
+  const auto move = [&](uint32_t position) {
+    commands::SessionCommand click;
+    click.set_type(commands::SessionCommand::MOVE_CURSOR);
+    click.set_cursor_position(position);
+    Apply(click);
+  };
+  ASSERT_NO_FATAL_FAILURE(move(5));
+  EXPECT_PREEDIT("今日GPT", cmd_);
+  EXPECT_TRUE(cmd_.output().live_conversion_pending());
+  EXPECT_FALSE(cmd_.output().has_callback());
+  ASSERT_TRUE(SendKey("Ctrl g", session_.get(), &cmd_));
+  EXPECT_TRUE(cmd_.output().live_conversion_pending());
+  EXPECT_FALSE(cmd_.output().has_callback());
+  ASSERT_NO_FATAL_FAILURE(move(4));
+  EXPECT_PREEDIT("きょうGPT", cmd_);
+  EXPECT_EQ(cmd_.output().preedit().cursor(), 5);
+  EXPECT_FALSE(cmd_.output().live_conversion_pending());
+  ASSERT_NO_FATAL_FAILURE(Apply(timer));
+  EXPECT_EQ(cmd_.output().preedit().cursor(), 5);
+  ASSERT_TRUE(SendKey("Ctrl g", session_.get(), &cmd_));
+  EXPECT_PREEDIT("きょうGP", cmd_);
+  EXPECT_FALSE(cmd_.output().has_result());
+}
+
 TEST_F(ShiftAsciiLiveTest, WholeReadingAndDisplayAcrossImeOn) {
   ASSERT_NO_FATAL_FAILURE(Type("kyou"));
   const auto stale = cmd_.output().callback().session_command();

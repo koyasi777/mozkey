@@ -3522,15 +3522,23 @@ bool Session::ExecuteConversionCommand(
                  : DoNothing(command);
     case keymap::ConversionState::BLOCK_VISIBLE_ZENZ_CORRECTION:
       return BlockVisibleZenzCorrection(command);
+    case keymap::ConversionState::DEL:
     case keymap::ConversionState::BACKSPACE:
-      // Backspace() edits the composer, not the visible kanji surface. An
-      // ordinary (non-live) conversion must first return to composition.
+      // Edit the reading, not the visible surface. Preserve an active preview
+      // when forward deletion has no target.
+      if (key_command == keymap::ConversionState::DEL &&
+          IsLiveCompositionConversion() &&
+          context_->composer().GetCursor() == context_->composer().GetLength()) {
+        return DoNothing(command);
+      }
+      // An ordinary conversion must first return to composition.
       if (!live_conversion_active_ &&
           context_->state() == ImeContext::CONVERSION &&
           !ConvertCancel(command)) {
         return false;
       }
-      return Backspace(command);
+      return key_command == keymap::ConversionState::DEL ? Delete(command)
+                                                         : Backspace(command);
     case keymap::ConversionState::INSERT_CHARACTER:
       return InsertCharacter(command);
 
@@ -3982,7 +3990,8 @@ bool Session::SendKeyConversionState(commands::Command* command) {
   // Honor an explicit editing command on any bound key. Keep the command
   // sequence dispatcher responsible for executing macro continuations.
   // This must precede generic live-conversion promotion/feedback rejection.
-  if (key_command == keymap::ConversionState::BACKSPACE) {
+  if (key_command == keymap::ConversionState::BACKSPACE ||
+      key_command == keymap::ConversionState::DEL) {
     return ExecuteCommandSequence(command_sequence, command);
   }
 
