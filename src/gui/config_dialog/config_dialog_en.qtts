@@ -4,8 +4,8 @@
 <context>
     <name>ConfigDialog</name>
     <message>
-        <source>Commit text when Shift starts alphanumeric input</source>
-        <translation>Commit text when Shift starts alphanumeric input</translation>
+        <source>Commit text when Shift starts alphanumeric input (live conversion on)</source>
+        <translation>Commit text when Shift starts alphanumeric input (live conversion on)</translation>
     </message>
     <message>
         <source>Applies during live conversion when Shift key mode switch is set to Alphanumeric.

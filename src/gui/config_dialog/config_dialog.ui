@@ -1776,7 +1776,7 @@ Default: 600 ms (0.6 seconds).</string>
                 <item row="4" column="0" colspan="8">
                  <widget class="QCheckBox" name="commitOnShiftAsciiCheckBox">
                   <property name="text">
-                   <string>Commit text when Shift starts alphanumeric input</string>
+                   <string>Commit text when Shift starts alphanumeric input (live conversion on)</string>
                   </property>
                   <property name="toolTip">
                    <string>Applies during live conversion when Shift key mode switch is set to Alphanumeric.
