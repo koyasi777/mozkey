@@ -44,15 +44,12 @@
 #include "absl/log/log.h"
 #include "absl/strings/string_view.h"
 #include "base/vlog.h"
+#include "config/config_handler.h"
 #include "protocol/config.pb.h"
 #include "protocol/renderer_command.pb.h"
 #include "renderer/qt/qt_ipc_thread.h"
 #include "renderer/renderer_color_theme.h"
 #include "renderer/renderer_style_config.h"
-
-#ifndef NDEBUG
-#include "config/config_handler.h"
-#endif  // NDEBUG
 
 Q_DECLARE_METATYPE(std::string);
 
@@ -119,9 +116,9 @@ void QtServer::UpdateRendererAppearance() {
 #endif  // QT_VERSION >= QT_VERSION_CHECK(6, 5, 0)
   UpdateRendererStyleFromConfig(system_theme);
 #if defined(__linux__) && !defined(__ANDROID__)
-  renderer_.SetConversionStatusStyle(
-      config::ConfigHandler::GetSharedConfig()->conversion_status_indicator_style());
-  renderer_.SetReadingPlacement(*config::ConfigHandler::GetSharedConfig());
+  const auto settings = config::ConfigHandler::GetSharedConfig();
+  renderer_.SetConversionStatusStyle(settings->conversion_status_indicator_style());
+  renderer_.SetReadingPlacement(*settings);
 #endif
   last_appearance_check_ = std::chrono::steady_clock::now();
 }
