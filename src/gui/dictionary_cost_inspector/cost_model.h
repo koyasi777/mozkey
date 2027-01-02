@@ -25,6 +25,10 @@ struct CostRow {
 // No normalization: exact-byte lookup is a deliberate part of this API.
 bool ValidReading(absl::string_view reading, uint32_t per_source_limit);
 
+// Validate the whole result before displaying any of it.
+bool ValidResult(const commands::DictionaryCostLookupResult& result,
+                 absl::string_view reading, uint32_t per_source_limit);
+
 // Preserve source order and distinct entries, even for equal readings/values.
 std::vector<CostRow> CopyRows(const commands::DictionaryCostLookupResult& result);
 

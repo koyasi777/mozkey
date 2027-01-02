@@ -146,6 +146,11 @@ void DictionaryTool::OpenDictionaryFile(FileUse use) {
               "原本を読み取り専用で参照し、変更を自動で反映します。登録すると有効になります。行別の指定が優先されます。")
       : Label("Import an editable copy. Changes to the file are not reflected. Explicit settings take precedence.",
               "編集可能なコピーを取り込みます。原本の変更は反映されません。行別の指定と特殊な品詞は引き継ぎます。"), &dialog);
+#if defined(__linux__) && !defined(__ANDROID__) && !defined(OS_CHROMEOS)
+  hint->setText(hint->text() + Label(
+      " Choose a local file you own in a folder you own. Neither may be writable by others. Links are not supported.",
+      " ご自身が所有するローカルのフォルダーとファイルを選択してください。グループや他のユーザーが書き込めるもの、リンクは使えません。"));
+#endif
   hint->setWordWrap(true);
   layout->addWidget(hint);
   auto* preview = new QPushButton(Label("Preview file", "ファイルを確認・プレビュー"), &dialog);
@@ -306,7 +311,12 @@ void DictionaryTool::OpenDictionaryFile(FileUse use) {
         const auto location = rule && !rule->file_path().empty()
             ? QDir::fromNativeSeparators(QString::fromStdString(rule->file_path()))
             : profile.filePath(QString::fromStdString("lexicon-" + existing + ".tsv"));
+#if defined(__linux__) && !defined(__ANDROID__) && !defined(OS_CHROMEOS)
+        // Paths that differ only by case can name distinct Linux dictionaries.
+        if (location == selected_path) {
+#else
         if (location.compare(selected_path, Qt::CaseInsensitive) == 0) {
+#endif
           QMessageBox::information(this, window_title_,
               Label("File already registered.", "登録済みの外部ファイルを表示します。"));
           SelectLinkedFile(existing);

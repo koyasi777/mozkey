@@ -13,9 +13,38 @@ namespace mozc::gui::cost_inspector {
 bool ValidReading(absl::string_view reading, uint32_t per_source_limit) {
   return !reading.empty() &&
          reading.size() <= commands::kDictionaryCostMaxReadingBytes &&
+         reading.find('\0') == absl::string_view::npos &&
          Util::IsValidUtf8(reading) &&
          per_source_limit >= 1 &&
          per_source_limit <= commands::kDictionaryCostMaxEntriesPerSource;
+}
+
+bool ValidResult(const commands::DictionaryCostLookupResult& result,
+                 absl::string_view reading, uint32_t per_source_limit) {
+  if (!ValidReading(reading, per_source_limit) ||
+      result.ByteSizeLong() > commands::kDictionaryCostMaxResponseBytes) {
+    return false;
+  }
+  uint32_t system_count = 0, user_count = 0;
+  for (const auto& row : result.entries()) {
+    if (!row.has_source() || row.reading() != reading || row.value().empty() ||
+        row.value().find('\0') != std::string::npos ||
+        !Util::IsValidUtf8(row.value()) || !row.has_cost() || !row.has_lid() ||
+        !row.has_rid() || !row.has_attributes()) {
+      return false;
+    }
+    switch (row.source()) {
+      case commands::DictionaryCostEntry::SYSTEM:
+        if (++system_count > per_source_limit) return false;
+        break;
+      case commands::DictionaryCostEntry::USER:
+        if (++user_count > per_source_limit) return false;
+        break;
+      default:
+        return false;
+    }
+  }
+  return true;
 }
 
 std::vector<CostRow> CopyRows(const commands::DictionaryCostLookupResult& result) {

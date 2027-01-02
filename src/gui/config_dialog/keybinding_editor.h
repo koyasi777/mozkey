@@ -69,6 +69,9 @@ class KeyBindingFilter : public QObject {
   bool ctrl_pressed_;
   bool alt_pressed_;
   bool shift_pressed_;
+#ifdef __linux__
+  QString alt_key_name_;
+#endif
   QString ctrl_key_name_;
   QString shift_key_name_;
   QString modifier_required_key_;
@@ -120,6 +123,9 @@ class KeyBindingEditor : public QDialog, private Ui::KeyBindingEditor {
 
   QWidget *trigger_parent_;
   std::unique_ptr<key_binding_editor_internal::KeyBindingFilter> filter_;
+#ifdef __linux__
+  QComboBox *alt_side_combo_ = nullptr;
+#endif
   QComboBox *ctrl_side_combo_ = nullptr;
   QComboBox *shift_side_combo_ = nullptr;
   QComboBox *command_side_combo_ = nullptr;

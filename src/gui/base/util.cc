@@ -65,6 +65,28 @@ namespace mozc {
 namespace gui {
 
 namespace {
+#if defined(__linux__) && !defined(__ANDROID__)
+// Dictionary editors create transient input widgets (including delegates).
+// Advertise this process-local preference to the platform input context
+// after the widget has supplied its own hints. Don't change editor state.
+class DictionaryApplication final : public QApplication {
+ public:
+  using QApplication::QApplication;
+
+  bool notify(QObject* receiver, QEvent* event) override {
+    const bool handled = QApplication::notify(receiver, event);
+    if (event->type() == QEvent::InputMethodQuery) {
+      auto* query = static_cast<QInputMethodQueryEvent*>(event);
+      if (query->queries().testFlag(Qt::ImHints)) {
+        const uint hints = query->value(Qt::ImHints).toUInt();
+        query->setValue(Qt::ImHints, hints | uint(Qt::ImhNoPredictiveText));
+      }
+    }
+    return handled;
+  }
+};
+#endif
+
 void InstallEventFilter() {
 #ifdef MOZC_SHOW_BUILD_NUMBER_ON_TITLE
   static WindowTitleModifier window_title_modifier;
@@ -111,7 +133,15 @@ std::unique_ptr<QApplication> GuiUtil::InitQt(
   QApplication::setStyle(QStyleFactory::create(QLatin1String("fusion")));
 
   // QApplication takes argc as a reference.
-  auto app = std::make_unique<QApplication>(argc, argv);
+  std::unique_ptr<QApplication> app;
+#if defined(__linux__) && !defined(__ANDROID__)
+  if (suppress_live_conversion) {
+    app = std::make_unique<DictionaryApplication>(argc, argv);
+  } else
+#endif
+  {
+    app = std::make_unique<QApplication>(argc, argv);
+  }
 #ifdef __APPLE__
   app->setFont(QFont("Hiragino Sans"));
 #endif  // __APPLE__

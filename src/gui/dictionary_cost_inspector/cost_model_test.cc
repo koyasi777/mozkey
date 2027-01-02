@@ -26,6 +26,35 @@ TEST(DictionaryCostInspectorModelTest, ValidUtf8ByteBounds) {
   EXPECT_FALSE(ValidReading(std::string("\xc0\xaf", 2), 128));
 }
 
+TEST(DictionaryCostInspectorModelTest, ValidateExactResultAndBothLimits) {
+  EXPECT_FALSE(ValidReading(std::string("a\0b", 3), 1));
+  commands::DictionaryCostLookupResult result;
+  EXPECT_TRUE(ValidResult(result, "はし", 1));
+  auto* row = result.add_entries();
+  row->set_reading("はし");
+  row->set_value("橋");
+  row->set_cost(-1);
+  row->set_lid(0);
+  row->set_rid(0);
+  row->set_attributes(0);
+  EXPECT_FALSE(ValidResult(result, "はし", 1));
+  row->set_source(commands::DictionaryCostEntry::SYSTEM);
+  EXPECT_TRUE(ValidResult(result, "はし", 1));
+  EXPECT_FALSE(ValidResult(result, "ハシ", 1));
+  auto* other = result.add_entries();
+  *other = *row;
+  EXPECT_FALSE(ValidResult(result, "はし", 1));
+  other->set_source(commands::DictionaryCostEntry::USER);
+  EXPECT_TRUE(ValidResult(result, "はし", 1));
+  other->clear_cost();
+  EXPECT_FALSE(ValidResult(result, "はし", 1));
+  other->set_cost(0);
+  other->set_value(std::string("a\0b", 3));
+  EXPECT_FALSE(ValidResult(result, "はし", 1));
+  other->set_value("");
+  EXPECT_FALSE(ValidResult(result, "はし", 1));
+}
+
 TEST(DictionaryCostInspectorModelTest, PerSourceLimit) {
   EXPECT_FALSE(ValidReading("あ", 0));
   EXPECT_TRUE(ValidReading("あ", 1));

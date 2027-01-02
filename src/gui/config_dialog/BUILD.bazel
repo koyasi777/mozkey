@@ -194,8 +194,10 @@ mozc_cc_test(
 
 mozc_cc_library(
     name = "english_dictionary_config",
+    srcs = ["english_dictionary_config.cc"],
     hdrs = ["english_dictionary_config.h"],
     deps = [
+        "//composer:english_input_exceptions",
         "//config:config_handler",
         "//protocol:commands_cc_proto",
         "//protocol:config_cc_proto",
@@ -213,15 +215,44 @@ mozc_cc_test(
 )
 
 mozc_cc_qt_library(
+    name = "english_dictionary_sources",
+    srcs = ["english_dictionary_sources.cc"],
+    hdrs = ["english_dictionary_sources.h"],
+    deps = [
+        ":english_dictionary_config",
+        "//dictionary:english_dictionary_file",
+        "//dictionary:english_dictionary_merge",
+        "//dictionary:lexicon_tsv",
+        "//protocol:commands_cc_proto",
+        "//protocol:config_cc_proto",
+    ],
+)
+
+# Requires the desktop Qt runtime, a QPA plugin, and a local test directory.
+mozc_cc_test(
+    name = "english_dictionary_sources_test",
+    size = "small",
+    srcs = ["english_dictionary_sources_test.cc"],
+    tags = ["manual"],
+    deps = [
+        ":english_dictionary_config",
+        ":english_dictionary_sources",
+        "//protocol:commands_cc_proto",
+    ],
+)
+
+mozc_cc_qt_library(
     name = "english_dictionary_tool",
     srcs = ["english_dictionary_tool.cc"],
     deps = [
         ":english_dictionary_config",
+        ":english_dictionary_sources",
         "//base:system_util",
         "//client",
         "//client:client_interface",
         "//composer:english_input_exceptions",
         "//config:config_handler",
+        "//dictionary:english_dictionary_merge",
         "//gui/base:gui_base",
         "//gui/base:singleton_window_helper",
         "//protocol:commands_cc_proto",
@@ -261,6 +292,7 @@ mozc_cc_qt_library(
         "command_sequence_delegate.h",
         "command_sequence_editor_dialog.h",
         "config_dialog.h",
+        "linux_ruby_editor.h",
         "generic_table_editor.h",
         "keybinding_editor.h",
         "keybinding_editor_delegate.h",
@@ -313,10 +345,12 @@ mozc_cc_qt_library(
         "//gui/base:gui_base",
         "//gui/base:singleton_window_helper",
         "//protocol:commands_cc_proto",
+        "//config:linux_preedit",
         "//protocol:config_cc_proto",
         "//protocol:renderer_cc_proto",
         "//renderer:candidate_appearance_layout",
         "//renderer:conversion_status_indicator",
+        "//renderer/qt:qt_conversion_badge",
         "//renderer:renderer_color_theme",
         "//renderer:renderer_style_handler",
         "//session:keymap",
@@ -329,7 +363,11 @@ mozc_cc_qt_library(
         "@com_google_absl//absl/log:check",
         "@com_google_absl//absl/strings",
         "@com_google_absl//absl/types:span",
-    ] + mozc_select(
+    ] + select({
+        "//zenz:linux_with_nagamochi": ["//session:nagamochi_history"],
+        "//conditions:default": [],
+    }) + mozc_select(
+        oss_linux = ["//mitsume:linux_runtime"],
         macos = [
             "//base:coordinates",
             "//base/mac:mac_util",
@@ -433,5 +471,20 @@ mozc_cc_test(
         "//protocol:commands_cc_proto",
         "//protocol:config_cc_proto",
         "//session:keymap",
+    ],
+)
+
+
+# Linux Qt reading window. Explicit offscreen test, no running IME needed.
+mozc_cc_test(
+    name = "linux_ruby_editor_test",
+    target_compatible_with = ["@platforms//os:linux"],
+    size = "small",
+    srcs = ["linux_ruby_editor_test.cc"],
+    tags = ["manual"],
+    deps = [
+        ":config_dialog",
+        "//base:system_util",
+        "//protocol:config_cc_proto",
     ],
 )

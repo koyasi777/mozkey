@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <memory>
 #include <optional>
 #include <string_view>
 #include <string>
@@ -46,6 +47,13 @@
 #include <QTableView>
 #include <QTimer>
 #include <QVBoxLayout>
+
+#if defined(__linux__) && !defined(__ANDROID__) && !defined(OS_CHROMEOS)
+#include <QPersistentModelIndex>
+#include <QThread>
+
+#include "client/client.h"
+#endif
 
 #include "base/system_util.h"
 #include "config/local_lexicon_config.h"
@@ -363,7 +371,8 @@ class DictionaryTool::Browser final : public QObject {
       if (browsing) Show(current);
       else ReadCatalog();
     });
-#if !defined(_WIN32) && !defined(__APPLE__)
+#if !defined(_WIN32) && !defined(__APPLE__) && \
+    !(defined(__linux__) && !defined(__ANDROID__) && !defined(OS_CHROMEOS))
     add->setEnabled(false);
 #endif
 
@@ -463,7 +472,7 @@ class DictionaryTool::Browser final : public QObject {
       table->installEventFilter(this);
     }
     SetupFooter();
-    ReadCatalog();
+    ReadCatalog(/*initial=*/true);
     Edit();
   }
 
@@ -671,11 +680,66 @@ class DictionaryTool::Browser final : public QObject {
               "設定を確認できませんでした。現在の設定を確認してから、もう一度操作してください。"));
   }
 
-  void ReadCatalog() {
+  void ReadCatalog([[maybe_unused]] bool initial = false) {
     cfg.Clear();
     report.Clear();
     reported = owner->client_->GetLocalLexiconReport(&cfg, &report);
-    available = (reported || owner->client_->GetConfig(&cfg)) && config::ValidLocalLexicons(cfg);
+    const bool fetched = reported || owner->client_->GetConfig(&cfg);
+    available = fetched && config::ValidLocalLexicons(cfg);
+#if defined(__linux__) && !defined(__ANDROID__) && !defined(OS_CHROMEOS)
+    // Standalone launch need not be preceded by an active input method.
+    // Only retry a missing initial response, never a rejected catalog.
+    if (initial && !fetched) {
+      auto* item = new QListWidgetItem(Label("Loading…", "読み込み中…"), files);
+      item->setFlags(Qt::NoItemFlags);
+      const QPersistentModelIndex placeholder(files->model()->index(0, 0));
+      struct Catalog {
+        config::Config settings;
+        Report report;
+        bool reported = false;
+        bool available = false;
+      };
+      const auto result = std::make_shared<Catalog>();
+      // No GUI objects or shared Client state cross into the worker.
+      auto* worker = QThread::create([result] {
+        auto* thread = QThread::currentThread();
+        if (thread->isInterruptionRequested()) return;
+        auto reader = client::ClientFactory::NewClient();
+        reader->set_suppress_error_dialog(true);
+        if (!reader->EnsureConnection() || thread->isInterruptionRequested()) return;
+        result->reported = reader->GetLocalLexiconReport(
+            &result->settings, &result->report);
+        if (!thread->isInterruptionRequested()) {
+          result->available =
+              (result->reported || reader->GetConfig(&result->settings)) &&
+              config::ValidLocalLexicons(result->settings);
+        }
+      });
+      worker->setParent(this);
+      // A standalone tool can close while the server is still loading. Join
+      // before QObject destroys its children and process-wide IPC state exits.
+      connect(this, &QObject::destroyed, worker, [worker] {
+        worker->requestInterruption();
+        worker->wait();
+      });
+      connect(worker, &QThread::finished, this, [this, placeholder, result] {
+        // An explicit refresh clears the list and invalidates this index.
+        if (!placeholder.isValid()) return;
+        cfg = std::move(result->settings);
+        report = std::move(result->report);
+        reported = result->reported;
+        available = result->available;
+        PopulateCatalog();
+      }, Qt::QueuedConnection);
+      connect(worker, &QThread::finished, worker, &QObject::deleteLater);
+      worker->start();
+      return;
+    }
+#endif
+    PopulateCatalog();
+  }
+
+  void PopulateCatalog() {
     QSignalBlocker blocked(files);
     files->clear();
     if (!available) {

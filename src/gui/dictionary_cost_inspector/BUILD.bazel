@@ -64,8 +64,8 @@ mozc_cc_library(
         "//session:__pkg__",
     ],
     deps = [
+        ":cost_model",
         "//base:system_util",
-        "//base:util",
         "//protocol:commands_cc_proto",
         "//protocol:dictionary_cost_limits",
         "@com_google_absl//absl/strings",
@@ -75,6 +75,7 @@ mozc_cc_library(
             "//base:const",
             "//ipc:macos_dictionary_cost_socket",
         ],
+        oss_linux = ["//ipc"],
         windows = ["//ipc"],
     ),
 )
@@ -104,6 +105,25 @@ mozc_cc_test(
         "//protocol:commands_cc_proto",
         "//protocol:dictionary_cost_limits",
         "//testing:gunit_main",
+        "@com_google_absl//absl/time",
+    ],
+)
+
+# Requires AF_UNIX and /proc, with a private profile for the in-process peer.
+mozc_cc_test(
+    name = "query_client_linux_test",
+    size = "small",
+    srcs = ["query_client_linux_test.cc"],
+    tags = ["manual"],
+    target_compatible_with = ["@platforms//os:linux"],
+    deps = [
+        ":query_client",
+        "//ipc",
+        "//protocol:commands_cc_proto",
+        "//protocol:dictionary_cost_limits",
+        "//testing:gunit_main",
+        "//testing:mozctest",
+        "@com_google_absl//absl/strings",
         "@com_google_absl//absl/time",
     ],
 )

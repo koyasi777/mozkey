@@ -37,6 +37,8 @@
 #include <QTimer>
 
 class QCheckBox;
+class QComboBox;
+class QSpinBox;
 class QLabel;
 #include <functional>
 #include <map>
@@ -52,6 +54,8 @@ class QLabel;
 
 namespace mozc {
 namespace gui {
+
+class LinuxRubyEditor;
 
 class ConfigDialog : public QDialog, private Ui::ConfigDialog {
   Q_OBJECT;
@@ -113,6 +117,8 @@ class ConfigDialog : public QDialog, private Ui::ConfigDialog {
       const config::Config& config, config::Config* committed);
   void ConvertToProto(config::Config *config) const;
   void InitializeRendererAppearanceControls();
+  QWidget* CreateConversionStatusEditor(QWidget* parent);
+  void ReadConversionStatus(config::Config* config) const;
   void UpdateConversionStatusPreview();
   void InitializeWindowsImeIconStyleControls();
   void ConvertRendererAppearanceFromProto(const config::Config &config);
@@ -160,6 +166,21 @@ class ConfigDialog : public QDialog, private Ui::ConfigDialog {
   bool initial_use_mode_indicator_;
   bool initial_use_mode_indicator_on_focus_ = true;
   QCheckBox* use_mode_indicator_on_focus_ = nullptr;
+  QCheckBox* linux_session_feedback_ = nullptr;
+  QCheckBox* linux_profile_feedback_ = nullptr;
+  QCheckBox* linux_focused_reading_ = nullptr;
+  LinuxRubyEditor* linux_reading_editor_ = nullptr;
+  QCheckBox* linux_usage_preview_ = nullptr;
+  QCheckBox* linux_candidate_groups_ = nullptr;
+  QComboBox* linux_preedit_placement_ = nullptr;
+  QCheckBox* linux_disable_reconversion_keys_ = nullptr;
+  QLabel* linux_reconversion_bindings_ = nullptr;
+  void UpdateLinuxReconversionBindings();
+  QComboBox* linux_kana_layout_ = nullptr;
+  QCheckBox* linux_romaji_key_ = nullptr;
+  QComboBox* linux_candidate_menu_ = nullptr;
+  QComboBox* linux_candidate_paging_ = nullptr;
+  QSpinBox* linux_candidate_margin_ = nullptr;
   int initial_windows_ime_icon_style_;
 
   bool initial_use_custom_preedit_text_color_;

@@ -37,6 +37,7 @@
 #include <QCoreApplication>
 #include <QHBoxLayout>
 #include <QLabel>
+#include <QList>
 #include <QMenu>
 #include <QMessageBox>
 #include <QPushButton>
@@ -208,7 +209,33 @@ QString GetShiftKeyName(const QKeyEvent &key_event) {
   }
   return QString();
 }
-#endif  // _WIN32
+#elif defined(__linux__)
+// XKB keysyms, not hardware codes. Some Qt platforms supply no native
+// symbol. Leave the binding generic there and let the user choose a side.
+QString GetCtrlKeyName(const QKeyEvent &key_event) {
+  switch (key_event.nativeVirtualKey()) {
+    case 0xffe3: return QStringLiteral("LeftCtrl");   // XKB_KEY_Control_L
+    case 0xffe4: return QStringLiteral("RightCtrl");  // XKB_KEY_Control_R
+    default: return {};
+  }
+}
+
+QString GetAltKeyName(const QKeyEvent &key_event) {
+  switch (key_event.nativeVirtualKey()) {
+    case 0xffe9: return QStringLiteral("LeftAlt");   // XKB_KEY_Alt_L
+    case 0xffea: return QStringLiteral("RightAlt");  // XKB_KEY_Alt_R
+    default: return {};
+  }
+}
+
+QString GetShiftKeyName(const QKeyEvent &key_event) {
+  switch (key_event.nativeVirtualKey()) {
+    case 0xffe1: return QStringLiteral("LeftShift");   // XKB_KEY_Shift_L
+    case 0xffe2: return QStringLiteral("RightShift");  // XKB_KEY_Shift_R
+    default: return {};
+  }
+}
+#endif
 
 // On Windows Hiragana/Eisu keys only emits KEY_DOWN event.
 // for these keys we don't handle auto-key repeat.
@@ -224,7 +251,7 @@ bool IsDownOnlyKey(const QKeyEvent &key_event) {
 
 bool IsAlphabet(const char key) { return (key >= 'a' && key <= 'z'); }
 
-#if defined(_WIN32) || defined(__APPLE__)
+#if defined(_WIN32) || defined(__APPLE__) || defined(__linux__)
 constexpr int kBothSpecificSidesIndex = -2;
 constexpr int kEitherSideIndex = 0;
 constexpr int kLeftOnlyIndex = 1;
@@ -299,7 +326,7 @@ void RewriteModifierSide(QStringList *tokens, const QString &generic_token,
                                    generic_token, left_token, right_token,
                                    index));
 }
-#endif  // _WIN32 || __APPLE__
+#endif  // _WIN32 || __APPLE__ || __linux__
 }  // namespace
 
 namespace key_binding_editor_internal {
@@ -343,6 +370,9 @@ void KeyBindingFilter::Reset() {
 #endif
   ctrl_pressed_ = false;
   alt_pressed_ = false;
+#ifdef __linux__
+  alt_key_name_.clear();
+#endif
   shift_pressed_ = false;
   shift_key_name_.clear();
   ctrl_key_name_.clear();
@@ -384,6 +414,14 @@ KeyBindingFilter::KeyState KeyBindingFilter::Encode(QString *result) const {
       modifier_non_required_key_ == QLatin1String("Katakana") ||
       modifier_non_required_key_ == QLatin1String("Eisu") ||
       modifier_non_required_key_ == QLatin1String("Hankaku/Zenkaku")) {
+#ifdef __linux__
+    // These reserved keys are encoded without modifiers. Do not record
+    // an Alt chord or unsupported key as the unmodified action.
+    if (alt_pressed_ || !unknown_key_.isEmpty()) {
+      result->clear();
+      return DENY_KEY;
+    }
+#endif
     *result = modifier_non_required_key_;
     return KeyBindingFilter::SUBMIT_KEY;
   }
@@ -409,6 +447,8 @@ KeyBindingFilter::KeyState KeyBindingFilter::Encode(QString *result) const {
   if (alt_pressed_) {
 #ifdef __APPLE__
     results << QStringLiteral("Option");
+#elif defined(__linux__)
+    results << (alt_key_name_.isEmpty() ? QStringLiteral("Alt") : alt_key_name_);
 #else   // __APPLE__
     // Do not support and show keybindings with alt for Windows
     // results << "Alt";
@@ -447,11 +487,11 @@ KeyBindingFilter::KeyState KeyBindingFilter::Encode(QString *result) const {
       !modifier_non_required_key_.isEmpty() ||
       !modifier_required_key_.isEmpty();
 
-#ifdef _WIN32
-  // Modifier-only Ctrl / Shift chords are valid Windows key bindings.  They
+#if defined(_WIN32) || defined(__linux__)
+  // Modifier-only Ctrl / Shift chords are valid Windows and Linux bindings.  They
   // are required so a captured side-specific chord such as
   // "LeftCtrl LeftShift" can be generalized to "LeftCtrl Shift" in the UI.
-  // Alt remains unsupported by the Windows keybinding editor.
+  // Never submit a modifier-only Alt chord.
   if (!has_non_modifier_key && alt_pressed_) {
     result_state = KeyBindingFilter::DENY_KEY;
   }
@@ -478,7 +518,7 @@ KeyBindingFilter::KeyState KeyBindingFilter::Encode(QString *result) const {
   // to get the original key "3" from "#" only with Qt layer.
   // need to see platform dependent scan code here.
 
-#if !defined(_WIN32) && !defined(__APPLE__)
+#if !defined(_WIN32) && !defined(__APPLE__) && !defined(__linux__)
   const bool shift_only = shift_pressed_ && !ctrl_pressed_ && !alt_pressed_ &&
                           modifier_required_key_.isEmpty() &&
                           modifier_non_required_key_.isEmpty();
@@ -533,6 +573,20 @@ KeyBindingFilter::KeyState KeyBindingFilter::AddKey(const QKeyEvent &key_event,
   result->clear();
 
   const int qt_key = key_event.key();
+#ifdef __linux__
+  // The compositor may send a chord without its modifier key-down.
+  // Recover families only. Never infer a side from a modifier mask or
+  // turn a layout selector or desktop shortcut into a plain binding.
+  const auto mods = key_event.modifiers();
+  if ((mods & (Qt::GroupSwitchModifier | Qt::MetaModifier)) ||
+      qt_key == Qt::Key_AltGr || qt_key == Qt::Key_Meta) {
+    unknown_key_ = QStringLiteral("Unsupported modifier");
+    return DENY_KEY;
+  }
+  if (mods & Qt::AltModifier) alt_pressed_ = true;
+  if (mods & Qt::ControlModifier) ctrl_pressed_ = true;
+  if (mods & Qt::ShiftModifier) shift_pressed_ = true;
+#endif
 
 #ifdef __APPLE__
   // Qt's standard macOS mapping uses Control for physical Command,
@@ -577,7 +631,7 @@ KeyBindingFilter::KeyState KeyBindingFilter::AddKey(const QKeyEvent &key_event,
 #else   // __APPLE__
     case Qt::Key_Control:
       ctrl_pressed_ = true;
-#ifdef _WIN32
+#if defined(_WIN32) || defined(__linux__)
     ctrl_key_name_ = GetCtrlKeyName(key_event);
 #else   // _WIN32
     ctrl_key_name_.clear();
@@ -586,11 +640,14 @@ KeyBindingFilter::KeyState KeyBindingFilter::AddKey(const QKeyEvent &key_event,
       //    case Qt::Key_Meta:  // Windows key
     case Qt::Key_Alt:
       alt_pressed_ = true;
+#ifdef __linux__
+      alt_key_name_ = GetAltKeyName(key_event);
+#endif
       return Encode(result);
 #endif  // __APPLE__
     case Qt::Key_Shift:
       shift_pressed_ = true;
-#ifdef _WIN32
+#if defined(_WIN32) || defined(__linux__)
       shift_key_name_ = GetShiftKeyName(key_event);
 #elif defined(__APPLE__)
       // Qt may omit the native code. The user can still select either side.
@@ -763,19 +820,25 @@ KeyBindingEditor::KeyBindingEditor(QWidget *parent, QWidget *trigger_parent)
   KeyBindingLineEdit->setMinimumWidth(
       KeyBindingLabelWidth(KeyBindingLineEdit->fontMetrics()));
 #else
+#ifdef __linux__
+  // A complete side-specific binding can exceed 32 characters. Keep the
+  // canonical binding intact when displaying imported keymaps.
+  KeyBindingLineEdit->setReadOnly(true);
+#else
   KeyBindingLineEdit->setMaxLength(32);
+#endif
 #endif
   KeyBindingLineEdit->setAttribute(Qt::WA_InputMethodEnabled, false);
 
 #ifdef _WIN32
   ::ImmAssociateContext(reinterpret_cast<HWND>(KeyBindingLineEdit->winId()), 0);
 #endif
-#if defined(_WIN32) || defined(__APPLE__)
+#if defined(_WIN32) || defined(__APPLE__) || defined(__linux__)
   // Share the side selectors for the modifiers available on each platform.
   gridLayout->removeItem(verticalSpacer);
   delete verticalSpacer;
   verticalSpacer = nullptr;
-#ifdef __APPLE__
+#if defined(__APPLE__) || defined(__linux__)
   // Row 0 is also an expanding spacer in the original two-row dialog.
   gridLayout->removeItem(verticalSpacer_2);
   delete verticalSpacer_2;
@@ -785,7 +848,7 @@ KeyBindingEditor::KeyBindingEditor(QWidget *parent, QWidget *trigger_parent)
   auto *modifier_side_layout = new QHBoxLayout();
   modifier_side_layout->setContentsMargins(0, 0, 0, 0);
 
-#ifdef _WIN32
+#if defined(_WIN32) || defined(__linux__)
   auto *ctrl_label = new QLabel(QStringLiteral("Ctrl:"), this);
   ctrl_side_combo_ = new QComboBox(this);
   ctrl_side_combo_->setObjectName(QStringLiteral("CtrlSideComboBox"));
@@ -798,7 +861,13 @@ KeyBindingEditor::KeyBindingEditor(QWidget *parent, QWidget *trigger_parent)
   shift_side_combo_ = new QComboBox(this);
   shift_side_combo_->setObjectName(QStringLiteral("ShiftSideComboBox"));
 
-  for (QComboBox *combo : {ctrl_side_combo_, command_side_combo_, shift_side_combo_}) {
+  QList<QComboBox *> selectors{ctrl_side_combo_, command_side_combo_, shift_side_combo_};
+#ifdef __linux__
+  alt_side_combo_ = new QComboBox(this);
+  alt_side_combo_->setObjectName(QStringLiteral("AltSideComboBox"));
+  selectors.append(alt_side_combo_);
+#endif
+  for (QComboBox *combo : selectors) {
     if (!combo) continue;
     // These controls are created in C++, while the existing keybinding-editor
     // strings in the translation catalog use the .ui context
@@ -813,7 +882,7 @@ KeyBindingEditor::KeyBindingEditor(QWidget *parent, QWidget *trigger_parent)
     combo->setEnabled(false);
   }
 
-#ifdef _WIN32
+#if defined(_WIN32) || defined(__linux__)
   modifier_side_layout->addWidget(ctrl_label);
   modifier_side_layout->addWidget(ctrl_side_combo_);
 #else
@@ -823,13 +892,23 @@ KeyBindingEditor::KeyBindingEditor(QWidget *parent, QWidget *trigger_parent)
   modifier_side_layout->addSpacing(8);
   modifier_side_layout->addWidget(shift_label);
   modifier_side_layout->addWidget(shift_side_combo_);
+#ifdef __linux__
+  modifier_side_layout->addSpacing(8);
+  modifier_side_layout->addWidget(new QLabel(QStringLiteral("Alt:"), this));
+  modifier_side_layout->addWidget(alt_side_combo_);
+  QObject::connect(
+      alt_side_combo_, qOverload<int>(&QComboBox::currentIndexChanged), this,
+      [this](int) { ApplyModifierSideControlsToBinding(); });
+#endif
   modifier_side_layout->addStretch(1);
   gridLayout->addLayout(modifier_side_layout, 2, 0, 1, 3);
 
+#if defined(_WIN32) || defined(__linux__)
 #ifdef _WIN32
   setMinimumSize(QSize(430, 140));
   setMaximumSize(QSize(430, 140));
   resize(430, 140);
+#endif
 
   QObject::connect(
       ctrl_side_combo_, qOverload<int>(&QComboBox::currentIndexChanged), this,
@@ -845,14 +924,14 @@ KeyBindingEditor::KeyBindingEditor(QWidget *parent, QWidget *trigger_parent)
   QObject::connect(
       KeyBindingLineEdit, &QLineEdit::textChanged, this,
       [this](const QString &) { SyncModifierSideControlsFromBinding(); });
-#endif  // _WIN32 || __APPLE__
+#endif  // _WIN32 || __APPLE__ || __linux__
 
   QObject::connect(KeyBindingEditorbuttonBox,
                    SIGNAL(clicked(QAbstractButton *)), this,
                    SLOT(Clicked(QAbstractButton *)));
 
   GuiUtil::ReplaceWidgetLabels(this);
-#ifdef __APPLE__
+#if defined(__APPLE__) || defined(__linux__)
   // Size to translated controls and native font metrics, without spare rows.
   setFixedSize(sizeHint().expandedTo(QSize(440, 0)));
 #endif
@@ -876,7 +955,7 @@ QString KeyBindingEditor::GetBinding() const {
 }
 
 void KeyBindingEditor::SyncModifierSideControlsFromBinding() {
-#if defined(_WIN32) || defined(__APPLE__)
+#if defined(_WIN32) || defined(__APPLE__) || defined(__linux__)
   if (updating_modifier_side_controls_ || !shift_side_combo_) {
     return;
   }
@@ -914,13 +993,17 @@ void KeyBindingEditor::SyncModifierSideControlsFromBinding() {
     sync_combo(command_side_combo_, QStringLiteral("Command"),
                QStringLiteral("LeftCommand"), QStringLiteral("RightCommand"));
   }
+#ifdef __linux__
+  sync_combo(alt_side_combo_, QStringLiteral("Alt"), QStringLiteral("LeftAlt"),
+             QStringLiteral("RightAlt"));
+#endif
   sync_combo(shift_side_combo_, QStringLiteral("Shift"),
              QStringLiteral("LeftShift"), QStringLiteral("RightShift"));
-#endif  // _WIN32 || __APPLE__
+#endif  // _WIN32 || __APPLE__ || __linux__
 }
 
 void KeyBindingEditor::ApplyModifierSideControlsToBinding() {
-#if defined(_WIN32) || defined(__APPLE__)
+#if defined(_WIN32) || defined(__APPLE__) || defined(__linux__)
   if (updating_modifier_side_controls_ || !shift_side_combo_) {
     return;
   }
@@ -942,6 +1025,12 @@ void KeyBindingEditor::ApplyModifierSideControlsToBinding() {
                         QStringLiteral("RightCommand"),
                         command_side_combo_->currentIndex());
   }
+#ifdef __linux__
+  if (alt_side_combo_->isEnabled()) {
+    RewriteModifierSide(&tokens, QStringLiteral("Alt"), QStringLiteral("LeftAlt"),
+                        QStringLiteral("RightAlt"), alt_side_combo_->currentIndex());
+  }
+#endif
   if (shift_side_combo_->isEnabled()) {
     RewriteModifierSide(&tokens, QStringLiteral("Shift"),
                         QStringLiteral("LeftShift"),
@@ -956,12 +1045,12 @@ void KeyBindingEditor::ApplyModifierSideControlsToBinding() {
   // otherwise valid.  Preserve the filter's current OK-button state instead
   // of accidentally making rejected combinations valid.
   updating_modifier_side_controls_ = false;
-#endif  // _WIN32 || __APPLE__
+#endif  // _WIN32 || __APPLE__ || __linux__
 }
 
 void KeyBindingEditor::SetBinding(const QString &binding) {
   filter_->SetBinding(binding);
-#if defined(_WIN32) || defined(__APPLE__)
+#if defined(_WIN32) || defined(__APPLE__) || defined(__linux__)
   SyncModifierSideControlsFromBinding();
 
   if (QPushButton *ok_button =
@@ -969,7 +1058,7 @@ void KeyBindingEditor::SetBinding(const QString &binding) {
       ok_button != nullptr) {
     ok_button->setEnabled(!binding.trimmed().isEmpty());
   }
-#endif  // _WIN32 || __APPLE__
+#endif  // _WIN32 || __APPLE__ || __linux__
 }
 }  // namespace gui
 }  // namespace mozc

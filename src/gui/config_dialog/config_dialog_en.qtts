@@ -44,6 +44,10 @@ Default: 600 ms (0.6 seconds).</translation>
         <translation>Nano (faster)</translation>
     </message>
     <message>
+        <source>Nano (not installed)</source>
+        <translation>Nano (not installed)</translation>
+    </message>
+    <message>
         <source>Medium (higher accuracy)</source>
         <translation>Medium (higher accuracy)</translation>
     </message>
