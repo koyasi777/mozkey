@@ -12,7 +12,9 @@
 namespace mozc::ibus {
 namespace {
 
-GObject* NewEngineForTest() { return G_OBJECT(g_object_new(G_TYPE_OBJECT, nullptr)); }
+GObject* NewEngineForTest() {
+  return G_OBJECT(g_object_new(G_TYPE_OBJECT, nullptr));
+}
 
 void DrainMainLoop() {
   while (g_main_context_pending(nullptr)) {
@@ -42,7 +44,7 @@ commands::SessionCommand MakeCommand(uint32_t generation) {
 TEST(DelayedCommandSchedulerTest, DeliversOriginalCommandAfterTimer) {
   std::vector<int> received;
   DelayedCommandScheduler scheduler(
-      [&](GObject*, const commands::SessionCommand& command) {
+      [&](GObject*, const commands::SessionCommand& command, EditTarget) {
         EXPECT_EQ(command.live_conversion_key(), "test-only-reading");
         received.push_back(command.live_conversion_generation());
       });
@@ -59,7 +61,7 @@ TEST(DelayedCommandSchedulerTest, DeliversOriginalCommandAfterTimer) {
 TEST(DelayedCommandSchedulerTest, FocusChangeCancelsOldCallback) {
   std::vector<int> received;
   DelayedCommandScheduler scheduler(
-      [&](GObject*, const commands::SessionCommand& command) {
+      [&](GObject*, const commands::SessionCommand& command, EditTarget) {
         received.push_back(command.live_conversion_generation());
       });
   GObject* old_engine = NewEngineForTest();
@@ -80,7 +82,7 @@ TEST(DelayedCommandSchedulerTest, FocusChangeCancelsOldCallback) {
 TEST(DelayedCommandSchedulerTest, DeactivationAndResetDiscardPending) {
   std::vector<int> received;
   DelayedCommandScheduler scheduler(
-      [&](GObject*, const commands::SessionCommand& command) {
+      [&](GObject*, const commands::SessionCommand& command, EditTarget) {
         received.push_back(command.live_conversion_generation());
       });
   GObject* engine = NewEngineForTest();
@@ -100,10 +102,44 @@ TEST(DelayedCommandSchedulerTest, DeactivationAndResetDiscardPending) {
   g_object_unref(engine);
 }
 
+TEST(DelayedCommandSchedulerTest, CoalescesOnlyCommandsOfTheSameKind) {
+  std::vector<int> received;
+  DelayedCommandScheduler scheduler(
+      [&](GObject*, const commands::SessionCommand& command, EditTarget origin) {
+        if (command.type() ==
+            commands::SessionCommand::RESUME_COMMAND_SEQUENCE) {
+          EXPECT_EQ(command.command_sequence_generation(), 29);
+          EXPECT_EQ(origin.selection, 17);
+          received.push_back(29);
+        } else {
+          EXPECT_EQ(command.live_conversion_generation(), 100);
+          EXPECT_EQ(origin.selection, 100);
+          received.push_back(100);
+        }
+      });
+  GObject* engine = NewEngineForTest();
+  EXPECT_FALSE(scheduler.IsActive(engine));
+  scheduler.Activate(engine);
+  EXPECT_TRUE(scheduler.IsActive(engine));
+  commands::SessionCommand resume;
+  resume.set_type(commands::SessionCommand::RESUME_COMMAND_SEQUENCE);
+  resume.set_command_sequence_generation(29);
+  ASSERT_TRUE(scheduler.Schedule(engine, resume, 1, {7, 17}));
+  for (uint32_t generation = 1; generation <= 100; ++generation) {
+    ASSERT_TRUE(scheduler.Schedule(engine, MakeCommand(generation), 1, {8, generation}));
+    EXPECT_EQ(scheduler.pending_count(), 2);
+  }
+  RunUntil(2, &received);
+  ASSERT_EQ(received.size(), 2);
+  EXPECT_NE(received[0], received[1]);
+  EXPECT_EQ(scheduler.pending_count(), 0);
+  g_object_unref(engine);
+}
+
 TEST(DelayedCommandSchedulerTest, DestroyedEngineCannotReceiveCallback) {
   std::vector<int> received;
   DelayedCommandScheduler scheduler(
-      [&](GObject*, const commands::SessionCommand& command) {
+      [&](GObject*, const commands::SessionCommand& command, EditTarget) {
         received.push_back(command.live_conversion_generation());
       });
   GObject* engine = NewEngineForTest();
@@ -120,7 +156,7 @@ TEST(DelayedCommandSchedulerTest, DelayedReplyMayScheduleAnotherCallback) {
   GObject* engine = NewEngineForTest();
   DelayedCommandScheduler* scheduler_ptr = nullptr;
   DelayedCommandScheduler scheduler(
-      [&](GObject* target, const commands::SessionCommand& command) {
+      [&](GObject* target, const commands::SessionCommand& command, EditTarget) {
         received.push_back(command.live_conversion_generation());
         if (command.live_conversion_generation() == 1) {
           EXPECT_TRUE(scheduler_ptr->Schedule(target, MakeCommand(2), 1));

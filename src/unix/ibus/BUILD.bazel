@@ -119,6 +119,9 @@ mozc_cc_library(
     srcs = mozc_select(linux = ["property_handler.cc"]),
     hdrs = mozc_select(linux = ["property_handler.h"]),
     deps = [
+        "//unix/common:output_util",
+        "//unix/common:candidate_click",
+        ":key_event_handler",
         ":ibus_header",
         ":ibus_utils",
         ":ibus_wrapper",
@@ -193,14 +196,40 @@ mozc_cc_test(
     ],
 )
 
+# Both Linux frontends consume X keysyms. Only the numeric IBus constants
+# are needed here. Do not link the IBus engine or GLib event loop into Fcitx.
+mozc_cc_library(
+    name = "key_event_handler",
+    srcs = mozc_select(linux = [
+        "key_event_handler.cc",
+        "key_translator.cc",
+    ]),
+    hdrs = mozc_select(linux = [
+        "candidate_menu.h",
+        "key_event_handler.h",
+        "key_translator.h",
+    ]),
+    visibility = ["//unix:__subpackages__"],
+    deps = [
+        ":ibus_header",
+        "//base:vlog",
+        "//base/container:flat_map",
+        "//base/strings:unicode",
+        "//protocol:commands_cc_proto",
+        "//protocol:config_cc_proto",
+        "//unix/common:output_util",
+        "@com_google_absl//absl/log",
+        "@com_google_absl//absl/log:check",
+        "@com_google_absl//absl/strings",
+    ],
+)
+
 mozc_cc_library(
     name = "ibus_mozc_lib",
     srcs = mozc_select(
         linux = [
             "engine_registrar.cc",
             "ibus_candidate_window_handler.cc",
-            "key_event_handler.cc",
-            "key_translator.cc",
             "mozc_engine.cc",
             "preedit_handler.cc",
             "surrounding_text_util.cc",
@@ -212,8 +241,6 @@ mozc_cc_library(
             "engine_interface.h",
             "engine_registrar.h",
             "ibus_candidate_window_handler.h",
-            "key_event_handler.h",
-            "key_translator.h",
             "mozc_engine.h",
             "preedit_handler.h",
             "surrounding_text_util.h",
@@ -223,6 +250,7 @@ mozc_cc_library(
         "ENABLE_QT_RENDERER",
     ],
     deps = [
+        "//unix/common:candidate_click",
         ":candidate_window_handler",
         ":delayed_command_scheduler",
         ":ibus_config",
@@ -230,9 +258,11 @@ mozc_cc_library(
         ":ibus_property_handler",
         ":ibus_utils",
         ":ibus_wrapper",
+        ":key_event_handler",
         "//base:clock",
         "//base:const",
         "//base:file_util",
+        "//base/strings:unicode",
         "//base:system_util",
         "//base:util",
         "//base:vlog",
@@ -240,8 +270,13 @@ mozc_cc_library(
         "//client",
         "//protocol:candidate_window_cc_proto",
         "//protocol:commands_cc_proto",
+        "//config:linux_kana_layout",
+        "//config:linux_preedit",
         "//protocol:config_cc_proto",
         "//renderer:renderer_client",
+        "//renderer:renderer_interface",
+        "//unix/common:output_util",
+        "//unix/common:surrounding_text",
         "@com_google_absl//absl/container:flat_hash_map",
         "@com_google_absl//absl/flags:flag",
         "@com_google_absl//absl/log",
@@ -351,6 +386,7 @@ mozc_cc_test(
     deps = [
         ":ibus_config",
         ":ibus_mozc_lib",
+        ":key_event_handler",
         "//base:clock",
         "//base:port",
         "//base:util",
@@ -358,6 +394,8 @@ mozc_cc_test(
         "//client:client_mock",
         "//protocol:commands_cc_proto",
         "//protocol:config_cc_proto",
+        "//protocol:renderer_cc_proto",
+        "//renderer:renderer_mock",
         "//testing:gunit_main",
         "//testing:test_peer",
         "@com_google_absl//absl/container:flat_hash_map",
@@ -377,6 +415,10 @@ mozc_cc_library(
     ),
     copts = mozc_select(linux = ["-Ithird_party/glib"]),
     deps = [
+        "//base:system_util",
+        "//unix/common:candidate_click",
+        "//unix/common:output_util",
+        "//renderer:conversion_status_indicator",
         ":ibus_header",
         "//base:coordinates",
         "//base:port",

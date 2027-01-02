@@ -53,6 +53,7 @@ struct {
     {IBUS_Delete, commands::KeyEvent::DEL},
     {IBUS_BackSpace, commands::KeyEvent::BACKSPACE},
     {IBUS_Insert, commands::KeyEvent::INSERT},
+    {IBUS_Kanji, commands::KeyEvent::KANJI},
     {IBUS_Henkan, commands::KeyEvent::HENKAN},
     {IBUS_Muhenkan, commands::KeyEvent::MUHENKAN},
     {IBUS_Hiragana, commands::KeyEvent::KANA},
@@ -101,13 +102,19 @@ struct {
     {IBUS_KP_Equal, commands::KeyEvent::EQUALS},
     {IBUS_KP_Multiply, commands::KeyEvent::MULTIPLY},
     {IBUS_KP_Add, commands::KeyEvent::ADD},
-    {IBUS_KP_Separator, commands::KeyEvent::SEPARATOR},
+    {IBUS_KP_Separator, commands::KeyEvent::COMMA},
+    {IBUS_KP_Begin, commands::KeyEvent::CLEAR},
     {IBUS_KP_Subtract, commands::KeyEvent::SUBTRACT},
     {IBUS_KP_Decimal, commands::KeyEvent::DECIMAL},
     {IBUS_KP_Divide, commands::KeyEvent::DIVIDE},
     {IBUS_KP_Space, commands::KeyEvent::SPACE},
     {IBUS_KP_Tab, commands::KeyEvent::TAB},
     {IBUS_KP_Enter, commands::KeyEvent::ENTER},
+    {IBUS_ISO_Enter, commands::KeyEvent::ENTER},
+    {IBUS_KP_F1, commands::KeyEvent::F1},
+    {IBUS_KP_F2, commands::KeyEvent::F2},
+    {IBUS_KP_F3, commands::KeyEvent::F3},
+    {IBUS_KP_F4, commands::KeyEvent::F4},
     {IBUS_KP_Home, commands::KeyEvent::HOME},
     {IBUS_KP_Left, commands::KeyEvent::LEFT},
     {IBUS_KP_Up, commands::KeyEvent::UP},
@@ -119,7 +126,6 @@ struct {
     {IBUS_KP_Delete, commands::KeyEvent::DEL},
     {IBUS_KP_Insert, commands::KeyEvent::INSERT},
     {IBUS_Caps_Lock, commands::KeyEvent::CAPS_LOCK},
-    {IBUS_ISO_Left_Tab, commands::KeyEvent::TAB},
 };
 
 // Checks "container" contains "key" value or not
@@ -142,6 +148,241 @@ class KeyTranslatorTest : public testing::Test {
 
   std::unique_ptr<KeyTranslator> translator_;
 };
+
+TEST_F(KeyTranslatorTest, KanaPositionRowsAndShiftLevels) {
+  commands::KeyEvent out;
+  const auto check = [&](bool jp, uint start, const char* symbols) {
+    for (uint i = 0; symbols[i]; ++i) {
+      for (uint mods : {0u, static_cast<uint>(IBUS_SHIFT_MASK)}) {
+        commands::KeyEvent expected;
+        ASSERT_TRUE(translator_->Translate(symbols[i], 0, mods,
+                                           config::Config::KANA, jp, &expected));
+        ASSERT_TRUE(expected.has_key_string());
+        ASSERT_TRUE(translator_->Translate('x', start + i, mods,
+                                           config::Config::KANA, jp, &out, true));
+        EXPECT_EQ(out.key_string(), expected.key_string()) << start + i;
+        EXPECT_EQ(out.key_code(), 'x');
+      }
+    }
+  };
+  for (bool jp : {true, false}) {
+    check(jp, 2, jp ? "1234567890-^" : "1234567890-=");
+    check(jp, 16, jp ? "qwertyuiop@[" : "qwertyuiop[]");
+    check(jp, 30, jp ? "asdfghjkl;:" : "asdfghjkl;'");
+    check(jp, 43, jp ? "]" : "\\");
+    check(jp, 44, "zxcvbnm,./");
+  }
+  check(false, 41, "`");
+  check(true, 89, "\\");
+  ASSERT_TRUE(translator_->Translate('x', 124, 0, config::Config::KANA, true,
+                                     &out, true));
+  EXPECT_EQ(out.key_string(), "ー");
+}
+
+TEST_F(KeyTranslatorTest, LegacyLatinUsesLayoutTableOnlyForPositionalKana) {
+  KeyTranslator translator(ibus_keyval_to_unicode);
+  commands::KeyEvent out;
+  for (uint sym : {IBUS_KEY_Lstroke, IBUS_KEY_scaron, IBUS_KEY_ccaron}) {
+    ASSERT_TRUE(translator.Translate(sym, 3, 0, config::Config::KANA, true,
+                                     &out, true));
+    EXPECT_EQ(out.key_code(), ibus_keyval_to_unicode(sym));
+    EXPECT_NE(out.key_code(), sym);
+    EXPECT_EQ(out.key_string(), "ふ");
+    EXPECT_FALSE(translator.Translate(sym, 3, IBUS_MOD5_MASK,
+                                      config::Config::KANA, true, &out, true));
+    EXPECT_FALSE(translator.Translate(sym, 3, 0, config::Config::KANA, true,
+                                      &out, false));
+    EXPECT_FALSE(translator.Translate(sym, 3, 0, config::Config::ROMAN, true,
+                                      &out, true));
+  }
+  for (uint sym : {0x14bu, 0x6c1u, 0xfe51u}) {
+    EXPECT_FALSE(translator.Translate(sym, 3, 0, config::Config::KANA, true,
+                                      &out, true));
+  }
+}
+
+TEST_F(KeyTranslatorTest, PositionKanaUsesPrintableLatinLevelsOnly) {
+  commands::KeyEvent out;
+  for (uint sym : {0xe9u, 0xfcu, 0x0100014bu, 0x01001ea1u, 0x01001ebfu}) {
+    ASSERT_TRUE(translator_->Translate(sym, 3, 0, config::Config::KANA, true,
+                                       &out, true));
+    EXPECT_EQ(out.key_code(), sym & 0xffffffu);
+    EXPECT_EQ(out.key_string(), "ふ");
+    ASSERT_TRUE(translator_->Translate(sym, 4, IBUS_SHIFT_MASK,
+                                       config::Config::KANA, false, &out, true));
+    EXPECT_EQ(out.key_string(), "ぁ");
+    EXPECT_EQ(out.modifier_keys_size(), 0);
+    for (uint mask : {IBUS_CONTROL_MASK, IBUS_MOD1_MASK, IBUS_MOD3_MASK,
+                      IBUS_MOD4_MASK, IBUS_MOD5_MASK, IBUS_SUPER_MASK}) {
+      EXPECT_FALSE(translator_->Translate(sym, 3, mask, config::Config::KANA,
+                                           true, &out, true));
+    }
+    EXPECT_FALSE(translator_->Translate(sym, 3, 0, config::Config::ROMAN, true,
+                                         &out, true));
+    EXPECT_FALSE(translator_->Translate(sym, 3, 0, config::Config::KANA, true,
+                                         &out, false));
+    EXPECT_FALSE(translator_->Translate(sym, 0, 0, config::Config::KANA, true,
+                                         &out, true));
+  }
+  for (uint sym : {0xa0u, 0xadu, 0xfe51u, 0xfe03u, 0x0100200bu, 0x14bu,
+                   0x01000301u, 0x01001f00u, 0x02001ea1u}) {
+    EXPECT_FALSE(translator_->Translate(sym, 3, 0, config::Config::KANA, true,
+                                         &out, true));
+  }
+}
+
+TEST_F(KeyTranslatorTest, KanaPositionNeverOverridesNativeLevelsOrShortcuts) {
+  commands::KeyEvent out;
+  for (uint code : {0u, 1u, 28u, 200u}) {
+    ASSERT_TRUE(translator_->Translate('[', code, 0, config::Config::KANA, true,
+                                       &out, true));
+    EXPECT_EQ(out.key_string(), "゜");
+  }
+  for (uint mods : {IBUS_MOD3_MASK, IBUS_MOD5_MASK}) {
+    ASSERT_TRUE(translator_->Translate('[', 26, mods, config::Config::KANA,
+                                       true, &out, true));
+    EXPECT_EQ(out.key_string(), "゜");
+  }
+  for (uint mods : {IBUS_CONTROL_MASK, IBUS_MOD1_MASK}) {
+    ASSERT_TRUE(translator_->Translate('x', 26, mods, config::Config::KANA,
+                                       true, &out, true));
+    EXPECT_FALSE(out.has_key_string());
+    EXPECT_EQ(out.key_code(), 'x');
+  }
+  ASSERT_TRUE(translator_->Translate(IBUS_kana_A, 26, 0, config::Config::KANA,
+                                     true, &out, true));
+  EXPECT_EQ(out.key_string(), "あ");
+  ASSERT_TRUE(translator_->Translate('x', 26, 0, config::Config::ROMAN, true,
+                                     &out, true));
+  EXPECT_FALSE(out.has_key_string());
+}
+
+TEST_F(KeyTranslatorTest, NativeKanaAlreadyEncodesShiftLevel) {
+  commands::KeyEvent out;
+  for (bool jp : {false, true}) {
+    for (uint mask : {0u, static_cast<uint>(IBUS_SHIFT_MASK)}) {
+      for (uint k = IBUS_kana_fullstop; k <= IBUS_semivoicedsound; ++k) {
+        ASSERT_TRUE(translator_->Translate(k, 0, mask, config::Config::KANA,
+                                          jp, &out)) << k;
+        EXPECT_TRUE(out.has_key_code());
+        EXPECT_GE(out.key_code(), 0x3000u);
+        EXPECT_EQ(out.key_string().size(), 3);
+        EXPECT_EQ(out.modifier_keys_size(), 0);
+        EXPECT_FALSE(out.has_special_key());
+      }
+    }
+  }
+  const auto check = [&](uint sym, char32_t cp, const char* expected) {
+    ASSERT_TRUE(translator_->Translate(sym, 0, IBUS_SHIFT_MASK,
+                                       config::Config::KANA, true, &out));
+    EXPECT_EQ(out.key_code(), cp);
+    EXPECT_EQ(out.key_string(), expected);
+  };
+  check(IBUS_kana_fullstop, U'。', "。");
+  check(IBUS_kana_A, U'あ', "あ");
+  check(IBUS_kana_a, U'ぁ', "ぁ");
+  check(IBUS_kana_tsu, U'っ', "っ");
+  check(IBUS_kana_WO, U'を', "を");
+  check(IBUS_prolongedsound, U'ー', "ー");
+  check(IBUS_kana_N, U'ん', "ん");
+  check(IBUS_voicedsound, U'゛', "゛");
+  check(IBUS_semivoicedsound, U'゜', "゜");
+}
+
+TEST_F(KeyTranslatorTest, NativeKanaRespectsMethodAndShortcuts) {
+  commands::KeyEvent out;
+  EXPECT_FALSE(translator_->Translate(IBUS_kana_A, 0, 0,
+                                       config::Config::ROMAN, true, &out));
+  for (auto mask : {IBUS_CONTROL_MASK, IBUS_MOD1_MASK}) {
+    EXPECT_FALSE(translator_->Translate(IBUS_kana_A, 0, mask,
+                                         config::Config::KANA, true, &out));
+  }
+  for (uint k : {IBUS_kana_fullstop - 1, IBUS_semivoicedsound + 1}) {
+    EXPECT_FALSE(translator_->Translate(k, 0, 0, config::Config::KANA, true,
+                                         &out));
+  }
+}
+
+TEST_F(KeyTranslatorTest, JapanesePositionsDisambiguateSharedSymbols) {
+  const auto check = [&](uint sym, uint code, uint mods, bool jp,
+                         const char* expected) {
+    commands::KeyEvent key;
+    ASSERT_TRUE(translator_->Translate(sym, code, mods, config::Config::KANA,
+                                       jp, &key));
+    EXPECT_EQ(key.key_code(), sym);
+    EXPECT_EQ(key.key_string(), expected);
+    EXPECT_EQ(key.modifier_keys_size(), 0);
+  };
+  for (uint mods : {0u, static_cast<uint>(IBUS_SHIFT_MASK)}) {
+    check('~', 11, mods, true, "を");
+    check('~', 13, mods, true, "へ");
+    check('~', 13, mods, false, "ろ");
+  }
+  check('0', 11, IBUS_SHIFT_MASK, true, "を");
+  check('^', 13, IBUS_SHIFT_MASK, true, "へ");
+  check('~', 0, IBUS_SHIFT_MASK, true, "を");
+  check('\\', 124, 0, true, "ー");
+  check('\\', 89, 0, true, "ろ");
+  check('\\', 124, 0, false, "む");
+  commands::KeyEvent key;
+  ASSERT_TRUE(translator_->Translate('~', 13, IBUS_SHIFT_MASK,
+                                     config::Config::ROMAN, true, &key));
+  EXPECT_EQ(key.key_code(), '~');
+  EXPECT_FALSE(key.has_key_string());
+}
+
+TEST_F(KeyTranslatorTest, UnicodeKanaKeysymsMatchTheNativeRepertoire) {
+  constexpr uint kUnicode = 0x01000000;
+  commands::KeyEvent native;
+  commands::KeyEvent key;
+  for (uint sym = IBUS_kana_fullstop; sym <= IBUS_semivoicedsound; ++sym) {
+    ASSERT_TRUE(translator_->Translate(sym, 0, 0, config::Config::KANA, true,
+                                       &native));
+    const uint half = U'｡' + sym - IBUS_kana_fullstop;
+    for (uint cp : {half, native.key_code()}) {
+      ASSERT_TRUE(translator_->Translate(kUnicode + cp, 0, IBUS_SHIFT_MASK,
+                                         config::Config::KANA, false, &key));
+      EXPECT_EQ(key.key_code(), native.key_code());
+      EXPECT_EQ(key.key_string(), native.key_string());
+      EXPECT_EQ(key.modifier_keys_size(), 0);
+    }
+  }
+  ASSERT_TRUE(translator_->Translate(kUnicode + U'ョ', 0, 0,
+                                     config::Config::KANA, false, &key));
+  EXPECT_EQ(key.key_string(), "ょ");
+  EXPECT_FALSE(translator_->Translate(kUnicode + U'ョ', 0, 0,
+                                      config::Config::ROMAN, true, &key));
+  for (uint sym : {0x30e7u, 0x01003000u, 0x01003099u, 0x0100ffa0u,
+                   0x020030e7u}) {
+    EXPECT_FALSE(translator_->Translate(sym, 0, 0, config::Config::KANA,
+                                        true, &key));
+    EXPECT_FALSE(key.has_key_string());
+  }
+}
+
+TEST_F(KeyTranslatorTest, UnicodeKanaLettersUseSingleHiraganaKeys) {
+  commands::KeyEvent key;
+  constexpr uint kUnicode = 0x01000000;
+  for (char32_t cp = U'ぁ'; cp <= U'ゖ'; ++cp) {
+    for (const uint sym : {kUnicode + cp, kUnicode + cp + 0x60u}) {
+      for (bool jp : {false, true}) {
+        ASSERT_TRUE(translator_->Translate(sym, 0, IBUS_SHIFT_MASK,
+                                           config::Config::KANA, jp, &key));
+        EXPECT_EQ(key.key_code(), cp);
+        EXPECT_EQ(key.key_string().size(), 3);
+        EXPECT_EQ(key.modifier_keys_size(), 0);
+        EXPECT_FALSE(translator_->Translate(sym, 0, IBUS_CONTROL_MASK,
+                                            config::Config::KANA, jp, &key));
+        EXPECT_FALSE(translator_->Translate(sym, 0, 0,
+                                            config::Config::ROMAN, jp, &key));
+      }
+    }
+  }
+  for (uint cp : {0x3099u, 0x309au, 0x309eu, 0x30f7u, 0x30fau}) {
+    EXPECT_FALSE(translator_->Translate(kUnicode + cp, 0, 0,
+                                        config::Config::KANA, true, &key));
+  }
+}
 
 TEST_F(KeyTranslatorTest, TranslateAscii) {
   commands::KeyEvent out;
@@ -181,6 +422,28 @@ TEST_F(KeyTranslatorTest, TranslateSpecial) {
   ASSERT_TRUE(out.has_special_key());
   EXPECT_EQ(out.special_key(), commands::KeyEvent::KANA);
   EXPECT_EQ(out.modifier_keys_size(), 0);
+}
+
+TEST_F(KeyTranslatorTest, BackTabKeepsDirectionAfterConsumedShift) {
+  using Key = commands::KeyEvent;
+  Key out;
+  for (auto method : {config::Config::KANA, config::Config::ROMAN}) {
+    for (uint mods : {0u, static_cast<uint>(IBUS_SHIFT_MASK),
+                      static_cast<uint>(IBUS_CONTROL_MASK)}) {
+      ASSERT_TRUE(translator_->Translate(IBUS_ISO_Left_Tab, 0, mods, method,
+                                         true, &out));
+      EXPECT_EQ(out.special_key(), Key::TAB);
+      EXPECT_TRUE(IsContained(Key::SHIFT, out.modifier_keys()));
+      const bool ctrl = mods & IBUS_CONTROL_MASK;
+      EXPECT_EQ(IsContained(Key::CTRL, out.modifier_keys()), ctrl);
+      EXPECT_EQ(out.modifier_keys_size(), ctrl ? 2 : 1);
+    }
+    for (uint tab : {IBUS_Tab, IBUS_KP_Tab}) {
+      ASSERT_TRUE(translator_->Translate(tab, 0, 0, method, true, &out));
+      EXPECT_EQ(out.special_key(), Key::TAB);
+      EXPECT_EQ(out.modifier_keys_size(), 0);
+    }
+  }
 }
 
 TEST_F(KeyTranslatorTest, TranslateSingleModifierMasks) {

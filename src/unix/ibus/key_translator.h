@@ -44,7 +44,10 @@ namespace ibus {
 // the input of session_interface.
 class KeyTranslator {
  public:
-  KeyTranslator() = default;
+  // Each frontend supplies its own legacy XKB mapping, keeping the Fcitx
+  // module independent of libibus. Zero represents an unmapped symbol.
+  using UnicodeLookup = uint (*)(uint);
+  explicit KeyTranslator(UnicodeLookup lookup = nullptr) : lookup_(lookup) {}
   KeyTranslator(const KeyTranslator&) = delete;
   KeyTranslator& operator=(const KeyTranslator&) = delete;
   virtual ~KeyTranslator() = default;
@@ -53,9 +56,11 @@ class KeyTranslator {
   // Returns true if ibus keycode is successfully converted to Mozc key code.
   bool Translate(uint keyval, uint keycode, uint modifiers,
                  config::Config::PreeditMethod method, bool layout_is_jp,
-                 commands::KeyEvent* out_event) const;
+                 commands::KeyEvent* out_event, bool by_position = false) const;
 
  private:
+  const UnicodeLookup lookup_;
+
   // Returns true iff |keyval| is a key with a kana assigned.
   bool IsKanaAvailable(uint keyval, uint keycode, uint modifiers,
                        bool layout_is_jp, std::string* out) const;

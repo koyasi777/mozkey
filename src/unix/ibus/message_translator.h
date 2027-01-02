@@ -67,6 +67,7 @@ class LocaleBasedMessageTranslator : public MessageTranslatorInterface {
   LocaleBasedMessageTranslator& operator=(const LocaleBasedMessageTranslator&) =
       delete;
   explicit LocaleBasedMessageTranslator(const std::string& locale_name);
+  bool IsJapanese() const { return !utf8_japanese_map_.empty(); }
   std::string MaybeTranslate(const std::string& message) const override;
 
  private:

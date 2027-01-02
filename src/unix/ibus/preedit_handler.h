@@ -30,7 +30,11 @@
 #ifndef MOZC_UNIX_IBUS_PREEDIT_HANDLER_H_
 #define MOZC_UNIX_IBUS_PREEDIT_HANDLER_H_
 
+#include <cstdint>
+#include <optional>
+
 #include "protocol/commands.pb.h"
+#include "protocol/config.pb.h"
 #include "unix/ibus/ibus_wrapper.h"
 
 namespace mozc {
@@ -41,15 +45,35 @@ namespace internal {
 // index). The active editing caret must win over the highlighted segment when
 // displaying live conversion; ordinary conversion retains Mozc's legacy IBus
 // candidate-window positioning behavior.
-int GetPreeditCursorPosition(const commands::Output& output);
+uint32_t GetPreeditCursorPosition(const commands::Output& output);
 }  // namespace internal
+
+// Copy only supported presentation attributes from the active config.
+// IBus has no RGB channel for the underline.
+struct PreeditColors {
+  std::optional<uint32_t> foreground;
+  std::optional<uint32_t> background;
+  // Used only for a highlight without a custom background.
+  uint32_t highlight_background = 0xd1eaff;
+};
 
 class PreeditHandler {
  public:
   PreeditHandler() = default;
   ~PreeditHandler() = default;
 
+  // A new input context cannot inherit the previous one's visible preedit.
+  void BeginFocus() { visible_ = false; }
+  bool visible() const { return visible_; }
+  void SetColors(const config::Config& config);
   bool Update(IbusEngineWrapper* engine, const commands::Output& output);
+
+ private:
+  PreeditColors input_;
+  PreeditColors pending_;
+  PreeditColors target_;
+  PreeditColors correction_;
+  bool visible_ = false;
 };
 
 }  // namespace ibus

@@ -29,14 +29,13 @@
 
 #include "unix/ibus/ibus_candidate_window_handler.h"
 
-#include <cstdio>
-#include <cstdlib>
+#include <algorithm>
+#include <cstddef>
 #include <string>
 
-#include "absl/strings/str_format.h"
 #include "protocol/candidate_window.pb.h"
 #include "protocol/commands.pb.h"
-#include "protocol/config.pb.h"
+#include "unix/common/output_util.h"
 #include "unix/ibus/ibus_wrapper.h"
 
 namespace mozc {
@@ -44,41 +43,14 @@ namespace ibus {
 
 namespace {
 
-// Maximum Number of candidate words per page.
-constexpr size_t kPageSize = 9;
+// libibus requires 1 <= page_size <= 16 (ibuslookuptable.h).
+constexpr size_t kMaxPageSize = 16;
 
-// Returns a text for the candidate footer.
-std::string GetFooterText(const commands::CandidateWindow& candidate_window) {
-  if (!candidate_window.has_footer()) {
-    return "";
-  }
-
-  const commands::Footer& footer = candidate_window.footer();
-  std::string text;
-  if (footer.has_label()) {
-    // TODO(yusukes,mozc-team): label() is not localized. Currently, it's always
-    // written in Japanese (in UTF-8).
-    text = footer.label();
-  } else if (footer.has_sub_label()) {
-    // Windows client shows sub_label() only when label() is not specified. We
-    // follow the policy.
-    text = footer.sub_label();
-  }
-
-  if (footer.has_index_visible() && footer.index_visible() &&
-      candidate_window.has_focused_index()) {
-    text += (text.empty() ? "" : " ") +
-            absl::StrFormat("%d/%d", candidate_window.focused_index() + 1,
-                            candidate_window.size());
-  }
-  return text;
-}
 }  // namespace
 
 void IBusCandidateWindowHandler::Update(IbusEngineWrapper* engine,
                                         const commands::Output& output) {
   UpdateCandidateWindow(engine, output);
-  UpdateAuxiliaryText(engine, output);
 }
 
 void IBusCandidateWindowHandler::UpdateCursorRect(IbusEngineWrapper* engine) {
@@ -88,15 +60,12 @@ void IBusCandidateWindowHandler::UpdateCursorRect(IbusEngineWrapper* engine) {
 
 void IBusCandidateWindowHandler::Hide(IbusEngineWrapper* engine) {
   engine->HideLookupTable();
-  engine->HideAuxiliaryText();
 }
 
 void IBusCandidateWindowHandler::Show(IbusEngineWrapper* engine) {
   engine->ShowLookupTable();
-  engine->ShowAuxiliaryText();
 }
 
-// TODO(hsumita): Writes test for this method.
 bool IBusCandidateWindowHandler::UpdateCandidateWindow(
     IbusEngineWrapper* engine, const commands::Output& output) {
   if (!output.has_candidate_window() ||
@@ -117,12 +86,10 @@ bool IBusCandidateWindowHandler::UpdateCandidateWindow(
     }
   }
 
-  size_t page_size = kPageSize;
-  if (candidate_window.has_category() &&
-      candidate_window.category() == commands::SUGGESTION &&
-      page_size > candidate_window.candidate_size()) {
-    page_size = candidate_window.candidate_size();
-  }
+  // The supplied rows represent the server's visible window, including
+  // incomplete final pages and user-configured suggestion counts.
+  const size_t page_size =
+      std::min<size_t>(candidate_window.candidate_size(), kMaxPageSize);
   IbusLookupTableWrapper table(page_size, cursor_pos, cursor_visible);
   if (candidate_window.direction() == commands::CandidateWindow::VERTICAL) {
     table.SetOrientation(IBUS_ORIENTATION_VERTICAL);
@@ -133,34 +100,18 @@ bool IBusCandidateWindowHandler::UpdateCandidateWindow(
   for (int i = 0; i < candidate_window.candidate_size(); ++i) {
     const commands::CandidateWindow::Candidate& candidate =
         candidate_window.candidate(i);
-    table.AppendCandidate(candidate.value());
-
-    const bool has_label =
-        candidate.has_annotation() && candidate.annotation().has_shortcut();
-    // Need to append an empty string when the candidate does not have a
-    // shortcut. Otherwise the ibus lookup table shows numeric labels.
-    table.AppendLabel(has_label ? candidate.annotation().shortcut() : "");
+    std::string text =
+        unix_frontend::CandidateText(output, candidate, japanese_labels_);
+    if (!candidate.annotation().description().empty()) {
+      text += "  " + candidate.annotation().description();
+    }
+    table.AppendCandidate(text);
+    // Append empty labels too, otherwise IBus invents numeric shortcuts.
+    table.AppendLabel(unix_frontend::CandidateLabel(candidate, japanese_labels_));
   }
 
   // `table` is released by UpdateLookupTable.
   engine->UpdateLookupTable(&table);
-  return true;
-}
-
-// TODO(hsumita): Writes test for this method.
-bool IBusCandidateWindowHandler::UpdateAuxiliaryText(
-    IbusEngineWrapper* engine, const commands::Output& output) {
-  if (!output.has_candidate_window()) {
-    engine->HideAuxiliaryText();
-    return true;
-  }
-
-  const std::string footer_text = GetFooterText(output.candidate_window());
-  if (footer_text.empty()) {
-    engine->HideAuxiliaryText();
-  } else {
-    engine->UpdateAuxiliaryText(footer_text);
-  }
   return true;
 }
 

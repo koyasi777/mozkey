@@ -61,8 +61,12 @@ class EngineInterface {
   // The interface function for the "enable" signal
   virtual void Enable(IbusEngineWrapper* engine) = 0;
 
-  // The interface function for the "focus-in" signal
-  virtual void FocusIn(IbusEngineWrapper* engine) = 0;
+  // Only the kind of focus crosses the adapter. Do not retain client
+  // names, application identifiers or the D-Bus path of the input field.
+  // A transport may report cursor and anchor but provide no way to
+  // complete a surrounding edit or to establish the field's privacy.
+  enum class FocusKind { kAnonymous, kInput, kBackground, kSelectionOnly };
+  virtual void FocusIn(IbusEngineWrapper* engine, FocusKind kind) = 0;
 
   // The interface function for the "focus-out" signal
   virtual void FocusOut(IbusEngineWrapper* engine) = 0;
@@ -100,6 +104,9 @@ class EngineInterface {
   // The interface function for the "set-cursor-location" signal
   virtual void SetCursorLocation(IbusEngineWrapper* engine, int x, int y, int w,
                                  int h) = 0;
+
+  virtual void SetSurroundingText(IbusEngineWrapper* engine, IBusText* text,
+                                  uint cursor, uint anchor) = 0;
 
   // The interface function for the "set-content-type" signal
   virtual void SetContentType(IbusEngineWrapper* engine, uint purpose,
