@@ -41,6 +41,7 @@
 
 // For mozc::commands::CompositionMode
 #include "client/client_interface.h"
+#include "mac/renderer_layout.h"
 #include "protocol/commands.pb.h"
 #include "protocol/config.pb.h"
 #include "protocol/renderer_command.pb.h"
@@ -93,7 +94,7 @@
   uint16_t lastKeyCode_;
 
   /** |mozcRenderer_| controls the candidate windows. */
-  std::unique_ptr<mozc::renderer::RendererInterface> mozcRenderer_;
+  std::shared_ptr<mozc::renderer::RendererInterface> mozcRenderer_;
 
   /** |rendererCommand_| stores the command sent to |mozcRenderer_| */
   mozc::commands::RendererCommand rendererCommand_;
@@ -102,9 +103,17 @@
   bool hasWritingDirection_;
   bool verticalWriting_;
 
-  /** Frozen left edge of the live-conversion ruby anchor while composition stays active. */
-  int liveConversionAnchorLeft_;
-  bool hasLiveConversionAnchorLeft_;
+  // The renderer lease is independent of conversion callbacks and learning.
+  bool rendererActive_;
+  bool showRuby_;
+  bool fixedRuby_;
+  uint64_t inputRevision_;
+  uint64_t rendererGeneration_;
+  __weak id rendererClient_;
+  NSTimer *rendererTimer_;
+  mozc::mac::RendererLayout rendererLayout_;
+  NSTimeInterval lastBoundsCheck_;
+  bool forceLayout_;
 
   /** Session-local opt-out for the packaged dictionary tools. */
   bool suppressLiveConversion_;

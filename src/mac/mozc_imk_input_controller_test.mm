@@ -57,6 +57,7 @@
 #include "testing/gunit.h"
 
 @interface MozcImkInputController (CallbackTestAccess)
+- (void)delayedUpdateCandidates;
 - (void)dispatchSessionCommand:(const mozc::commands::SessionCommand *)command client:(id)sender;
 @end
 
@@ -108,6 +109,21 @@
 @property(readwrite, assign) NSRect expectedCursor;
 @property(readwrite) NSDictionary *expectedAttributes;
 @property(readwrite, assign) NSRange expectedRange;
+@property(nonatomic, strong) NSDictionary *startAttributes;
+@property(nonatomic, weak) MozcImkInputController *clearOnLayout;
+@property(nonatomic) BOOL throwOnLayout;
+@property(nonatomic) BOOL invalidActualRange;
+@property(nonatomic, strong) NSDictionary *tailAttributes;
+@property(nonatomic, weak) MozcImkInputController *clearOnTail;
+@property(nonatomic) NSPoint rangeTranslation;
+@property(nonatomic) NSPoint startTranslation;
+@property(nonatomic) BOOL throwOnRange;
+@property(nonatomic, weak) MozcImkInputController *clearOnRange;
+@property(nonatomic) NSRange lastAnchorRequest;
+@property(nonatomic) BOOL splitAfterPair;
+@property(nonatomic) BOOL verticalRects;
+@property(nonatomic) BOOL lowerOrigin;
+@property(nonatomic) BOOL rejectColumn;
 @property(nonatomic) BOOL reportZeroLength;
 @property(nonatomic) BOOL truncatePrefix;
 @property(nonatomic) BOOL moveAfterRead;
@@ -154,8 +170,36 @@
   counters_[std::string("attributesForCharacterIndex:") +
             std::to_string(index)]++;
   lastCharacterIndex_ = index;
+  if (self.throwOnLayout) [NSException raise:NSInvalidArgumentException format:@"No layout"];
+  if (self.clearOnLayout) [self.clearOnLayout clearCandidates];
   *rect = expectedCursor;
-  return expectedAttributes;
+  if (index == 2 && self.clearOnTail) [self.clearOnTail clearCandidates];
+  if (index == 2 && self.tailAttributes) return self.tailAttributes;
+  return index == 0 && self.startAttributes ? self.startAttributes : expectedAttributes;
+}
+
+- (NSRect)firstRectForCharacterRange:(NSRange)range actualRange:(NSRangePointer)actual {
+  counters_["firstRectForCharacterRange:"]++;
+  if (actual) *actual = self.invalidActualRange ? NSMakeRange(NSNotFound, 0) : range;
+  if (range.length < expectedRange.length) self.lastAnchorRequest = range;
+  if (self.splitAfterPair && range.location == expectedRange.location && range.length == 3) {
+    range.length = 2;
+    if (actual) *actual = range;
+  }
+  if (self.verticalRects) {
+    if (self.rejectColumn && range.length == 3 && actual) *actual = NSMakeRange(NSNotFound, 0);
+    const CGFloat advance = range.length == 3 ? 32 : 16;
+    return NSMakeRect(100 + self.rangeTranslation.x,
+                      600 + self.rangeTranslation.y - (self.lowerOrigin ? advance : 0),
+                      20, advance);
+  }
+  if (self.throwOnRange) [NSException raise:NSInvalidArgumentException format:@"No range"];
+  if (self.clearOnRange) [self.clearOnRange clearCandidates];
+  const NSPoint extra = range.location == expectedRange.location ? self.startTranslation : NSZeroPoint;
+  return NSMakeRect(10 * range.location + self.rangeTranslation.x + extra.x,
+                    600 + self.rangeTranslation.y + extra.y -
+                        (self.splitAfterPair && range.location == expectedRange.location + 2 ? 16 : 0),
+                    10 * range.length, 16);
 }
 
 - (NSRange)selectedRange {
@@ -1130,7 +1174,7 @@ TEST_F(MozcImkInputControllerTest, UpdateCandidates) {
   [controller_ updateCandidates:&output];
   // Run the runloop so "delayedUpdateCandidates" can be called
   [[NSRunLoop currentRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.1]];
-  EXPECT_EQ([mock_client_ getCounter:"attributesForCharacterIndex:lineHeightRectangle:"], 1);
+  EXPECT_GE([mock_client_ getCounter:"attributesForCharacterIndex:lineHeightRectangle:"], 2);
   const commands::RendererCommand &rendererCommand = controller_.rendererCommand;
   EXPECT_EQ(mock_renderer_->counter_ExecCommand(), 2);
   EXPECT_TRUE(rendererCommand.visible());
@@ -1141,25 +1185,22 @@ TEST_F(MozcImkInputControllerTest, UpdateCandidates) {
   EXPECT_EQ(preedit_rectangle.right(), 51);
   EXPECT_EQ(preedit_rectangle.bottom(), 718);
 
-  // reshow the candidate window again -- but cursor position has changed.
+  const int initial = [mock_client_ getCounter:"attributesForCharacterIndex:lineHeightRectangle:"];
   mock_client_.expectedCursor = NSMakeRect(60, 50, 1, 10);
+  mock_client_.expectedAttributes =
+      @{@"IMKBaseline" : [NSValue valueWithPoint:NSMakePoint(60, 718)]};
   [controller_ updateCandidates:&output];
-  // Run the runloop so "delayedUpdateCandidates" can be called
-  [[NSRunLoop currentRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.1]];
-  // Does not change: not call again
-  EXPECT_EQ([mock_client_ getCounter:"attributesForCharacterIndex:lineHeightRectangle:"], 1);
+  [controller_ delayedUpdateCandidates];
+  [controller_ delayedUpdateCandidates];
+  EXPECT_EQ([mock_client_ getCounter:"attributesForCharacterIndex:lineHeightRectangle:"], initial + 2);
   EXPECT_EQ(mock_renderer_->counter_ExecCommand(), 3);
   EXPECT_TRUE(rendererCommand.visible());
-  // Does not change the position
-  EXPECT_EQ(rendererCommand.preedit_rectangle().DebugString(), preedit_rectangle.DebugString());
+  EXPECT_EQ(rendererCommand.preedit_rectangle().left(), 60);
 
-  // Then update without candidate entries -- goes invisible.
   output.Clear();
   [controller_ updateCandidates:&output];
-  // Run the runloop so "delayedUpdateCandidates" can be called
-  [[NSRunLoop currentRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.1]];
-  // Does not change: not call again
-  EXPECT_EQ([mock_client_ getCounter:"attributesForCharacterIndex:lineHeightRectangle:"], 1);
+  [controller_ delayedUpdateCandidates];
+  EXPECT_EQ([mock_client_ getCounter:"attributesForCharacterIndex:lineHeightRectangle:"], initial + 2);
   EXPECT_EQ(mock_renderer_->counter_ExecCommand(), 4);
   EXPECT_FALSE(rendererCommand.visible());
 }
@@ -1362,7 +1403,7 @@ TEST_F(MozcImkInputControllerTest, UpdateCandidatesForLiveConversionWithoutCandi
   [[NSRunLoop currentRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.1]];
 
   const commands::RendererCommand &rendererCommand = controller_.rendererCommand;
-  EXPECT_EQ([mock_client_ getCounter:"attributesForCharacterIndex:lineHeightRectangle:"], 1);
+  EXPECT_GE([mock_client_ getCounter:"attributesForCharacterIndex:lineHeightRectangle:"], 2);
   EXPECT_EQ(mock_client_.lastCharacterIndex, 0);
   EXPECT_EQ(mock_renderer_->counter_ExecCommand(), 1);
   EXPECT_TRUE(rendererCommand.visible());
@@ -1407,19 +1448,20 @@ TEST_F(
       @{@"IMKBaseline" :
             [NSValue valueWithPoint:NSMakePoint(50, 718)]};
 
+  [controller_ updateComposedString:preedit liveConversion:true];
   [controller_ updateCandidates:&output];
 
-  [[NSRunLoop currentRunLoop]
-      runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.1]];
+  [controller_ delayedUpdateCandidates];
+  [controller_ delayedUpdateCandidates];
 
   EXPECT_EQ(
       [mock_client_
           getCounter:"attributesForCharacterIndex:lineHeightRectangle:"],
-      2);
+      4);
   EXPECT_EQ(
-      [mock_client_ getCounter:"attributesForCharacterIndex:1"], 1);
+      [mock_client_ getCounter:"attributesForCharacterIndex:1"], 2);
   EXPECT_EQ(
-      [mock_client_ getCounter:"attributesForCharacterIndex:0"], 1);
+      [mock_client_ getCounter:"attributesForCharacterIndex:0"], 2);
 
   // Candidate geometry is queried at index 1. Ruby geometry is queried
   // independently at composition index 0.
@@ -1463,7 +1505,7 @@ TEST_F(MozcImkInputControllerTest, LiveConversionRecalculatesRendererPosition) {
   [controller_ updateCandidates:&output];
   [[NSRunLoop currentRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.1]];
 
-  EXPECT_EQ([mock_client_ getCounter:"attributesForCharacterIndex:lineHeightRectangle:"], 1);
+  EXPECT_GE([mock_client_ getCounter:"attributesForCharacterIndex:lineHeightRectangle:"], 2);
   EXPECT_TRUE(controller_.rendererCommand.visible());
   EXPECT_EQ(controller_.rendererCommand.preedit_rectangle().left(), 50);
 
@@ -1473,11 +1515,725 @@ TEST_F(MozcImkInputControllerTest, LiveConversionRecalculatesRendererPosition) {
   [controller_ updateCandidates:&output];
   [[NSRunLoop currentRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.1]];
 
-  EXPECT_EQ([mock_client_ getCounter:"attributesForCharacterIndex:lineHeightRectangle:"], 2);
+  EXPECT_GE([mock_client_ getCounter:"attributesForCharacterIndex:lineHeightRectangle:"], 4);
   EXPECT_EQ(mock_renderer_->counter_ExecCommand(), 2);
   EXPECT_TRUE(controller_.rendererCommand.visible());
+  EXPECT_EQ(controller_.rendererCommand.preedit_rectangle().left(), 70);
+  EXPECT_EQ(controller_.rendererCommand.preedit_rectangle().right(), 71);
+}
+
+namespace {
+commands::Output LayoutOutput(bool live) {
+  commands::Output output;
+  output.set_consumed(true);
+  output.set_live_conversion(live);
+  auto *preedit = output.mutable_preedit();
+  preedit->set_cursor(2);
+  auto *segment = preedit->add_segment();
+  segment->set_annotation(commands::Preedit::Segment::UNDERLINE);
+  segment->set_key("つちよしやま");
+  segment->set_value("𠮷山");
+  segment->set_value_length(2);
+  auto *window = output.mutable_candidate_window();
+  window->set_position(1);
+  window->set_category(live ? commands::SUGGESTION : commands::CONVERSION);
+  if (!live) window->set_focused_index(0);
+  window->set_size(1);
+  auto *item = window->add_candidate();
+  item->set_index(0);
+  item->set_value("山");
+  return output;
+}
+
+void MoveMockAnchor(MockClient *client, int x, int y) {
+  client.expectedCursor = NSMakeRect(x, 768 - y, 1, 16);
+  client.expectedAttributes =
+      @{@"IMKBaseline" : [NSValue valueWithPoint:NSMakePoint(x, y)]};
+}
+
+void ConfirmLayout(MozcImkInputController *controller) {
+  [controller delayedUpdateCandidates];
+  [controller delayedUpdateCandidates];
+}
+}  // namespace
+
+TEST_F(MozcImkInputControllerTest, LayoutContradictoryInlineHints) {
+  auto output = LayoutOutput(false);
+  auto *segment = output.mutable_preedit()->mutable_segment(0);
+  segment->set_value("あああ");
+  segment->set_value_length(3);
+  segment->set_key("あああ");
+  output.mutable_preedit()->set_cursor(3);
+  output.mutable_candidate_window()->set_position(0);
+  mock_client_.expectedRange = NSMakeRange(38, 3);
+  mock_client_.invalidActualRange = YES;
+  MoveMockAnchor(mock_client_, 1070, 598);
+  mock_client_.tailAttributes =
+      @{@"IMKBaseline" : [NSValue valueWithPoint:NSMakePoint(330, 598)]};
+  EXPECT_CALL(*mock_mozc_client_, SendCommandWithContext(_, _, _)).Times(0);
+  [controller_ processOutput:&output client:mock_client_];
+  ConfirmLayout(controller_);
+  const auto &cmd = mock_renderer_->CalledCommand();
+  EXPECT_EQ(cmd.preedit_rectangle().left(), 1070);
+  EXPECT_EQ(cmd.preedit_rectangle().top(), 550);
+  EXPECT_EQ(cmd.preedit_rectangle().bottom(), 630);
+  EXPECT_FALSE(cmd.has_conversion_status_preedit_bounds());
+  EXPECT_EQ([mock_client_ getCounter:"attributesForCharacterIndex:2"], 2);
+  ConfirmLayout(controller_);
+  EXPECT_EQ([mock_client_ getCounter:"attributesForCharacterIndex:2"], 2);
+  EXPECT_EQ(mock_renderer_->counter_ExecCommand(), 1);
+  EXPECT_EQ([mock_client_ getCounter:"setMarkedText:selectionRange:replacementRange:"], 1);
+  [controller_ processOutput:&output client:mock_client_];
+  ConfirmLayout(controller_);
+  EXPECT_EQ([mock_client_ getCounter:"attributesForCharacterIndex:2"], 2);
+  EXPECT_EQ(cmd.preedit_rectangle().bottom(), 630);
+  // The very same composition becomes measurable. The range takes priority.
+  mock_client_.invalidActualRange = NO;
+  ConfirmLayout(controller_);
+  EXPECT_EQ(cmd.preedit_rectangle().left(), 380);
+  EXPECT_EQ(cmd.preedit_rectangle().bottom() - cmd.preedit_rectangle().top(), 16);
+  EXPECT_EQ([mock_client_ getCounter:"attributesForCharacterIndex:2"], 2);
+}
+
+TEST_F(MozcImkInputControllerTest, LayoutUsesMeasuredInlineDescentWithoutDocument) {
+  auto output = LayoutOutput(false);
+  auto *seg = output.mutable_preedit()->mutable_segment(0);
+  seg->set_value("あああ");
+  seg->set_value_length(3);
+  seg->set_key("あああ");
+  output.mutable_preedit()->set_cursor(3);
+  output.mutable_candidate_window()->set_position(0);
+  mock_client_.expectedRange = NSMakeRange(38, 3);
+  mock_client_.invalidActualRange = YES;
+  MoveMockAnchor(mock_client_, 1070, 566);
+  mock_client_.tailAttributes =
+      @{@"IMKBaseline" : [NSValue valueWithPoint:NSMakePoint(330, 598)]};
+  EXPECT_CALL(*mock_mozc_client_, SendCommandWithContext(_, _, _)).Times(0);
+  [controller_ processOutput:&output client:mock_client_];
+  ConfirmLayout(controller_);
+  const auto &cmd = mock_renderer_->CalledCommand();
+  EXPECT_EQ(cmd.preedit_rectangle().top(), 550);
+  EXPECT_EQ(cmd.preedit_rectangle().bottom(), 598);
+  EXPECT_FALSE(cmd.has_conversion_status_preedit_bounds());
+  MoveMockAnchor(mock_client_, 1070, 602);
+  mock_client_.tailAttributes =
+      @{@"IMKBaseline" : [NSValue valueWithPoint:NSMakePoint(330, 634)]};
+  ConfirmLayout(controller_);
+  EXPECT_EQ(cmd.preedit_rectangle().top(), 586);
+  EXPECT_EQ(cmd.preedit_rectangle().bottom(), 634);
+  EXPECT_EQ([mock_client_ getCounter:"setMarkedText:selectionRange:replacementRange:"], 1);
+}
+
+TEST_F(MozcImkInputControllerTest, LayoutTailCannotPublishAfterReentrantClear) {
+  auto output = LayoutOutput(false);
+  auto *segment = output.mutable_preedit()->mutable_segment(0);
+  segment->set_value("あああ");
+  segment->set_value_length(3);
+  output.mutable_candidate_window()->set_position(0);
+  mock_client_.expectedRange = NSMakeRange(38, 3);
+  mock_client_.invalidActualRange = YES;
+  MoveMockAnchor(mock_client_, 1070, 598);
+  mock_client_.clearOnTail = controller_;
+  [controller_ processOutput:&output client:mock_client_];
+  ConfirmLayout(controller_);
+  EXPECT_EQ([mock_client_ getCounter:"attributesForCharacterIndex:2"], 1);
+  EXPECT_FALSE(controller_.rendererCommand.visible());
+  EXPECT_FALSE(mock_renderer_->CalledCommand().visible());
+}
+
+TEST_F(MozcImkInputControllerTest, LayoutTimerTracksWithoutKeysOrNewOutput) {
+  auto output = LayoutOutput(false);
+  MoveMockAnchor(mock_client_, 50, 718);
+  EXPECT_CALL(*mock_mozc_client_, SendKeyWithContext(_, _, _)).Times(0);
+  EXPECT_CALL(*mock_mozc_client_, TestSendKeyWithContext(_, _, _)).Times(0);
+  EXPECT_CALL(*mock_mozc_client_, SendCommandWithContext(_, _, _)).Times(0);
+  [controller_ processOutput:&output client:mock_client_];
+  ConfirmLayout(controller_);
+  ASSERT_TRUE(mock_renderer_->CalledCommand().visible());
+  EXPECT_EQ(mock_renderer_->counter_ExecCommand(), 1);
+  MoveMockAnchor(mock_client_, 370, 510);
+  // No further updateCandidates, synthetic key or manual tick. Exercise
+  // the real run loop with a deadline, stopping as soon as it follows.
+  NSDate *deadline = [NSDate dateWithTimeIntervalSinceNow:2];
+  while (mock_renderer_->counter_ExecCommand() == 1 && deadline.timeIntervalSinceNow > 0) {
+    [[NSRunLoop currentRunLoop] runMode:NSDefaultRunLoopMode
+                           beforeDate:[NSDate dateWithTimeIntervalSinceNow:0.02]];
+  }
+  const auto &cmd = mock_renderer_->CalledCommand();
+  ASSERT_EQ(mock_renderer_->counter_ExecCommand(), 2);
+  EXPECT_EQ(cmd.preedit_rectangle().left(), 370);
+  EXPECT_EQ(cmd.preedit_rectangle().bottom(), 510);
+  EXPECT_EQ(cmd.output().SerializePartialAsString(), output.SerializePartialAsString());
+  EXPECT_EQ([mock_client_ getCounter:"setMarkedText:selectionRange:replacementRange:"], 1);
+  EXPECT_EQ([mock_client_ getCounter:"attributedSubstringFromRange:"], 0);
+  // This client has no marked range, so no speculative document rect is read.
+  EXPECT_GT([mock_client_ getCounter:"markedRange"], 0);
+  EXPECT_EQ([mock_client_ getCounter:"firstRectForCharacterRange:"], 0);
+}
+
+TEST_F(MozcImkInputControllerTest, LayoutUsesSeparateUtf16RubyAndCandidateAnchors) {
+  auto output = LayoutOutput(true);
+  MoveMockAnchor(mock_client_, 80, 100);
+  mock_client_.startAttributes =
+      @{@"IMKBaseline" : [NSValue valueWithPoint:NSMakePoint(10, 100)]};
+  [controller_ processOutput:&output client:mock_client_];
+  ConfirmLayout(controller_);
+  EXPECT_EQ([mock_client_ getCounter:"attributesForCharacterIndex:2"], 2);
+  EXPECT_EQ([mock_client_ getCounter:"attributesForCharacterIndex:1"], 0);
+  EXPECT_EQ([mock_client_ getCounter:"attributesForCharacterIndex:0"], 2);
+  EXPECT_EQ(controller_.rendererCommand.preedit_rectangle().left(), 80);
+  EXPECT_EQ(controller_.rendererCommand.ruby_preedit_rectangle().left(), 10);
+  mock_client_.startAttributes =
+      @{@"IMKBaseline" : [NSValue valueWithPoint:NSMakePoint(-300, 60)]};
+  ConfirmLayout(controller_);
+  EXPECT_EQ(mock_renderer_->counter_ExecCommand(), 2);
+  EXPECT_EQ(controller_.rendererCommand.ruby_preedit_rectangle().left(), -300);
+  EXPECT_EQ(controller_.rendererCommand.preedit_rectangle().left(), 80);
+}
+
+TEST_F(MozcImkInputControllerTest, LayoutRejectsTransientAndRecovers) {
+  auto output = LayoutOutput(true);
+  MoveMockAnchor(mock_client_, 80, 100);
+  [controller_ processOutput:&output client:mock_client_];
+  ConfirmLayout(controller_);
+  MoveMockAnchor(mock_client_, 0, 0);
+  [controller_ delayedUpdateCandidates];
+  MoveMockAnchor(mock_client_, 80, 100);
+  ConfirmLayout(controller_);
+  EXPECT_EQ(mock_renderer_->counter_ExecCommand(), 1);
+  mock_client_.throwOnLayout = YES;
+  ConfirmLayout(controller_);
+  EXPECT_TRUE(mock_renderer_->CalledCommand().visible());
+  [controller_ delayedUpdateCandidates];
+  EXPECT_FALSE(mock_renderer_->CalledCommand().visible());
+  mock_client_.throwOnLayout = NO;
+  mock_client_.expectedCursor = NSZeroRect;
+  ConfirmLayout(controller_);
+  EXPECT_EQ(mock_renderer_->counter_ExecCommand(), 2);
+  MoveMockAnchor(mock_client_, 130, 240);
+  ConfirmLayout(controller_);
+  EXPECT_EQ(mock_renderer_->counter_ExecCommand(), 3);
+  EXPECT_EQ(mock_renderer_->CalledCommand().preedit_rectangle().left(), 130);
+}
+
+TEST_F(MozcImkInputControllerTest, LayoutRetiresOldFocusAndStaleTimer) {
+  auto output = LayoutOutput(true);
+  MoveMockAnchor(mock_client_, 80, 100);
+  [controller_ processOutput:&output client:mock_client_];
+  [controller_ delayedUpdateCandidates];
+  [controller_ deactivateServer:mock_client_];
+  [controller_ activateServer:mock_client_];
+  const int count = mock_renderer_->counter_ExecCommand();
+  ConfirmLayout(controller_);
+  EXPECT_EQ(mock_renderer_->counter_ExecCommand(), count);
+  EXPECT_FALSE(controller_.rendererCommand.visible());
+  EXPECT_FALSE(controller_.rendererCommand.has_output());
+  [controller_ processOutput:&output client:mock_client_];
+  ConfirmLayout(controller_);
+  ASSERT_TRUE(controller_.rendererCommand.visible());
+  controller_.imkClientForTest = [[MockClient alloc] init];
+  [controller_ delayedUpdateCandidates];
+  EXPECT_FALSE(controller_.rendererCommand.visible());
+  EXPECT_EQ([(MockClient *)controller_.imkClientForTest
+      getCounter:"attributesForCharacterIndex:lineHeightRectangle:"], 0);
+}
+
+TEST_F(MozcImkInputControllerTest, LayoutReentrantClearCannotResurrectWindows) {
+  auto output = LayoutOutput(true);
+  MoveMockAnchor(mock_client_, 80, 100);
+  [controller_ processOutput:&output client:mock_client_];
+  [controller_ delayedUpdateCandidates];
+  mock_client_.clearOnLayout = controller_;
+  [controller_ delayedUpdateCandidates];
+  ConfirmLayout(controller_);
+  EXPECT_FALSE(mock_renderer_->CalledCommand().visible());
+  EXPECT_FALSE(controller_.rendererCommand.has_output());
+  EXPECT_EQ(mock_renderer_->counter_ExecCommand(), 1);
+}
+
+TEST_F(MozcImkInputControllerTest, LayoutCoalescesAndObeysSecureInput) {
+  auto output = LayoutOutput(true);
+  MoveMockAnchor(mock_client_, 80, 100);
+  [controller_ processOutput:&output client:mock_client_];
+  output.set_zenz_live_correction_applied(true);
+  [controller_ processOutput:&output client:mock_client_];
+  ConfirmLayout(controller_);
+  EXPECT_EQ(mock_renderer_->counter_ExecCommand(), 1);
+  EXPECT_TRUE(mock_renderer_->CalledCommand().output().zenz_live_correction_applied());
+  const int before = [mock_client_ getCounter:"attributesForCharacterIndex:lineHeightRectangle:"];
+  controller_.secureEventInputStateForTest = 1;
+  ConfirmLayout(controller_);
+  EXPECT_EQ([mock_client_ getCounter:"attributesForCharacterIndex:lineHeightRectangle:"], before);
+  EXPECT_FALSE(controller_.rendererCommand.visible());
+}
+
+TEST_F(MozcImkInputControllerTest, LayoutDisabledOverlaysStopProbes) {
+  config::Config settings;
+  settings.set_show_live_conversion_ruby_window(false);
+  settings.set_show_conversion_status_indicator(false);
+  EXPECT_CALL(*mock_mozc_client_, GetConfig(NotNull()))
+      .WillOnce(DoAll(SetArgPointee<0>(settings), Return(true)));
+  [controller_ handleConfig];
+  auto output = LayoutOutput(true);
+  output.clear_candidate_window();
+  [controller_ processOutput:&output client:mock_client_];
+  ConfirmLayout(controller_);
+  EXPECT_EQ([mock_client_ getCounter:"attributesForCharacterIndex:lineHeightRectangle:"], 0);
+  EXPECT_FALSE(controller_.rendererCommand.visible());
+}
+
+TEST_F(MozcImkInputControllerTest, LayoutFollowsRangeWithFrozenAttributesWithoutKeys) {
+  auto output = LayoutOutput(false);
+  MoveMockAnchor(mock_client_, 50, 718);
+  mock_client_.expectedRange = NSMakeRange(10, 3);
+  EXPECT_CALL(*mock_mozc_client_, SendKeyWithContext(_, _, _)).Times(0);
+  EXPECT_CALL(*mock_mozc_client_, TestSendKeyWithContext(_, _, _)).Times(0);
+  EXPECT_CALL(*mock_mozc_client_, SendCommandWithContext(_, _, _)).Times(0);
+  [controller_ processOutput:&output client:mock_client_];
+  ConfirmLayout(controller_);
+  const auto &cmd = mock_renderer_->CalledCommand();
+  ASSERT_TRUE(cmd.visible());
+  ASSERT_EQ(cmd.preedit_rectangle().left(), 120);
+  ASSERT_TRUE(NSEqualRanges(mock_client_.lastAnchorRequest, NSMakeRange(12, 1)));
+  const int top = cmd.preedit_rectangle().top();
+  const int attrs = [mock_client_ getCounter:"attributesForCharacterIndex:lineHeightRectangle:"];
+  const int sent = mock_renderer_->counter_ExecCommand();
+  mock_client_.rangeTranslation = NSMakePoint(90, 24);
+  NSDate *deadline = [NSDate dateWithTimeIntervalSinceNow:2];
+  while (mock_renderer_->counter_ExecCommand() == sent && deadline.timeIntervalSinceNow > 0) {
+    [[NSRunLoop currentRunLoop] runMode:NSDefaultRunLoopMode
+                           beforeDate:[NSDate dateWithTimeIntervalSinceNow:0.02]];
+  }
+  ASSERT_EQ(cmd.preedit_rectangle().left(), 210);
+  EXPECT_EQ(cmd.preedit_rectangle().top(), top - 24);
+  mock_client_.rangeTranslation = NSMakePoint(90, -21);
+  ConfirmLayout(controller_);
+  EXPECT_EQ(cmd.preedit_rectangle().top(), top + 21);
+  mock_client_.rangeTranslation = NSMakePoint(142, -42);
+  ConfirmLayout(controller_);
+  EXPECT_EQ(cmd.preedit_rectangle().left(), 262);
+  EXPECT_EQ(cmd.preedit_rectangle().top(), top + 42);
+  ConfirmLayout(controller_);
+  EXPECT_EQ(mock_renderer_->counter_ExecCommand(), sent + 3);
+  EXPECT_EQ([mock_client_ getCounter:"attributesForCharacterIndex:lineHeightRectangle:"], attrs);
+  EXPECT_EQ([mock_client_ getCounter:"setMarkedText:selectionRange:replacementRange:"], 1);
+  EXPECT_EQ([mock_client_ getCounter:"attributedSubstringFromRange:"], 0);
+  EXPECT_EQ(cmd.output().SerializePartialAsString(), output.SerializePartialAsString());
+}
+
+TEST_F(MozcImkInputControllerTest, LayoutRangeRubyWrapUsesWholeSurrogate) {
+  auto output = LayoutOutput(true);
+  MoveMockAnchor(mock_client_, 50, 718);
+  mock_client_.expectedRange = NSMakeRange(10, 3);
+  [controller_ processOutput:&output client:mock_client_];
+  ConfirmLayout(controller_);
+  const auto &cmd = mock_renderer_->CalledCommand();
+  ASSERT_TRUE(cmd.has_ruby_preedit_rectangle());
+  EXPECT_EQ(cmd.ruby_preedit_rectangle().left(), 100);
+  EXPECT_EQ(cmd.preedit_rectangle().left(), 120);
+  mock_client_.startTranslation = NSMakePoint(-75, 18);
+  ConfirmLayout(controller_);
+  EXPECT_TRUE(NSEqualRanges(mock_client_.lastAnchorRequest, NSMakeRange(10, 2)));
+  EXPECT_EQ(cmd.ruby_preedit_rectangle().left(), 25);
+  EXPECT_EQ(cmd.ruby_preedit_rectangle().top(), cmd.preedit_rectangle().top() - 18);
+  EXPECT_EQ(cmd.preedit_rectangle().left(), 120);
+}
+
+TEST_F(MozcImkInputControllerTest, LayoutTransientRangeAndDifferentMarkedLocation) {
+  auto output = LayoutOutput(false);
+  MoveMockAnchor(mock_client_, 50, 718);
+  mock_client_.expectedRange = NSMakeRange(10, 3);
+  [controller_ processOutput:&output client:mock_client_];
+  ConfirmLayout(controller_);
+  const auto &cmd = mock_renderer_->CalledCommand();
+  ASSERT_EQ(cmd.preedit_rectangle().left(), 120);
+  mock_client_.rangeTranslation = NSMakePoint(1000, 10);
+  [controller_ delayedUpdateCandidates];
+  mock_client_.rangeTranslation = NSZeroPoint;
+  [controller_ delayedUpdateCandidates];
+  EXPECT_EQ(mock_renderer_->counter_ExecCommand(), 1);
+  mock_client_.throwOnRange = YES;
+  ConfirmLayout(controller_);
+  EXPECT_EQ(mock_renderer_->counter_ExecCommand(), 1);
+  mock_client_.throwOnRange = NO;
+  [controller_ delayedUpdateCandidates];
+  const int reads = [mock_client_ getCounter:"firstRectForCharacterRange:"];
+  mock_client_.expectedRange = NSMakeRange(20, 3);
+  ConfirmLayout(controller_);
+  [controller_ delayedUpdateCandidates];
+  EXPECT_FALSE(cmd.visible());
+  EXPECT_EQ([mock_client_ getCounter:"firstRectForCharacterRange:"], reads);
+  [controller_ updateCandidates:&output];
+  ConfirmLayout(controller_);
+  EXPECT_TRUE(cmd.visible());
+  EXPECT_EQ(cmd.preedit_rectangle().left(), 220);
+}
+
+TEST_F(MozcImkInputControllerTest, LayoutRangeReentryCannotPublishOldOutput) {
+  auto output = LayoutOutput(true);
+  MoveMockAnchor(mock_client_, 50, 718);
+  mock_client_.expectedRange = NSMakeRange(10, 3);
+  [controller_ processOutput:&output client:mock_client_];
+  mock_client_.clearOnRange = controller_;
+  ConfirmLayout(controller_);
+  EXPECT_EQ([mock_client_ getCounter:"firstRectForCharacterRange:"], 1);
+  EXPECT_FALSE(mock_renderer_->CalledCommand().visible());
+  EXPECT_EQ(mock_renderer_->counter_ExecCommand(), 1);
+}
+
+TEST_F(MozcImkInputControllerTest, LayoutUnsupportedRangeFallsBackAndRecovers) {
+  auto output = LayoutOutput(false);
+  MoveMockAnchor(mock_client_, 50, 718);
+  mock_client_.expectedRange = NSMakeRange(10, 3);
+  mock_client_.invalidActualRange = YES;
+  [controller_ processOutput:&output client:mock_client_];
+  ConfirmLayout(controller_);
   EXPECT_EQ(controller_.rendererCommand.preedit_rectangle().left(), 50);
-  EXPECT_EQ(controller_.rendererCommand.preedit_rectangle().right(), 51);
+  mock_client_.invalidActualRange = NO;
+  mock_client_.throwOnLayout = YES;
+  ConfirmLayout(controller_);
+  EXPECT_EQ(controller_.rendererCommand.preedit_rectangle().left(), 120);
+}
+
+TEST_F(MozcImkInputControllerTest, LayoutAlignsUpperEdgeOnceAndFollowsFrozenAttributes) {
+  auto output = LayoutOutput(true);
+  mock_client_.expectedRange = NSMakeRange(10, 3);
+  mock_client_.expectedCursor = NSMakeRect(120, 584, 1, 16);
+  mock_client_.expectedAttributes =
+      @{@"IMKBaseline" : [NSValue valueWithPoint:NSMakePoint(120, -584)]};
+  [controller_ processOutput:&output client:mock_client_];
+  ConfirmLayout(controller_);
+  const auto &cmd = controller_.rendererCommand;
+  ASSERT_TRUE(cmd.has_preedit_rectangle());
+  EXPECT_EQ(cmd.preedit_rectangle().top(), -600);
+  EXPECT_EQ(cmd.preedit_rectangle().bottom(), -584);
+  EXPECT_EQ(cmd.ruby_preedit_rectangle().bottom(), -584);
+  ASSERT_TRUE(cmd.has_conversion_status_preedit_bounds());
+  EXPECT_EQ(cmd.conversion_status_preedit_bounds().top(), -600);
+  EXPECT_EQ(cmd.conversion_status_preedit_bounds().bottom(), -584);
+  const int attrs = [mock_client_ getCounter:"attributesForCharacterIndex:lineHeightRectangle:"];
+  mock_client_.rangeTranslation = NSMakePoint(90, 24);
+  ConfirmLayout(controller_);
+  EXPECT_EQ(cmd.preedit_rectangle().left(), 210);
+  EXPECT_EQ(cmd.preedit_rectangle().bottom(), -608);
+  EXPECT_EQ(cmd.ruby_preedit_rectangle().bottom(), -608);
+  EXPECT_EQ([mock_client_ getCounter:"attributesForCharacterIndex:lineHeightRectangle:"], attrs);
+  mock_client_.throwOnRange = YES;
+  ConfirmLayout(controller_);
+  [controller_ delayedUpdateCandidates];
+  EXPECT_FALSE(cmd.visible());
+  mock_client_.throwOnRange = NO;
+  ConfirmLayout(controller_);
+  EXPECT_EQ(cmd.preedit_rectangle().bottom(), -608);
+}
+
+TEST_F(MozcImkInputControllerTest, FollowingRubyAloneUsesWrappedBounds) {
+  config::Config settings;
+  settings.set_show_live_conversion_ruby_window(true);
+  settings.set_show_conversion_status_indicator(false);
+  EXPECT_CALL(*mock_mozc_client_, GetConfig(NotNull()))
+      .WillOnce(DoAll(SetArgPointee<0>(settings), Return(true)));
+  [controller_ handleConfig];
+  auto output = LayoutOutput(true);
+  output.clear_candidate_window();
+  mock_client_.expectedRange = NSMakeRange(10, 3);
+  MoveMockAnchor(mock_client_, 100, -600);
+  mock_client_.splitAfterPair = YES;
+  [controller_ processOutput:&output client:mock_client_];
+  ConfirmLayout(controller_);
+  const auto &cmd = controller_.rendererCommand;
+  ASSERT_TRUE(cmd.has_ruby_preedit_rectangle());
+  ASSERT_TRUE(cmd.has_conversion_status_preedit_bounds());
+  const auto &bounds = cmd.conversion_status_preedit_bounds();
+  EXPECT_EQ(bounds.bottom() - bounds.top(), 32);
+  EXPECT_EQ(cmd.ruby_preedit_rectangle().top(), bounds.top());
+}
+
+TEST_F(MozcImkInputControllerTest, FixedRubyAloneSkipsWrappedBounds) {
+  config::Config settings;
+  settings.set_show_live_conversion_ruby_window(true);
+  settings.set_ruby_window_placement_mode(config::Config::RUBY_WINDOW_FIXED_SCREEN);
+  settings.set_show_conversion_status_indicator(false);
+  EXPECT_CALL(*mock_mozc_client_, GetConfig(NotNull()))
+      .WillOnce(DoAll(SetArgPointee<0>(settings), Return(true)));
+  [controller_ handleConfig];
+  auto output = LayoutOutput(true);
+  output.clear_candidate_window();
+  mock_client_.expectedRange = NSMakeRange(10, 3);
+  MoveMockAnchor(mock_client_, 100, -600);
+  mock_client_.splitAfterPair = YES;
+  [controller_ processOutput:&output client:mock_client_];
+  ConfirmLayout(controller_);
+  const auto &cmd = controller_.rendererCommand;
+  ASSERT_TRUE(cmd.has_ruby_preedit_rectangle());
+  EXPECT_FALSE(cmd.has_conversion_status_preedit_bounds());
+}
+
+TEST_F(MozcImkInputControllerTest, LayoutOrdinaryLowerEdgeAndWrappedBoundsWithoutIndicator) {
+  config::Config settings;
+  settings.set_show_conversion_status_indicator(false);
+  EXPECT_CALL(*mock_mozc_client_, GetConfig(NotNull()))
+      .WillOnce(DoAll(SetArgPointee<0>(settings), Return(true)));
+  [controller_ handleConfig];
+  auto output = LayoutOutput(false);
+  output.mutable_candidate_window()->set_position(0);
+  mock_client_.expectedRange = NSMakeRange(10, 3);
+  mock_client_.expectedCursor = NSMakeRect(100, 600, 1, 16);
+  mock_client_.expectedAttributes =
+      @{@"IMKBaseline" : [NSValue valueWithPoint:NSMakePoint(100, -600)]};
+  mock_client_.splitAfterPair = YES;
+  [controller_ processOutput:&output client:mock_client_];
+  ConfirmLayout(controller_);
+  const auto &cmd = controller_.rendererCommand;
+  EXPECT_EQ(cmd.preedit_rectangle().top(), -616);
+  EXPECT_EQ(cmd.preedit_rectangle().bottom(), -600);
+  ASSERT_TRUE(cmd.has_conversion_status_preedit_bounds());
+  EXPECT_EQ(cmd.conversion_status_preedit_bounds().top(), -616);
+  EXPECT_EQ(cmd.conversion_status_preedit_bounds().bottom(), -584);
+  mock_client_.rangeTranslation = NSMakePoint(0, 16);
+  ConfirmLayout(controller_);
+  // The frozen attribute now looks like a one-line offset.
+  EXPECT_EQ(cmd.preedit_rectangle().bottom(), -616);
+  EXPECT_EQ(cmd.conversion_status_preedit_bounds().bottom(), -600);
+}
+
+TEST_F(MozcImkInputControllerTest, VerticalColumnSharesOriginWithGlyphAndTracksMotion) {
+  auto output = LayoutOutput(true);
+  output.mutable_candidate_window()->set_position(0);
+  mock_client_.expectedRange = NSMakeRange(10, 3);
+  mock_client_.verticalRects = YES;
+  mock_client_.expectedCursor = NSMakeRect(95, 350, 20, 1);
+  mock_client_.expectedAttributes = @{
+    IMKTextOrientationName : @(NO),
+    @"IMKBaseline" : [NSValue valueWithPoint:NSMakePoint(115, -350)],
+  };
+  [controller_ processOutput:&output client:mock_client_];
+  ConfirmLayout(controller_);
+  const auto &cmd = controller_.rendererCommand;
+  ASSERT_TRUE(cmd.has_preedit_rectangle());
+  EXPECT_EQ(cmd.preedit_rectangle().top(), -600);
+  EXPECT_EQ(cmd.ruby_preedit_rectangle().top(), -600);
+  ASSERT_TRUE(cmd.has_conversion_status_preedit_bounds());
+  EXPECT_EQ(cmd.conversion_status_preedit_bounds().top(), -600);
+  EXPECT_EQ(cmd.conversion_status_preedit_bounds().bottom(), -568);
+  const int reads = [mock_client_ getCounter:"firstRectForCharacterRange:"];
+  mock_client_.rangeTranslation = NSMakePoint(90, 24);
+  ConfirmLayout(controller_);
+  EXPECT_EQ(cmd.preedit_rectangle().left(), 190);
+  EXPECT_EQ(cmd.preedit_rectangle().top(), -624);
+  EXPECT_EQ(cmd.conversion_status_preedit_bounds().bottom(), -592);
+  EXPECT_EQ([mock_client_ getCounter:"firstRectForCharacterRange:"], reads + 3);
+  mock_client_.rejectColumn = YES;
+  mock_client_.rangeTranslation = NSMakePoint(-20, 5);
+  ConfirmLayout(controller_);
+  EXPECT_EQ(cmd.preedit_rectangle().top(), -605);
+  EXPECT_FALSE(cmd.has_conversion_status_preedit_bounds());
+}
+
+TEST_F(MozcImkInputControllerTest, VerticalLowerEdgeAndNoDuplicateFirstFragment) {
+  auto output = LayoutOutput(false);
+  output.mutable_candidate_window()->set_position(0);
+  mock_client_.expectedRange = NSMakeRange(10, 3);
+  mock_client_.verticalRects = YES;
+  mock_client_.lowerOrigin = YES;
+  mock_client_.expectedCursor = NSMakeRect(20, 100, 20, 1);
+  mock_client_.expectedAttributes = @{IMKTextOrientationName : @(NO)};
+  [controller_ processOutput:&output client:mock_client_];
+  const int reads = [mock_client_ getCounter:"firstRectForCharacterRange:"];
+  ConfirmLayout(controller_);
+  const auto &cmd = controller_.rendererCommand;
+  ASSERT_TRUE(cmd.has_conversion_status_preedit_bounds());
+  EXPECT_EQ(cmd.preedit_rectangle().top(), -600);
+  EXPECT_EQ(cmd.conversion_status_preedit_bounds().top(), -600);
+  EXPECT_EQ(cmd.conversion_status_preedit_bounds().bottom(), -568);
+  EXPECT_EQ([mock_client_ getCounter:"firstRectForCharacterRange:"], reads + 4);
+}
+
+TEST_F(MozcImkInputControllerTest, LongerVerticalFragmentSupersedesSingleCaretHint) {
+  auto single = LayoutOutput(false);
+  single.mutable_candidate_window()->set_position(0);
+  single.mutable_preedit()->set_cursor(1);
+  single.mutable_preedit()->mutable_segment(0)->set_value("𠮷");
+  single.mutable_preedit()->mutable_segment(0)->set_value_length(1);
+  mock_client_.expectedRange = NSMakeRange(10, 2);
+  mock_client_.verticalRects = YES;
+  mock_client_.lowerOrigin = YES;
+  mock_client_.expectedCursor = NSMakeRect(100, 600, 20, 0);
+  mock_client_.expectedAttributes = @{
+    IMKTextOrientationName : @(NO),
+    @"IMKBaseline" : [NSValue valueWithPoint:NSMakePoint(100, -600)],
+  };
+  [controller_ processOutput:&single client:mock_client_];
+  ConfirmLayout(controller_);
+  const auto &cmd = controller_.rendererCommand;
+  ASSERT_TRUE(cmd.has_preedit_rectangle());
+  EXPECT_EQ(cmd.preedit_rectangle().top(), -600);
+
+  // The single glyph was returned from the lower edge. A longer output
+  // from the same start now supplies two consistent upper-edge ranges.
+  auto longer = LayoutOutput(false);
+  longer.mutable_candidate_window()->set_position(0);
+  mock_client_.expectedRange = NSMakeRange(10, 3);
+  mock_client_.lowerOrigin = NO;
+  [controller_ processOutput:&longer client:mock_client_];
+  ConfirmLayout(controller_);
+  EXPECT_EQ(cmd.preedit_rectangle().top(), -600);
+  ASSERT_TRUE(cmd.has_conversion_status_preedit_bounds());
+  EXPECT_EQ(cmd.conversion_status_preedit_bounds().top(), -600);
+  EXPECT_EQ(cmd.conversion_status_preedit_bounds().bottom(), -568);
+}
+
+TEST_F(MozcImkInputControllerTest, LayoutCompleteBoundsAndInvalidActualRange) {
+  config::Config settings;
+  settings.set_show_conversion_status_indicator(true);
+  EXPECT_CALL(*mock_mozc_client_, GetConfig(NotNull()))
+      .WillOnce(DoAll(SetArgPointee<0>(settings), Return(true)));
+  [controller_ handleConfig];
+  auto output = LayoutOutput(true);
+  mock_client_.expectedRange = NSMakeRange(10, 3);
+  MoveMockAnchor(mock_client_, 80, 100);
+  [controller_ processOutput:&output client:mock_client_];
+  ConfirmLayout(controller_);
+  const auto &cmd = controller_.rendererCommand;
+  ASSERT_TRUE(cmd.has_conversion_status_preedit_bounds());
+  EXPECT_EQ(cmd.conversion_status_preedit_bounds().left(), 100);
+  EXPECT_EQ(cmd.conversion_status_preedit_bounds().right(), 130);
+  EXPECT_EQ(cmd.conversion_status_preedit_bounds().top(), cmd.preedit_rectangle().top());
+  EXPECT_EQ(cmd.conversion_status_preedit_bounds().bottom(), cmd.preedit_rectangle().bottom());
+  const int original_top = cmd.conversion_status_preedit_bounds().top();
+  mock_client_.rangeTranslation = NSMakePoint(52, -21);
+  ConfirmLayout(controller_);
+  EXPECT_EQ(cmd.preedit_rectangle().left(), 172);
+  EXPECT_EQ(cmd.conversion_status_preedit_bounds().left(), 152);
+  EXPECT_EQ(cmd.conversion_status_preedit_bounds().top(), original_top + 21);
+  mock_client_.invalidActualRange = YES;
+  MoveMockAnchor(mock_client_, 120, 100);
+  ConfirmLayout(controller_);
+  EXPECT_TRUE(cmd.visible());
+  EXPECT_EQ(cmd.preedit_rectangle().left(), 172);
+  [controller_ delayedUpdateCandidates];
+  EXPECT_FALSE(cmd.visible());
+  EXPECT_FALSE(cmd.has_conversion_status_preedit_bounds());
+  mock_client_.invalidActualRange = NO;
+  ConfirmLayout(controller_);
+  EXPECT_TRUE(cmd.visible());
+  EXPECT_EQ(cmd.preedit_rectangle().left(), 172);
+}
+
+TEST_F(MozcImkInputControllerTest, LayoutOldOwnerCannotHideTheNewOwner) {
+  [controller_ activateServer:mock_client_];
+  auto output = LayoutOutput(false);
+  MoveMockAnchor(mock_client_, 80, 100);
+  [controller_ processOutput:&output client:mock_client_];
+  ConfirmLayout(controller_);
+  MockClient *second = [[MockClient alloc] init];
+  MozcImkInputController *other =
+      [[MozcImkInputController alloc] initWithServer:nil delegate:nil client:second];
+  auto renderer = std::make_unique<MockRenderer>();
+  auto *new_renderer = renderer.get();
+  [other setRenderer:std::move(renderer)];
+  [other activateServer:second];
+  MoveMockAnchor(second, 480, 210);
+  [other updateCandidates:&output];
+  ConfirmLayout(other);
+  ASSERT_TRUE(new_renderer->CalledCommand().visible());
+  const int count = mock_renderer_->counter_ExecCommand();
+  [controller_ deactivateServer:mock_client_];
+  ConfirmLayout(controller_);
+  EXPECT_EQ(mock_renderer_->counter_ExecCommand(), count);
+  EXPECT_EQ(new_renderer->counter_ExecCommand(), 1);
+  EXPECT_EQ(new_renderer->CalledCommand().preedit_rectangle().left(), 480);
+  [other deactivateServer:second];
+}
+
+TEST_F(MozcImkInputControllerTest, LayoutStopsOnDirectWithNoMarkedText) {
+  auto output = LayoutOutput(false);
+  output.clear_preedit();
+  controller_.mode = commands::HIRAGANA;
+  MoveMockAnchor(mock_client_, 80, 100);
+  [controller_ updateCandidates:&output];
+  ConfirmLayout(controller_);
+  ASSERT_TRUE(mock_renderer_->CalledCommand().visible());
+  EXPECT_EQ(mock_client_.lastCharacterIndex, 0);
+  EXPECT_CALL(*mock_mozc_client_,
+              SendKeyWithContext(HasSpecialKey(commands::KeyEvent::OFF), _, NotNull()))
+      .WillOnce(Return(true));
+  [controller_ switchMode:commands::DIRECT client:mock_client_];
+  ConfirmLayout(controller_);
+  EXPECT_FALSE(mock_renderer_->CalledCommand().visible());
+  EXPECT_EQ(mock_renderer_->counter_ExecCommand(), 2);
+}
+
+TEST_F(MozcImkInputControllerTest, LayoutIdenticalCorrectionPollKeepsMovingAnchor) {
+  MoveMockAnchor(mock_client_, 80, 100);
+  controller_.secureEventInputStateForTest = 0;
+  auto output = LayoutOutput(true);
+  output.set_zenz_live_correction_pending(true);
+  auto *callback = output.mutable_callback();
+  callback->set_delay_millisec(60000);
+  auto *cmd = callback->mutable_session_command();
+  cmd->set_type(commands::SessionCommand::APPLY_ZENZ_LIVE_CORRECTION);
+  cmd->set_live_conversion_generation(7);
+  cmd->set_live_conversion_key("つちよしやま");
+  const commands::SessionCommand poll(*cmd);
+  auto changed = output;
+  changed.mutable_candidate_window()->mutable_candidate(0)->set_value("やま");
+  auto done = changed;
+  done.clear_callback();
+  done.set_zenz_live_correction_pending(false);
+  EXPECT_CALL(*mock_mozc_client_,
+              SendCommandWithContext(Type(commands::SessionCommand::APPLY_ZENZ_LIVE_CORRECTION),
+                                     _, NotNull()))
+      .WillOnce(DoAll(SetArgPointee<2>(output), Return(true)))
+      .WillOnce(DoAll(SetArgPointee<2>(changed), Return(true)))
+      .WillOnce(DoAll(SetArgPointee<2>(done), Return(true)));
+  [controller_ processOutput:&output client:mock_client_];
+  ConfirmLayout(controller_);
+  MoveMockAnchor(mock_client_, 130, 120);
+  [controller_ delayedUpdateCandidates];
+  [controller_ dispatchSessionCommand:&poll client:mock_client_];
+  EXPECT_EQ([mock_client_ getCounter:"setMarkedText:selectionRange:replacementRange:"], 1);
+  EXPECT_EQ(mock_renderer_->counter_ExecCommand(), 1);
+  [controller_ delayedUpdateCandidates];
+  EXPECT_EQ(mock_renderer_->counter_ExecCommand(), 2);
+  EXPECT_EQ(mock_renderer_->CalledCommand().preedit_rectangle().left(), 130);
+  [controller_ dispatchSessionCommand:&poll client:mock_client_];
+  ConfirmLayout(controller_);
+  EXPECT_EQ(mock_renderer_->CalledCommand().output().candidate_window().candidate(0).value(), "やま");
+  [controller_ dispatchSessionCommand:&poll client:mock_client_];
+  ConfirmLayout(controller_);
+  EXPECT_FALSE(mock_renderer_->CalledCommand().output().zenz_live_correction_pending());
+  EXPECT_EQ(mock_renderer_->counter_ExecCommand(), 4);
+  [controller_ deactivateServer:mock_client_];
+}
+
+TEST_F(MozcImkInputControllerTest, LayoutPreservesPendingConversionCallback) {
+  MoveMockAnchor(mock_client_, 80, 100);
+  auto output = LayoutOutput(true);
+  auto *callback = output.mutable_callback();
+  callback->set_delay_millisec(10);
+  callback->mutable_session_command()->set_type(
+      commands::SessionCommand::APPLY_LIVE_CONVERSION);
+  auto reply = LayoutOutput(true);
+  reply.set_zenz_live_correction_pending(true);
+  EXPECT_CALL(*mock_mozc_client_,
+              SendCommandWithContext(Type(commands::SessionCommand::APPLY_LIVE_CONVERSION),
+                                     _, NotNull()))
+      .WillOnce(DoAll(SetArgPointee<2>(reply), Return(true)));
+  [controller_ processOutput:&output client:mock_client_];
+  ConfirmLayout(controller_);
+  MoveMockAnchor(mock_client_, 100, 200);
+  ConfirmLayout(controller_);
+  ASSERT_EQ(mock_renderer_->counter_ExecCommand(), 2);
+  NSDate *deadline = [NSDate dateWithTimeIntervalSinceNow:2];
+  while (!mock_renderer_->CalledCommand().output().zenz_live_correction_pending() &&
+         deadline.timeIntervalSinceNow > 0) {
+    [[NSRunLoop currentRunLoop] runMode:NSDefaultRunLoopMode
+                           beforeDate:[NSDate dateWithTimeIntervalSinceNow:0.02]];
+  }
+  EXPECT_TRUE(mock_renderer_->CalledCommand().output().zenz_live_correction_pending());
+  EXPECT_EQ(mock_renderer_->CalledCommand().preedit_rectangle().left(), 100);
+  EXPECT_EQ(mock_renderer_->counter_ExecCommand(), 3);
 }
 
 TEST_F(MozcImkInputControllerTest, DateDirectionBeforeFirstWindow) {
