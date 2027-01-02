@@ -279,7 +279,13 @@ void WindowManager::UpdateLayout(const commands::RendererCommand& command) {
     main_window_->HideWithEffects();
     last_live_conversion_passive_suggestion_visible_ = false;
     has_last_live_conversion_passive_suggestion_rect_ = false;
-    indicator_window_->Hide();
+    // A missing or clipped caret must never fall back to the first clause.
+    if (output.preedit().use_composition_caret() &&
+        command.application_info().indicator_info().has_caret_origin()) {
+      indicator_window_->OnUpdate(command, layout_manager_.get());
+    } else {
+      indicator_window_->Hide();
+    }
     infolist_window_->DelayHide(0);
     // The previous candidate may have been visible when the early status
     // update ran. Re-evaluate after hiding that candidate.

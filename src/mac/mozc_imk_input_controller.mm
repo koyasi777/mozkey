@@ -1060,7 +1060,10 @@ std::optional<std::string> ReadLeftOfUnmeasuredCaret(
     }
 
     if (live_conversion && [composedString_ length] > 0) {
-      if (whole_live || styled_retained_clause) {
+      if (preedit->use_composition_caret()) {
+        cursorPosition_ = static_cast<int>(CodePointOffsetToUtf16Offset(
+            [composedString_ string], preedit->cursor()));
+      } else if (whole_live || styled_retained_clause) {
         // Whole-scope and retained-clause live previews are unfocused.
         // Send a collapsed UTF-16 selection at its end, not an unspecified
         // selection that a text input client may interpret differently.

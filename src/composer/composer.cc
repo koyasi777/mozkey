@@ -750,20 +750,21 @@ void Composer::SetInputMode(transliteration::TransliterationType mode) {
 }
 
 void Composer::SetTemporaryInputMode(
-    transliteration::TransliterationType mode) {
+    transliteration::TransliterationType mode, bool shift_ascii) {
   // Set comeback_input_mode_ to revert back the current input mode.
   comeback_input_mode_ = input_mode_;
   input_mode_ = mode;
   shifted_sequence_count_ = 0;
   is_in_shifted_ascii_revert_context_ = false;
   is_new_input_ = true;
-  composition_.SetInputMode(GetTransliterator(mode));
+  composition_.SetInputMode(GetTransliterator(mode), shift_ascii);
 }
 
 void Composer::UpdateInputMode() {
   if (position_ != 0 && request_->update_input_mode_from_surrounding_text()) {
+    bool shift_ascii = false;
     const Transliterators::Transliterator current_t12r =
-        composition_.GetTransliterator(position_);
+        composition_.GetTransliterator(position_, &shift_ascii);
     if (position_ == composition_.GetLength() ||
         current_t12r == composition_.GetTransliterator(position_ + 1)) {
       // - The cursor is at the tail of composition.
@@ -774,7 +775,12 @@ void Composer::UpdateInputMode() {
       shifted_sequence_count_ = 0;
       is_in_shifted_ascii_revert_context_ = false;
       is_new_input_ = true;
-      composition_.SetInputMode(GetTransliterator(input_mode_));
+      // NO_TRANSLITERATION can resolve to the Japanese comeback mode.
+      // Only continue a literal when the next input is still ASCII.
+      const bool ascii = input_mode_ == transliteration::HALF_ASCII ||
+                         input_mode_ == transliteration::FULL_ASCII;
+      composition_.SetInputMode(GetTransliterator(input_mode_),
+                                shift_ascii && ascii);
       return;
     }
   }
@@ -843,7 +849,11 @@ void Composer::ApplyTemporaryInputMode(const absl::string_view input,
     case AsciiInputModeAction::kShiftedToKatakana:
       is_in_shifted_ascii_revert_context_ = false;
       if (action == AsciiInputModeAction::kShiftedToAscii) {
-        SetTemporaryInputMode(transliteration::HALF_ASCII);
+        SetTemporaryInputMode(
+            transliteration::HALF_ASCII,
+            config_->use_live_conversion() &&
+                !config_->commit_live_conversion_on_shift_ascii_input() &&
+                input_field_type_ == commands::Context::NORMAL);
       } else if (action == AsciiInputModeAction::kShiftedToKatakana) {
         SetTemporaryInputMode(transliteration::FULL_KATAKANA);
       }
@@ -1226,6 +1236,35 @@ std::string Composer::GetStringForPreedit() const {
   return common::GetStringForPreedit(composition_, input_field_type_);
 }
 
+bool Composer::HasShiftAscii() const {
+  const auto& chunks = composition_.chunks();
+  return std::any_of(chunks.begin(), chunks.end(),
+                     [](const CharChunk& c) { return c.is_shift_ascii(); });
+}
+
+std::vector<ShiftAsciiSpan> Composer::GetShiftAsciiSpans() const {
+  std::vector<ShiftAsciiSpan> spans;
+  size_t start = 0;
+  bool continuing = false;
+  for (const CharChunk& chunk : composition_.chunks()) {
+    const size_t length = chunk.GetLength(Transliterators::LOCAL);
+    if (length == 0) continue;
+    if (chunk.is_shift_ascii()) {
+      if (!continuing) spans.push_back({start, {}, {}});
+      chunk.AppendResult(Transliterators::LOCAL, &spans.back().value);
+    }
+    continuing = chunk.is_shift_ascii();
+    start += length;
+  }
+  // Width folding is one-to-one. Interior Japanese chunks contribute the
+  // same character count to the preedit and conversion query, including
+  // any resolved ambiguous rule immediately before a literal.
+  for (auto& span : spans) {
+    span.key = japanese_util::FullWidthAsciiToHalfWidthAscii(span.value);
+  }
+  return spans;
+}
+
 size_t Composer::GetPendingRomanInputLength() const {
   if (config_->preedit_method() != config::Config::ROMAN ||
       position_ != composition_.GetLength() ||
@@ -1238,7 +1277,8 @@ size_t Composer::GetPendingRomanInputLength() const {
 
 bool Composer::CanExtendTrailingInput() const {
   const auto& chunks = composition_.chunks();
-  if (chunks.empty() || chunks.back().IsFixed()) {
+  if (chunks.empty() || chunks.back().is_shift_ascii() ||
+      chunks.back().IsFixed()) {
     return false;
   }
   // A client-supplied key_string (e.g. 。) can also occupy pending().
@@ -1307,6 +1347,19 @@ std::string Composer::PreferredEnglishSurface(std::string text, size_t* cursor,
   return ProjectEnglishSurface(std::move(text), cursor, inverse, nullptr);
 }
 
+namespace {
+bool OverlapsShiftAscii(const Composition& composition, size_t start,
+                        size_t length) {
+  size_t position = 0;
+  for (const CharChunk& chunk : composition.chunks()) {
+    if (position >= start + length) break;
+    position += chunk.GetLength(Transliterators::LOCAL);
+    if (position > start && chunk.is_shift_ascii()) return true;
+  }
+  return false;
+}
+}  // namespace
+
 std::string Composer::ProjectEnglishSurface(std::string text, size_t* cursor,
                                             bool inverse,
                                             size_t* arrow_target) const {
@@ -1353,7 +1406,8 @@ std::string Composer::ProjectEnglishSurface(std::string text, size_t* cursor,
                             ? english_exception_index_->Find(word)
                             : Rules::Find(*config_, word);
     if (!entry || entry->behavior() != Rules::Entry::AUTO_ASCII ||
-        entry->preferred() == word || GetRawSubString(logical, n) != word) {
+        entry->preferred() == word || GetRawSubString(logical, n) != word ||
+        OverlapsShiftAscii(composition_, logical, n)) {
       logical += n;
       visible += n;
       continue;
@@ -1525,6 +1579,14 @@ void Composer::AutoSwitchMode() {
           : ModeSwitchingHandler::Rule{ModeSwitchingHandler::NO_CHANGE,
                                        ModeSwitchingHandler::NO_CHANGE};
 
+  // Whole-word automatic rules may not reinterpret Japanese typed on the
+  // other side of an explicit Shift literal. Disjoint suffixes still work.
+  if ((exact != nullptr ||
+       mode_switching.display_mode != ModeSwitchingHandler::NO_CHANGE) &&
+      HasShiftAscii()) {
+    return;
+  }
+
   if (mode_switching.display_mode == ModeSwitchingHandler::NO_CHANGE &&
       eligible) {
     // Keep kana when a short system preset overlaps a custom reading.
@@ -1565,7 +1627,10 @@ void Composer::AutoSwitchMode() {
               Util::GetScriptType(preceding) != Util::KATAKANA) {
             continue;
           }
-          if (protect(entry, start, before)) continue;
+          if (protect(entry, start, before) ||
+              OverlapsShiftAscii(composition_, start, original_length - start)) {
+            continue;
+          }
           // GetChunkAt(start) can resolve to the previous Japanese chunk.
           composition_.SetTransliterator(
               start + 1, original_length,

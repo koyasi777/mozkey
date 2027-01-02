@@ -1120,10 +1120,13 @@ ConfigDialog::ConfigDialog()
                    pendingRomanDimnessSpinBox, SLOT(setEnabled(bool)));
   QObject::connect(liveConversionCheckBox, SIGNAL(stateChanged(int)), this,
                    SLOT(SelectLiveConversionSetting(int)));
+  connect(shiftKeyModeSwitchComboBox,
+          QOverload<int>::of(&QComboBox::currentIndexChanged),
+          this, &ConfigDialog::UpdateLiveEditingControls);
   connect(liveBackspaceReadingCheckBox, &QCheckBox::toggled, this,
-          &ConfigDialog::UpdateLiveBackspaceControls);
+          &ConfigDialog::UpdateLiveEditingControls);
   connect(liveBackspaceResumeCheckBox, &QCheckBox::toggled, this,
-          &ConfigDialog::UpdateLiveBackspaceControls);
+          &ConfigDialog::UpdateLiveEditingControls);
   QObject::connect(zenzLiveCorrectionCheckBox, SIGNAL(stateChanged(int)), this,
                    SLOT(SelectZenzLiveCorrectionSetting(int)));
   QObject::connect(zenzDeferLiveConversionDisplayCheckBox,
@@ -7865,6 +7868,8 @@ void ConfigDialog::ConvertFromProto(const config::Config &config) {
 
   SET_CHECKBOX(showLiveConversionRubyWindow,
                show_live_conversion_ruby_window);
+  SET_CHECKBOX(commitOnShiftAsciiCheckBox,
+               commit_live_conversion_on_shift_ascii_input);
   SET_CHECKBOX(liveBackspaceReadingCheckBox, use_live_backspace_reading);
   SET_CHECKBOX(liveBackspaceResumeCheckBox,
                resume_live_conversion_after_backspace);
@@ -8348,6 +8353,8 @@ void ConfigDialog::ConvertToProto(config::Config *config) const {
       static_cast<uint32_t>(liveConversionMinKeyLengthSpinBox->value()));
   GET_CHECKBOX(showLiveConversionRubyWindow,
                show_live_conversion_ruby_window);
+  GET_CHECKBOX(commitOnShiftAsciiCheckBox,
+               commit_live_conversion_on_shift_ascii_input);
   GET_CHECKBOX(liveBackspaceReadingCheckBox, use_live_backspace_reading);
   GET_CHECKBOX(liveBackspaceResumeCheckBox,
                resume_live_conversion_after_backspace);
@@ -10193,8 +10200,11 @@ void ConfigDialog::SelectInputModeSetting(int index) {
   pendingRomanDimnessSpinBox->setEnabled(dimness_enabled);
 }
 
-void ConfigDialog::UpdateLiveBackspaceControls() {
+void ConfigDialog::UpdateLiveEditingControls() {
   const bool live = liveConversionCheckBox->isChecked();
+  commitOnShiftAsciiCheckBox->setEnabled(
+      live && shiftKeyModeSwitchComboBox->currentIndex() ==
+                  config::Config::ASCII_INPUT_MODE);
   const bool editing = live && liveBackspaceReadingCheckBox->isChecked();
   liveBackspaceReadingCheckBox->setEnabled(live);
   liveBackspaceResumeCheckBox->setEnabled(editing);
@@ -10214,7 +10224,7 @@ void ConfigDialog::SelectLiveConversionSetting(int state) {
   liveConversionMinKeyLengthLabel->setEnabled(enabled);
   liveConversionMinKeyLengthSpinBox->setEnabled(enabled);
   showLiveConversionRubyWindow->setEnabled(enabled);
-  UpdateLiveBackspaceControls();
+  UpdateLiveEditingControls();
   showCandidateWindowOnInitialConversionCheckBox->setEnabled(!enabled);
 
   zenzLiveCorrectionCheckBox->setEnabled(enabled);

@@ -44,22 +44,11 @@
 #include "composer/table.h"
 #include "composer/transliterators.h"
 #include "testing/gunit.h"
+#include "testing/mozctest.h"
 
 namespace mozc {
 namespace composer {
 namespace {
-
-class CharacterFormManagerTestEnvironment : public ::testing::Environment {
- public:
-  void SetUp() override {
-    ::mozc::config::CharacterFormManager::GetCharacterFormManager()
-        ->SetDefaultRule();
-  }
-};
-
-::testing::Environment* const kCharacterFormManagerTestEnvironment =
-    ::testing::AddGlobalTestEnvironment(
-        new CharacterFormManagerTestEnvironment);
 
 std::string GetRawString(const Composition& composition) {
   return composition.GetStringWithTransliterator(Transliterators::RAW_STRING);
@@ -75,10 +64,16 @@ size_t InsertCharacters(absl::string_view input, size_t pos,
 
 }  // namespace
 
-class CompositionTest : public testing::Test {
+class CompositionTest : public testing::TestWithTempUserProfile {
  protected:
   CompositionTest() : table_(std::make_shared<Table>()), composition_(table_) {
     composition_.SetInputMode(Transliterators::CONVERSION_STRING);
+  }
+
+  void SetUp() override {
+    // The manager opens cform.db on first use. A global environment would
+    // run before TestWithTempUserProfile selects the temporary profile.
+    config::CharacterFormManager::GetCharacterFormManager()->SetDefaultRule();
   }
 
   void SetInput(const absl::string_view raw, std::string conversion,

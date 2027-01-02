@@ -229,6 +229,16 @@ class ConversionRequest {
   const std::shared_ptr<const LocalLexiconScope>& local_scope() const {
     return local_scope_;
   }
+  // Only the original, full live conversion owns these positions. Derived
+  // requests made by predictors and rewriters can have different keys.
+  ConversionRequest WithShiftAsciiSpans(
+      std::vector<composer::ShiftAsciiSpan> spans) && {
+    shift_ascii_spans_ = std::move(spans);
+    return std::move(*this);
+  }
+  const std::vector<composer::ShiftAsciiSpan>& shift_ascii_spans() const {
+    return shift_ascii_spans_;
+  }
   Options options() const { return options_; }
   const prediction::Result& history_result() const
       ABSL_ATTRIBUTE_LIFETIME_BOUND {
@@ -318,6 +328,7 @@ class ConversionRequest {
 
   // Options for conversion request.
   std::shared_ptr<const LocalLexiconScope> local_scope_;
+  std::vector<composer::ShiftAsciiSpan> shift_ascii_spans_;
   Options options_;
 
   // Key used for conversion.

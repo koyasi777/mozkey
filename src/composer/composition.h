@@ -135,7 +135,8 @@ class Composition final {
   // NOTE(komatsu) Kind of SetDisplayMode.
   void SetTransliterator(size_t position_from, size_t position_to,
                          Transliterators::Transliterator transliterator);
-  Transliterators::Transliterator GetTransliterator(size_t position) const;
+  Transliterators::Transliterator GetTransliterator(
+      size_t position, bool* shift_ascii = nullptr) const;
 
   size_t GetLength() const;
   // Returns the number of unresolved input characters stored in the pending
@@ -159,7 +160,9 @@ class Composition final {
   void GetPreedit(size_t position, std::string* left, std::string* focused,
                   std::string* right) const;
 
-  void SetInputMode(Transliterators::Transliterator transliterator);
+  void SetInputMode(Transliterators::Transliterator transliterator,
+                    bool shift_ascii = false);
+  bool is_shift_ascii_input() const { return input_shift_ascii_; }
 
   // Return true if the composition is advised to be committed immediately.
   bool ShouldCommit() const;
@@ -223,8 +226,10 @@ class Composition final {
   Transliterators::Transliterator input_t12r() const { return input_t12r_; }
 
   friend bool operator==(const Composition& lhs, const Composition& rhs) {
-    return std::tie(lhs.table_, lhs.chunks_, lhs.input_t12r_) ==
-           std::tie(rhs.table_, rhs.chunks_, rhs.input_t12r_);
+    return std::tie(lhs.table_, lhs.chunks_, lhs.input_t12r_,
+                    lhs.input_shift_ascii_) ==
+           std::tie(rhs.table_, rhs.chunks_, rhs.input_t12r_,
+                    rhs.input_shift_ascii_);
   }
   friend bool operator!=(const Composition& lhs, const Composition& rhs) {
     return !(lhs == rhs);
@@ -245,6 +250,7 @@ class Composition final {
   CharChunkList chunks_;
   Transliterators::Transliterator input_t12r_ =
       Transliterators::CONVERSION_STRING;
+  bool input_shift_ascii_ = false;
 };
 
 }  // namespace composer

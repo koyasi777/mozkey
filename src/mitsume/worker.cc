@@ -37,9 +37,7 @@ class AsyncWorker final : public Worker {
   Ticket Submit(Query query) override {
     // Invalid input must neither displace a valid ticket nor turn a local
     // serialization error into a backend failure and retry delay.
-    if (!ValidReading(query.reading) || !ValidLeftContext(query.left) ||
-        !ValidSurfaces(query.surfaces))
-      return 0;
+    if (!query.Valid()) return 0;
     std::lock_guard lock(mu_);
     Clear();
     EnsureThread();

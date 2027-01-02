@@ -141,6 +141,63 @@ bool ShouldInitSegmentsForPrediction(absl::string_view key,
          segments.conversion_segment(0).key() != key;
 }
 
+// A single Viterbi pass sees the entire reading, including both neighbors
+// of each literal. FREE regions retain the decoder's ordinary segmentation.
+// FIXED_BOUNDARY only sets the edges of this request's literal, not its POS
+// or a previous Japanese candidate. Never mark this as a user resize.
+bool InitConversionSegments(const ConversionRequest& request,
+                            Segments* segments) {
+  absl::string_view rest = request.key();
+  if (rest.empty()) return false;
+  segments->InitForConvert(rest);
+  if (request.shift_ascii_spans().empty()) return true;
+
+  segments->clear_conversion_segments();
+  size_t offset = 0;
+  for (const auto& span : request.shift_ascii_spans()) {
+    if (span.start < offset || span.key.empty() || span.value.empty()) {
+      return false;
+    }
+    const auto prefix = Util::Utf8SubString(rest, 0, span.start - offset);
+    rest.remove_prefix(prefix.size());
+    if (!rest.starts_with(span.key)) return false;
+    if (!prefix.empty()) segments->add_segment()->set_key(prefix);
+    Segment* literal = segments->add_segment();
+    literal->set_key(span.key);
+    literal->set_segment_type(Segment::FIXED_BOUNDARY);
+    rest.remove_prefix(span.key.size());
+    offset = span.start + literal->key_len();
+  }
+  if (!rest.empty()) segments->add_segment()->set_key(rest);
+  return true;
+}
+
+// Resize may also merge a remainder into the next segment. Check that
+// behavior with the real resize algorithm, on keys only, before mutating
+// candidates. Ordinary edits and explicit Space have no such constraints.
+bool PreservesLiteralBoundaries(const ConversionRequest& request,
+                                const Segments& segments, size_t start,
+                                absl::Span<const uint8_t> sizes) {
+  if (start >= segments.conversion_segments_size()) return false;
+  Segments layout;
+  for (const Segment& seg : segments.conversion_segments()) {
+    layout.add_segment()->set_key(seg.key());
+  }
+  if (!layout.Resize(start, sizes)) return false;
+  const auto& literals = request.shift_ascii_spans();
+  auto next = literals.begin();
+  size_t offset = 0;
+  for (const Segment& seg : layout.conversion_segments()) {
+    if (next == literals.end()) return true;
+    if (offset == next->start) {
+      if (seg.key() != next->key) return false;
+      ++next;
+    }
+    offset += seg.key_len();
+  }
+  return next == literals.end();
+}
+
 bool IsValidSegments(const ConversionRequest& request,
                      const Segments& segments) {
   const bool is_mobile = request.request().zero_query_suggestion() &&
@@ -189,12 +246,7 @@ bool Converter::StartConversion(const ConversionRequest& request,
                                 Segments* segments) const {
   DCHECK_EQ(request.request_type(), ConversionRequest::CONVERSION);
 
-  absl::string_view key = request.key();
-  if (key.empty()) {
-    return false;
-  }
-
-  segments->InitForConvert(key);
+  if (!InitConversionSegments(request, segments)) return false;
   ApplyConversion(segments, request);
   return !request.options().deadline.Expired() &&
          IsValidSegments(request, *segments);
@@ -261,7 +313,7 @@ bool Converter::TryStartLocalConversion(const ConversionRequest& request,
       *draft.add_segment() = history;
     }
     draft.set_revert_id(segments->revert_id());
-    draft.InitForConvert(request.key());
+    if (!InitConversionSegments(request, &draft)) return false;
     ApplyWithView(&draft, request, &*view);
   }
   // Includes postprocessing, automatic boundary changes and suppression.
@@ -383,9 +435,8 @@ std::unique_ptr<ConversionAlternatives>
 Converter::StartConversionWithAlternatives(const ConversionRequest& request,
                                            Segments* segments) const {
   if (request.request_type() != ConversionRequest::CONVERSION ||
-      request.key().empty())
+      !InitConversionSegments(request, segments))
     return nullptr;
-  segments->InitForConvert(request.key());
   auto result = std::make_unique<Alternatives>(*this, request, *segments);
   if (!result->Start(request, *segments)) return nullptr;
   return result;
@@ -1857,6 +1908,11 @@ bool Converter::ResizeWithView(Segments* segments,
     return false;
   }
 
+  if (!request.shift_ascii_spans().empty() &&
+      !PreservesLiteralBoundaries(request, *segments, start_segment_index,
+                                  new_size_array)) {
+    return false;
+  }
   start_segment_index = GetSegmentIndex(segments, start_segment_index);
   if (start_segment_index == kErrorIndex) {
     return false;

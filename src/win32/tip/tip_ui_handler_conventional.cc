@@ -698,6 +698,26 @@ void UpdateCommand(TipTextService* text_service, ITfContext* context,
       info->mutable_status()->set_mode(static_cast<CompositionMode>(
           input_mode_manager->GetEffectiveConversionMode()));
       info->set_is_private_input(input_mode_manager->IsPrivateInput());
+      // GetTargetPos anchors candidates at a clause, often the first one.
+      // The TSF selection has already been set from the UTF-32 preedit
+      // cursor by UpdateComposition. Only ask for its extent when needed.
+      if (command->output().preedit().use_composition_caret()) {
+        const auto caret = GetSelectionRange(context, read_cookie);
+        wil::com_ptr_nothrow<ITfContextView> view;
+        RECT rect = {};
+        bool clipped = false;
+        const bool vertical = app_info->composition_target().vertical_writing();
+        if (caret && SUCCEEDED(context->GetActiveView(&view)) && view &&
+            SUCCEEDED(caret->Collapse(read_cookie, TF_ANCHOR_END)) &&
+            SUCCEEDED(TipRangeUtil::GetTextExt(
+                view.get(), read_cookie, caret.get(), &rect, &clipped)) &&
+            !clipped && (vertical ? rect.right > rect.left
+                                  : rect.bottom > rect.top)) {
+          auto* origin = info->mutable_caret_origin();
+          origin->set_x(vertical ? rect.right : rect.left);
+          origin->set_y(rect.top);
+        }
+      }
     }
   }
 

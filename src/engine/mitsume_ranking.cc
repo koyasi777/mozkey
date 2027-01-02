@@ -115,7 +115,34 @@ struct Proposal {
   int cost;
 };
 
-std::vector<Proposal> Collect(const Shape& base, const Segment& paths) {
+// Only compare paths in this edit's native partition. A matching substring
+// is insufficient: a neighboring clause could absorb or duplicate a literal.
+// The key is already checked as a whole. Offsets here are Unicode positions.
+bool PreservesLiterals(const Shape& base, const Shape& path,
+                       const mitsume::Literals& literals) {
+  if (literals.empty()) return true;
+  if (!SameBreaks(base, path)) return false;
+  auto next = literals.begin();
+  size_t offset = 0;
+  for (size_t i = 0; i < path.size(); ++i) {
+    const auto& piece = path[i];
+    if (next != literals.end() && next->start == offset) {
+      if (piece.key != next->key || piece.text != next->value) return false;
+      ++next;
+    } else if (piece.text != base[i].text &&
+               mitsume::AsciiSpelling(piece.text) !=
+                   mitsume::AsciiSpelling(base[i].text)) {
+      return false;
+    }
+    offset += Util::CharsLen(piece.key);
+    if (next != literals.end() && next->start < offset) return false;
+  }
+  return next == literals.end();
+}
+
+std::vector<Proposal> Collect(const Shape& base, const Segment& paths,
+                              const mitsume::Literals& literals,
+                              std::vector<Proposal>& different_breaks) {
   std::vector<Proposal> result{{base, Join(base), 0}};
   const std::string reading = Join(base, true);
   for (const Candidate* c : paths.candidates()) {
@@ -127,9 +154,20 @@ std::vector<Proposal> Collect(const Shape& base, const Segment& paths) {
       shape.push_back(
           {std::string(piece.GetKey()), std::string(piece.GetValue())});
     }
-    if (shape.empty() || Join(shape, true) != reading ||
-        Join(shape) != c->value)
+    if (shape.empty() || Join(shape, true) != reading || Join(shape) != c->value)
       continue;
+    if (!PreservesLiterals(base, shape, literals)) {
+      // Keep only original, complete N-best strings. Never retry a spelling
+      // rejected in the native partition, nor a suppressed or partial path.
+      if (different_breaks.size() < mitsume::kMaxPaths &&
+          !SameBreaks(base, shape) &&
+          c->effective_converted_segment_count() == 1 &&
+          c->ranking_constraints == RankingConstraint::NONE &&
+          !(c->attributes & Attribute::PARTIALLY_KEY_CONSUMED)) {
+        different_breaks.push_back({std::move(shape), c->value, c->cost});
+      }
+      continue;
+    }
     auto found =
         std::find_if(result.begin(), result.end(),
                      [&](const Proposal& p) { return p.text == c->value; });
@@ -266,6 +304,39 @@ std::optional<Shape> Existing(const Segments& s, std::string_view text) {
   if (it == pos.end()) return std::nullopt;
   return std::move(it->second);
 }
+// N-best uses grammatical boundaries (e.g. "GPTで"). The native conversion
+// has a hard edge after GPT. The literal must start at the very same reading
+// AND display offset in both views. Allow only an unchanged kana suffix in
+// the raw piece. Do not infer ownership by searching for an ASCII substring.
+bool SameLiteralStarts(const Shape& raw, const Shape& mapped,
+                       const mitsume::Literals& literals) {
+  size_t i = 0, j = 0;
+  size_t raw_pos = 0, mapped_pos = 0, raw_bytes = 0, mapped_bytes = 0;
+  for (const auto& literal : literals) {
+    while (i < raw.size() && raw_pos < literal.start) {
+      raw_pos += Util::CharsLen(raw[i].key);
+      raw_bytes += raw[i++].text.size();
+    }
+    while (j < mapped.size() && mapped_pos < literal.start) {
+      mapped_pos += Util::CharsLen(mapped[j].key);
+      mapped_bytes += mapped[j++].text.size();
+    }
+    if (i == raw.size() || j == mapped.size() || raw_pos != literal.start ||
+        mapped_pos != literal.start || raw_bytes != mapped_bytes)
+      return false;
+    std::string_view key = raw[i].key;
+    std::string_view value = raw[i].text;
+    if (!key.starts_with(literal.key) || !value.starts_with(literal.value))
+      return false;
+    key.remove_prefix(literal.key.size());
+    value.remove_prefix(literal.value.size());
+    if (key != value ||
+        (!key.empty() && Util::GetScriptType(key) != Util::HIRAGANA))
+      return false;
+  }
+  return true;
+}
+
 // Rotate ONLY eligible positions. The user dictionary, history and NO_TOP
 // entries (including their aliases) remain at exactly their original ranks.
 // Finish consumes the prepared state exactly once. Mutate only the selected
@@ -386,13 +457,16 @@ Offers BuildMenu(const ConversionRequest& request,
         seg.candidate(0).effective_converted_segment_count() != 1)
       return {};
   }
+  const auto& literals = request.shift_ascii_spans();
+  if (!PreservesLiterals(base, base, literals)) return {};
   auto head = Project(native, base);
   if (!head) return {};
   Offers offers;
   offers.push_back(std::move(*head));
   Segment paths;
   graph.Enumerate(paths);
-  auto proposals = Collect(base, paths);
+  std::vector<Proposal> different_breaks;
+  auto proposals = Collect(base, paths, literals, different_breaks);
   const auto segments = native.conversion_segments();
   const bool guarded =
       std::any_of(segments.begin(), segments.end(),
@@ -430,7 +504,7 @@ Offers BuildMenu(const ConversionRequest& request,
       }
     }
     auto offer = Project(restored ? *restored : native, shape);
-    if (!offer) continue;
+    if (!offer || !PreservesLiterals(base, offer->shape, literals)) continue;
     // Numeric projection may turn a new surface into an existing one.
     if (restored && offer->text != p.text) {
       if (auto same = Existing(native, offer->text)) {
@@ -449,6 +523,27 @@ Offers BuildMenu(const ConversionRequest& request,
     else
       offers.push_back(std::move(*offer));
   }
+  // No second lattice, boundary restoration, or cross-product of clauses.
+  // Preserve the exact V10 menu whenever it already has a competitor.
+  if (offers.size() == 1 && !literals.empty()) {
+    for (const auto& p : different_breaks) {
+      if (offers.size() >= mitsume::kMaxPaths) break;
+      if (p.text.size() > 4 * mitsume::kMaxReading ||
+          !Util::IsValidUtf8(p.text) ||
+          Util::CharsLen(p.text) > mitsume::kMaxReading ||
+          p.text.find_first_of("\0\r\n", 0, 3) != std::string::npos ||
+          std::any_of(offers.begin(), offers.end(),
+                      [&](const Offer& o) { return o.text == p.text; }))
+        continue;
+      auto mapped = Existing(native, p.text);
+      if (!mapped || !PreservesLiterals(base, *mapped, literals) ||
+          !SameLiteralStarts(p.shape, *mapped, literals))
+        continue;
+      auto offer = Project(native, *mapped);
+      if (!offer || offer->text != p.text || offer->shape != *mapped) continue;
+      offers.push_back(std::move(*offer));
+    }
+  }
   return offers;
 }
 
@@ -463,6 +558,7 @@ struct MitsumeRanking::State {
   std::unique_ptr<Segments> native;
   Offers offers;
   std::string reading;
+  mitsume::Literals literals;
   std::string preceding;
   ConversionRequest::Options options;
   // Compare like with like. Conversion and rewriting can normalize or
@@ -483,7 +579,7 @@ std::shared_ptr<MitsumeRanking> MitsumeRanking::Prepare(
     std::unique_ptr<Segments> native,
     std::unique_ptr<ConversionAlternatives> alternatives) {
   if (!converter || !native || !alternatives ||
-      !mitsume::ValidReading(request.key()))
+      !mitsume::ValidReading(request.key(), request.shift_ascii_spans()))
     return nullptr;
   auto offers = BuildMenu(request, *alternatives, *native);
   if (offers.size() < 2) return nullptr;
@@ -494,6 +590,7 @@ std::shared_ptr<MitsumeRanking> MitsumeRanking::Prepare(
                                              std::move(native),
                                              std::move(offers),
                                              std::string(request.key()),
+                                             request.shift_ascii_spans(),
                                              request.context().preceding_text(),
                                              request.options(),
                                              {},
@@ -506,7 +603,9 @@ std::shared_ptr<MitsumeRanking> MitsumeRanking::Prepare(
   ranking->scope_ = request.local_scope();
   ranking->matched_local_ = matched;
   if (!ranking->Current(request.config())) return nullptr;
-  return mitsume::ValidSurfaces(ranking->surfaces_) ? ranking : nullptr;
+  if (!mitsume::ValidSurfaces(ranking->surfaces_, request.shift_ascii_spans()))
+    return nullptr;
+  return ranking;
 }
 
 bool MitsumeRanking::Current(const config::Config& config) const {
@@ -526,6 +625,7 @@ bool MitsumeRanking::Finish(const ConverterInterface& converter,
   auto work = std::move(state_);
   if (!work || work->converter.get() != &converter ||
       request.key() != work->reading || request.options() != work->options ||
+      request.shift_ascii_spans() != work->literals ||
       work->preceding != request.context().preceding_text() ||
       work->revert_id != current.revert_id() ||
       !std::equal(work->original_history.begin(), work->original_history.end(),
@@ -549,6 +649,8 @@ bool MitsumeRanking::Finish(const ConverterInterface& converter,
     if (!index || (k + 1 < order.size() && point(index) == point(order[k + 1])))
       break;
     const auto& offer = offers[index];
+    if (!PreservesLiterals(offers.front().shape, offer.shape, work->literals))
+      return false;
     if (!Pending(offer)) {
       return scope_is_current() &&
              Install(offer.rebuilt ? *offer.rebuilt : native, offer, current);

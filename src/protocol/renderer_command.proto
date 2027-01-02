@@ -98,6 +98,10 @@ message RendererCommand {
     // IS_PRIVATE. This is a privacy/learning signal and is intentionally
     // independent from Mozkey strong Incognito mode.
     optional bool is_private_input = 1001 [default = false];
+
+    // TSF insertion point in the same logical screen coordinates as the
+    // composition target. It must not move candidates or reading labels.
+    optional Point caret_origin = 1002;
   }
 
   // Application information Mozc UI is attaching

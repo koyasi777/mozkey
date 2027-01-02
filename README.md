@@ -184,6 +184,7 @@ Windows の `universal` MSI は、製品全体が x64 / ARM64 の両方でネイ
 - [macOS のキー設定](#macos-のキー設定)で、左右の Shift と ⌘（command）を個別に指定可能。たとえば、未確定の「か」を右 ⌘K で「カ」に変換できます。
 - Windows 版で IMEOn / IMEOff に割り当てたキーを押した場合、すでに同じ状態でも IME モードインジケータを表示
 - Windows 版で Shift などによる一時的な半角英数字入力中に `IMEOn` を押すと、未確定文字列を確定せずにひらがな入力へ復帰
+- ライブ変換中は、Shift で英数字を入力しても日本語と一緒に未確定のまま編集可能（初期設定）
 - 英字入力から明示的にひらがなへ切り替えた際は、切り替え前の英字救済サジェストを無効化し、未確定文字列を維持
 - Windows 版の設定画面から、Mozkey を Windows の既定 IME として明示的に設定し、変更前の既定 IME 設定へ戻せるボタンを追加
 - Windows 版の設定画面から、タスクバーや IME 一覧に表示される Mozkey の IME アイコンを、既定 / モノクロ（ライト・ダーク対応）/ モノクロ（黒）/ モノクロ（白）から選択可能
@@ -230,7 +231,7 @@ Windows の `universal` MSI は、製品全体が x64 / ARM64 の両方でネイ
 - AI 補正開始の最小文字数を設定画面から変更可能
 - 「AI の補正が終わるまで Mozc の結果を表示しない」opt-in 設定を追加。待機中は直前まで安定して表示されていた AI 補正部分を可能な範囲で維持し、未解決のローマ字 suffix はその表示へ追従。AI が採用されない場合は現在の Mozc ライブ変換結果へフォールバック
 - deferred 表示専用の最大待機時間を設定画面から変更可能。既定は AI 補正要求の送信後 250 ms で、期限を超えた generation は破棄して、すでに計算済みの Mozc ライブ変換結果へフォールバック
-- deferred 表示中の Enter / Shift による英字入力では、裏側の Mozc baseline ではなく、その時点でユーザーに見えている presentation を確定。Enter 確定後の Undo でも同じ presentation を復元
+- deferred 表示中に Enter を押すと、その時点で見えている文字列を確定。確定後の Undo でも同じ表示を復元
 - AI 出力が確定済み左文脈の長い suffix を現在入力の先頭へ反復する context echo を検出して拒否し、通常の Mozc ライブ変換結果へフォールバック
 - AI の最終候補が通常 Mozc 変換結果の明白な先頭・末尾の欠落になっている場合は、逆変換を使わない軽量な検証で拒否。保存済みフィードバック由来の候補にも適用し、確定済み左文脈の表記と現在の入力が重なる境界が曖昧な場合は、無理に左文脈を削らず通常 Mozc 結果へ戻す
 - 「厳密な読み保持（実験的）」を追加。初期値は OFF で、ON の場合のみ AI 最終候補を逆変換して入力した読み全体と照合。読みが一致しない場合や取得できない場合は通常 Mozc 結果へ戻すが、正しい候補や保存済みフィードバックの補正が採用されない場合があり、処理時間も増える可能性がある
@@ -421,7 +422,7 @@ Mozkey は、英字の固有名詞や技術用語を入力できるよう、ロ�
 
 日本語の読みの後に英字が続く場合は、例えば `mouGoogle` から作られる未確定表示 `もうGoogle` を、予測器が生成していなくても候補として補い、元の打鍵列 `mouGoogle` より優先することがあります。ただし、日本語部分が2文字以上で、対応するローマ字部分が3バイト以上あり、辞書にその読みが存在し、英字末尾と生打鍵列が一致する場合に限る保守的な判定です。`iPhone`、`iPad`、`aGoogle` のような短い読みや、`azooKey` のように辞書で確認できない読みでは、英字救済を優先します。すべての入力意図を判定するものではありません。
 
-未確定文字列の途中で英字モードから明示的にひらがなへ切り替えたときは、切り替え前の英字救済候補と古いサジェスト状態を無効化し、未確定文字列自体は確定しません。今回の修正は主として Windows の AI OFF・ライブ変換 OFF で実機確認しています。macOS での今回の変更、およびライブ変換 ON の全経路については未検証です。ライブ変換 ON で Shift 英字入力へ移る際に、それまでの表示結果を確定する既存動作は今回変更していません。
+未確定文字列の途中で英字モードから明示的にひらがなへ切り替えると、切り替え前の英字救済候補と古いサジェスト状態を無効化します。未確定文字列はそのまま残ります。
 
 ### ユーザー辞書と外部ファイル
 
@@ -691,7 +692,7 @@ Windows / macOS では、通常の Mozc ライブ変換結果の各文節を細�
 - デバウンス時間の経過後、Space を押す前に未確定文字列が `今日は` のように表示される
 - 続けて文字を入力しても途中の変換結果は確定されず、同じ未確定文字列として再変換される
 - ローマ字テーブルで `v. -> …` や `v, -> ‥` のような省略記号を入力する場合も、直前まで表示されていたライブ変換結果を保ったまま入力を継続する
-- Shift による英字入力へ移る場合は、表示中のライブ変換結果を先に確定してから英字入力を開始する
+- 初期設定では、Shift で英数字の入力を始めても直前の日本語は確定されず、続けて編集できる
 - 末尾で Backspace を押すと、前の変換結果をできるだけ残しながら、打ち直す部分をひらがなに戻す。Delete は従来どおり削除結果をすぐに反映する
 - Enter で現在のライブ変換結果を確定する
 
@@ -703,9 +704,20 @@ Windows / macOS では、通常の Mozc ライブ変換結果の各文節を細�
 
 また、`こまんど` と入力して変換すると、「【ライブ変換をオン】／【ライブ変換をオフ】」「【AIライブ補正をオン】／【AIライブ補正をオフ】」のコマンド候補から、設定画面を開かずに両機能を個別に切り替えられます。設定値は独立して保持されますが、AI の自動ライブ補正には両方を有効にする必要があります。コマンド自体は文字として入力されません。
 
+#### 日本語とシフト英数字を続けて入力する
+
+「入力補助」→「シフトキーでの入力切替」の直下にある **「シフト英数字入力の開始時に未確定文字列を確定する（ライブ変換ON時）」** は、ライブ変換が有効で、切り替え先が「英数字」のときに変更できます。それ以外のときも保存した設定は保持されます。
+
+- **OFF（初期値）** — 日本語と英数字をまとめて編集できます。後続の入力に応じて、前の日本語も再評価されます。
+- **ON** — 従来どおり、表示中のライブ変換結果を確定してから英数字入力を始めます。
+
+たとえば、遅延を 300 ms に設定し、変換が始まる前に「きょう」に続けて Shift で `GPT` と入力します。最後の `T` から 300 ms 経つと、英数字入力のままでも「今日GPT」のように変換されます。`IMEOn` でひらがなに戻り、「をつかう」と続けると「今日GPTを使う」までを Enter でまとめて確定できます。入力モードだけを戻しても、変換待ち時間は最初から数え直しません。
+
 #### Backspace で読みを打ち直す
 
 「入力補助」の「ライブ変換」で **「Backspace で編集中の文節をひらがなに戻す」**（初期値 ON）を有効にすると、ひらがな入力で未確定文字列の末尾から読みを1文字ずつ削除できます。前の変換結果はできるだけ維持します。
+
+せおと配列Plus の `mst`（ました）のように、複数文字をまとめて入力した場合も、末尾の1文字を削除できます。たとえば「今日GPTで書きました」で Backspace を押すと、「今日GPTでかきまし」のように、前の変換結果を残して読みを打ち直せます。
 
 | 未確定の表示 | Backspace を1回 | 続けてもう1回 |
 | --- | --- | --- |
@@ -750,6 +762,8 @@ Windows x64 と Apple Silicon（M1）で採点の動作を確認しました。W
 
 たとえば「とる」には「写真を撮る」「休暇を取る」のような使い分けがあります。Mitsume は Mozc が用意した候補を文全体の表記と直前の文脈から評価します。「ここではねる」のように「ここで｜跳ねる」と「ここでは｜寝る」の両方が候補にあるときは、文節の区切りも選択の対象になります。
 
+シフト英数字を含むライブ変換では、たとえば「きじをGPTでかく」の `GPT` も文脈に含めて、Mitsume が「記事をGPTで書く」「生地をGPTで書く」などの全文候補を評価します。入力した英数字の位置・大文字と小文字・全角と半角を保てる候補だけを比較し、比較できない場合は Mozc の変換結果を維持します。
+
 ```mermaid
 flowchart TD
     M["Mozc が変換候補を作る"]
@@ -792,7 +806,7 @@ AI に渡す surrounding context は、通常 Mozc の generic context とは分
 
 AI 補正は設定可能なデバウンス時間の後に実行されます。新規・未設定時のデフォルトは 700 ms です。すでに遅延時間が保存されている場合は、そのユーザー設定値を維持します。また、AI 補正を開始する最小文字数も設定画面から変更できます。AI 結果が返る前に入力内容が変わった場合、古い結果は generation / key の検査により破棄されます。
 
-deferred 表示で AI の応答を待っている間に Space を押した場合は、候補を次へ進めず、まずその時点の Mozc 通常変換結果を表示します。Enter はその瞬間に見えている presentation をそのまま確定し、Undo では同じ presentation を未確定状態として復元します。Shift による英字入力へ移る場合も、表示中の presentation を先に確定してから英字入力を開始します。Backspace では削除後の Mozc 結果を即時に反映し、そのキー操作だけで新しい AI 補正を直ちに走らせず、続く実テキスト入力から通常の deferred AI scheduling を再開します。
+deferred 表示で AI の応答を待っている間に Space を押した場合は、候補を次へ進めず、まずその時点の Mozc 通常変換結果を表示します。Enter はその瞬間に見えている presentation をそのまま確定し、Undo では同じ presentation を未確定状態として復元します。AI の応答待ちでも、Shift で英数字入力を始めるときの確定は上記の設定に従います。初期設定では未確定のまま入力を続けられます。AI 補正でもシフト英数字の表記は保護されます。Backspace では削除後の Mozc 結果を即時に反映し、そのキー操作だけで新しい AI 補正を直ちに走らせず、続く実テキスト入力から通常の deferred AI scheduling を再開します。
 
 AI 出力は表示前に検証されます。空出力、短すぎる入力、Mozc 結果と同一の出力、長すぎる出力、不正な文字列、安全でない可能性のある文字列は拒否されます。さらに、確定済み左文脈の長い末尾部分を AI 出力の先頭へ繰り返す context echo についても、現在の読み・Mozc 結果から見て不自然に長い反復だけを検出して拒否します。短い一致や、現在の読みそのものが同じ語句の反復を要求している場合は一律には拒否しません。拒否された場合は、その時点の通常 Mozc ライブ変換結果へフォールバックします。
 
@@ -1780,6 +1794,7 @@ Main features added in this fork
 - [macOS key bindings](#macos-key-bindings) let you choose the left or right Shift and Command (⌘) keys independently. For example, you can assign right ⌘K to convert an uncommitted `か` to `カ`.
 - Shows the IME mode indicator even when a key assigned to IMEOn or IMEOff is pressed while Mozc is already in that state
 - On Windows, pressing `IMEOn` during temporary half-width ASCII input restores hiragana input without committing the existing preedit
+- During live conversion, Japanese and Shift-entered alphanumeric text stay editable together by default
 - Explicitly returning from ASCII input to hiragana invalidates previous raw-ASCII rescue suggestions while keeping the composition uncommitted
 - Adds explicit Windows default IME controls to the config dialog, with restore support for the previous default IME setting
 - Allows choosing the Windows Mozkey IME profile icon from Default, Monochrome (Light/Dark), Monochrome (Black), and Monochrome (White) in the config dialog
@@ -1826,7 +1841,7 @@ Main features added in this fork
 - Allows configuring the minimum number of characters to start AI correction
 - Adds an opt-in `Wait for AI correction before showing the Mozc result` mode. While waiting, Mozkey preserves the previously stable AI-corrected presentation when possible and appends unresolved raw-romaji suffixes to that visible presentation; if AI is not adopted, it falls back to the current Mozc live-conversion result
 - Adds a configurable deferred-presentation wait limit. The default is 250 ms after the AI correction request is submitted; when the deadline expires, that generation is discarded and Mozkey reveals the already-computed normal Mozc live-conversion result
-- Commits the presentation that is actually visible to the user, rather than a hidden Mozc baseline, when Enter or Shift-based ASCII input ends a deferred presentation; Undo after Enter restores the same visible presentation
+- During deferred presentation, Enter commits the visible text and Undo restores it as preedit
 - Detects and rejects likely context echo where AI repeats a long suffix of already committed left context at the beginning of the current output, then falls back to the normal Mozc live-conversion result
 - Applies lightweight omission guards to fresh AI responses and stored-feedback candidates, rejecting obvious leading/trailing truncation relative to the normal Mozc result. Ambiguous overlaps with committed left context fall back to Mozc rather than blindly stripping a matching prefix
 - Adds **Strict Reading Preservation (Experimental)** as an opt-in setting, **OFF by default**. When enabled, the final AI candidate undergoes reverse-reading verification against the complete typed reading; mismatch or unavailable reading falls back to Mozc. Valid candidates and saved-feedback corrections can be rejected, and additional processing may increase latency
@@ -1972,7 +1987,7 @@ Mozkey can offer the original Roman keystrokes as a rescue suggestion for Latin 
 
 For a mixed input such as `mouGoogle`, Mozkey can supply the uncommitted preedit `もうGoogle` even if prediction returned no matching candidate, and place it before the raw `mouGoogle` suggestion. This is a conservative heuristic: the Japanese prefix must contain at least two characters, its Roman input prefix at least three bytes, the reading must exist in the dictionary, and the literal Latin suffix must match the raw keystrokes. Short or unknown readings preserve ASCII-first behavior for names such as `iPhone`, `iPad`, `aGoogle`, and `azooKey`. This is not a general language-intent classifier.
 
-An explicit switch from ASCII input back to hiragana invalidates the previous rescue suggestion and stale suggestion state without committing the composition. The changes were tested on Windows, primarily with AI OFF and live conversion OFF. The modified behavior has not yet been verified on macOS hardware or across all live-conversion paths. The existing behavior that commits the visible live-conversion result when Shift-based ASCII input begins remains unchanged.
+An explicit switch from ASCII input back to hiragana clears the previous rescue suggestion and stale suggestions without committing the composition.
 
 ### User dictionaries and linked files
 
@@ -2234,7 +2249,7 @@ For example:
 - After the debounce delay, the preedit can be shown as `今日は` before pressing Space
 - Typing more characters keeps the same uncommitted composition and schedules another live conversion
 - Romaji-table ellipsis rules such as `v. -> …` or `v, -> ‥` keep the visible live-converted prefix instead of falling back to raw kana
-- When Shift-based ASCII input starts, the visible live conversion result is committed first, and then ASCII input begins
+- By default, starting alphanumeric input with Shift keeps the preceding Japanese text editable
 - At the end of the composition, Backspace shows the part you are editing in hiragana and preserves earlier conversions when possible. Delete still updates the result immediately.
 - Pressing Enter commits the current live conversion result
 
@@ -2246,9 +2261,20 @@ Both width options for digits in the character form table default to **Remember*
 
 You can also type `こまんど` (komando), open the conversion candidate list, and select and commit a command to turn live conversion or AI live correction on or off without opening the config dialog. The two settings are stored independently, but automatic AI live correction requires both to be enabled. Command candidates change the settings without inserting text.
 
+#### Mixing Japanese and alphanumeric text with Shift
+
+In the input assistance settings, **Commit text when Shift starts alphanumeric input (live conversion on)** appears below **Shift key mode switch**. You can change it when live conversion is on and the switch is set to **Alphanumeric**. Your preference is retained while the control is disabled.
+
+- **Off (default)** — Edit Japanese and alphanumeric text together. Later input can change the conversion of earlier Japanese text.
+- **On** — Commit the visible live conversion result before starting alphanumeric input, as in earlier versions.
+
+For example, set the delay to 300 ms, type きょう, and enter `GPT` with Shift before conversion starts. After 300 ms from the last `T`, you may see 今日GPT even while still in alphanumeric mode. Press `IMEOn` to return to hiragana, type をつかう, and press Enter to commit 今日GPTを使う as a whole. Switching back without editing does not restart the delay.
+
 #### Editing the reading with Backspace
 
 In the live conversion settings, **Show the edited clause in hiragana after Backspace** is on by default. In hiragana mode, each press at the end of the uncommitted text removes one kana from the reading. Earlier text stays converted when possible.
+
+You can delete the last character even when a single romaji rule produces several characters, such as `mst` for ました in Seoto Plus. For example, pressing Backspace in 今日GPTで書きました can leave 今日GPTでかきまし, keeping the earlier conversion visible while you edit the reading.
 
 | Uncommitted text | First Backspace | Second Backspace |
 | --- | --- | --- |
@@ -2284,6 +2310,8 @@ We have tested scoring on Windows x64 and Apple silicon (M1). Conversion on Wind
 These development builds enable “Use Mitsume to improve how Mozc interprets context” by default in the input assistance settings. If both models are bundled, use the drop-down menu to the right of the checkbox to choose **Nano (faster)** or **Medium (higher accuracy)**. Medium is the default when both are available. Nano-only builds use Nano. If an earlier version did not save your choice to turn Mitsume off, turn it off again after upgrading.
 
 For example, とる can mean taking a photo (写真を撮る) or taking time off (休暇を取る). Mitsume scores the full text of each Mozc candidate in its preceding context. When Mozc offers both ここで｜跳ねる (jump here) and ここでは｜寝る (sleep here) for ここではねる, the choice also determines the segment boundaries.
+
+During live conversion, Mitsume can use Shift-entered text such as `GPT` in きじをGPTでかく as context when comparing full candidates such as 記事をGPTで書く and 生地をGPTで書く. Candidates must preserve the position, case, and character width of the alphanumeric text. If there is no suitable alternative to compare, Mozkey keeps the Mozc result.
 
 ```mermaid
 flowchart TD
@@ -2374,8 +2402,8 @@ the AI result arrives, the old result is discarded by generation/key checks.
 While a deferred presentation is waiting for AI, pressing Space first reveals
 the current normal Mozc conversion result without advancing to the next
 candidate. Enter commits exactly the presentation that is visible at that
-moment, and Undo restores that same presentation as preedit. Shift-based ASCII
-input likewise commits the visible presentation before starting ASCII input.
+moment, and Undo restores that same presentation as preedit. While waiting for AI,
+starting alphanumeric input with Shift follows the same commit setting as above. By default, the text remains editable. AI correction also preserves the spelling of Shift-entered alphanumeric text.
 Backspace immediately reflects the post-deletion Mozc result; that Backspace
 does not itself start a fresh AI correction, and normal deferred AI
 scheduling resumes with subsequent real text input.

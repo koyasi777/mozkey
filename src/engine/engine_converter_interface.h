@@ -96,6 +96,10 @@ struct ConversionPreferences {
   // One validated foreground operation. Never persist this flag.
   bool local_lexicon = false;
   ConversionDeadline deadline;
+
+  // Automatic live conversion and the baseline for manual AI correction.
+  // Ordinary Space conversion still permits explicit spelling choices.
+  bool protect_shift_ascii = false;
 };
 
 // Class handling ConverterInterface with a session state.  This class

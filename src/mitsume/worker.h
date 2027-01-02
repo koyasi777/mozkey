@@ -22,6 +22,12 @@ struct Query {
   std::string left;
   std::vector<std::string> surfaces;
   Model model = Model::kNano;
+  // Server-only attribution. Never serialize it or the reading.
+  Literals literals = {};
+  bool Valid() const {
+    return ValidReading(reading, literals) && ValidLeftContext(left) &&
+           ValidSurfaces(surfaces, literals);
+  }
   bool operator==(const Query&) const = default;
 };
 

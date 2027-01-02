@@ -103,6 +103,230 @@ class RankingTest : public ::testing::Test {
   }
 };
 
+TEST_F(RankingTest, MixedScoresBothSidesAndKeepsRepeatedLiterals) {
+  key = "はしGPTあいGPT";
+  const auto req = Request().WithShiftAsciiSpans(
+      {{2, "GPT", "GPT"}, {7, "GPT", "ＧＰＴ"}});
+  Fill(*native->add_segment(), "はし", {"橋", "箸"});
+  Fill(*native->add_segment(), "GPT", {"GPT", "ＧＰＴ"});
+  Fill(*native->add_segment(), "あい", {"愛", "藍"});
+  Fill(*native->add_segment(), "GPT", {"ＧＰＴ", "GPT"});
+  for (int i : {1, 3})
+    native->mutable_conversion_segment(i)->mutable_candidate(0)->attributes |=
+        Attribute::NO_LEARNING;
+  graph->Add({{"はし", "箸"}, {"GPT", "GPT"}, {"あい", "藍"}, {"GPT", "ＧＰＴ"}});
+  graph->Add({{"はし", "箸"}, {"GPT", "ＧＰＴ"}, {"あい", "愛"}, {"GPT", "GPT"}});
+  graph->Add({{"はし", "橋"}, {"GPT", "gpt"}, {"あい", "藍"}, {"GPT", "ＧＰＴ"}});
+  graph->Add({{"はしGPT", "橋GPT"}, {"あい", "藍"}, {"GPT", "ＧＰＴ"}});
+  auto menu = MitsumeRanking::Prepare(owner, req, current, std::move(native),
+                                      std::move(graph));
+  ASSERT_TRUE(menu);
+  EXPECT_EQ(calls, 0);
+  EXPECT_EQ(menu->surfaces(),
+            (std::vector<std::string>{"橋GPT愛ＧＰＴ", "箸GPT藍ＧＰＴ"}));
+  const mitsume::Evidence scores{key, menu->surfaces(), {0, 1}};
+  ASSERT_TRUE(menu->Finish(*owner, req, scores, current));
+  ASSERT_EQ(current.conversion_segments_size(), 4);
+  EXPECT_EQ(current.conversion_segment(0).candidate(0).value, "箸");
+  EXPECT_EQ(current.conversion_segment(1).candidate(0).value, "GPT");
+  EXPECT_EQ(current.conversion_segment(2).candidate(0).value, "藍");
+  EXPECT_EQ(current.conversion_segment(3).candidate(0).value, "ＧＰＴ");
+  for (int i : {1, 3})
+    EXPECT_TRUE(current.conversion_segment(i).candidate(0).attributes &
+                Attribute::NO_LEARNING);
+  EXPECT_FALSE(menu->Finish(*owner, req, scores, current));
+}
+
+TEST_F(RankingTest, SameReadingDifferentShiftWidthRejectsLateScores) {
+  key = "はしAI";
+  Fill(*native->add_segment(), "はし", {"橋", "箸"});
+  Fill(*native->add_segment(), "AI", {"AI"});
+  graph->Add({{"はし", "箸"}, {"AI", "AI"}});
+  const auto req = Request().WithShiftAsciiSpans({{2, "AI", "AI"}});
+  auto menu = MitsumeRanking::Prepare(owner, req, current, std::move(native),
+                                      std::move(graph));
+  ASSERT_TRUE(menu);
+  const auto stale = Request().WithShiftAsciiSpans({{2, "AI", "ＡＩ"}});
+  EXPECT_FALSE(menu->Finish(*owner, stale, {key, menu->surfaces(), {0, 1}},
+                            current));
+  EXPECT_EQ(current.conversion_segments_size(), 0);
+}
+
+TEST_F(RankingTest, MixedRejectsMovedSplitAndReservedCandidates) {
+  key = "はしGPT";
+  Fill(*native->add_segment(), "はし", {"橋", "箸", "端"});
+  auto* jp = native->mutable_conversion_segment(0);
+  jp->mutable_candidate(1)->attributes |= Attribute::USER_DICTIONARY;
+  jp->mutable_candidate(2)->ranking_constraints = RankingConstraint::NO_TOP;
+  Fill(*native->add_segment(), "GPT", {"GPT", "ＧＰＴ"});
+  graph->Add({{"はし", "箸"}, {"GPT", "GPT"}});
+  graph->Add({{"はし", "端"}, {"GPT", "GPT"}});
+  graph->Add({{"はし", "箸"}, {"G", "G"}, {"PT", "PT"}});
+  graph->Add({{"はし", "GPT箸"}, {"GPT", "GPT"}});
+  graph->Add({{"はし", "橋"}, {"GPT", "ＧＰＴ"}});
+  auto req = Request().WithShiftAsciiSpans({{2, "GPT", "GPT"}});
+  EXPECT_FALSE(MitsumeRanking::Prepare(owner, req, current, std::move(native),
+                                       std::move(graph)));
+  EXPECT_EQ(calls, 0);
+}
+
+// The alternate graph uses grammatical boundaries, while the displayed
+// conversion always has a separate segment for the literal.
+class MixedMenuTest : public RankingTest {
+ protected:
+  void Article() {
+    key = "きじをGPTでかく";
+    Fill(*native->add_segment(), "きじを", {"記事を", "生地を", "雉を"});
+    Fill(*native->add_segment(), "GPT", {"GPT", "ＧＰＴ"});
+    Fill(*native->add_segment(), "で", {"で"});
+    Fill(*native->add_segment(), "かく", {"書く", "描く"});
+    native->mutable_conversion_segment(1)->mutable_candidate(0)->attributes |=
+        Attribute::NO_LEARNING;
+  }
+
+  ConversionRequest MixedRequest() const {
+    return Request().WithShiftAsciiSpans({{3, "GPT", "GPT"}});
+  }
+
+  std::shared_ptr<MitsumeRanking> Menu() {
+    return MitsumeRanking::Prepare(owner, MixedRequest(), current,
+                                   std::move(native), std::move(graph));
+  }
+
+  void Joined(const std::string& first, const std::string& last) {
+    graph->Add({{"きじを", first}, {"GPTで", "GPTで"}, {"かく", last}});
+  }
+};
+
+TEST_F(MixedMenuTest, ParticleCanShareRawPieceButNotDisplayedSegment) {
+  Article();
+  Joined("生地を", "書く");
+  Joined("記事を", "描く");
+  Joined("生地を", "書く");
+  auto menu = Menu();
+  ASSERT_TRUE(menu);
+  EXPECT_EQ(menu->surfaces(), (std::vector<std::string>{
+      "記事をGPTで書く", "生地をGPTで書く", "記事をGPTで描く"}));
+  ASSERT_TRUE(menu->Finish(*owner, MixedRequest(),
+                           {key, menu->surfaces(), {0, 2, 1}}, current));
+  ASSERT_EQ(current.conversion_segments_size(), 4);
+  EXPECT_EQ(current.conversion_segment(0).candidate(0).value, "生地を");
+  const auto& literal = current.conversion_segment(1);
+  EXPECT_EQ(literal.key(), "GPT");
+  EXPECT_EQ(literal.candidate(0).value, "GPT");
+  EXPECT_EQ(literal.candidate(1).value, "ＧＰＴ");
+  EXPECT_TRUE(literal.candidate(0).attributes & Attribute::NO_LEARNING);
+  EXPECT_EQ(current.conversion_segment(2).candidate(0).value, "で");
+  EXPECT_EQ(current.conversion_segment(3).candidate(0).value, "書く");
+  EXPECT_EQ(calls, 0);
+}
+
+TEST_F(MixedMenuTest, DoesNotSupplementAnExistingStrictMenu) {
+  Article();
+  Joined("生地を", "書く");
+  graph->Add({{"きじを", "記事を"}, {"GPT", "GPT"}, {"で", "で"},
+              {"かく", "描く"}});
+  auto menu = Menu();
+  ASSERT_TRUE(menu);
+  EXPECT_EQ(menu->surfaces(), (std::vector<std::string>{
+      "記事をGPTで書く", "記事をGPTで描く"}));
+  EXPECT_EQ(calls, 0);
+}
+
+TEST_F(MixedMenuTest, DoesNotInventUnlistedSurfacesOrRestoreBoundaries) {
+  Article();
+  Joined("生地を", "欠く");
+  Joined("未知を", "描く");
+  EXPECT_FALSE(Menu());
+  EXPECT_EQ(calls, 0);
+  EXPECT_EQ(current.conversion_segments_size(), 0);
+}
+
+TEST_F(MixedMenuTest, RejectsMovedSplitRewrittenAndDuplicatedLiteral) {
+  Article();
+  // Same full text as a legal path, but the wrong reading owns the G.
+  graph->Add({{"きじを", "生地をG"}, {"GPTで", "PTで"}, {"かく", "書く"}});
+  graph->Add({{"きじを", "生地を"}, {"G", "G"}, {"PTで", "PTで"},
+              {"かく", "書く"}});
+  graph->Add({{"きじを", "生地を"}, {"GPT", "GPTで"}, {"でかく", "書く"}});
+  for (const auto* bad : {"ＧＰＴで", "Gptで", "GPT4で", "GPTGPTで"})
+    graph->Add({{"きじを", "生地を"}, {"GPTで", bad}, {"かく", "書く"}});
+  EXPECT_FALSE(Menu());
+  EXPECT_EQ(calls, 0);
+}
+
+TEST_F(MixedMenuTest, RespectsBothGraphAndNativeRestrictions) {
+  Article();
+  auto* first = native->mutable_conversion_segment(0);
+  first->mutable_candidate(1)->ranking_constraints = RankingConstraint::NO_TOP;
+  Fill(*first, "きじを", {"雉を"});
+  first->mutable_candidate(3)->attributes |= Attribute::USER_DICTIONARY;
+  Joined("生地を", "書く");
+  Joined("雉を", "書く");
+  Joined("記事を", "描く");
+  graph->paths.mutable_candidate(2)->attributes |= Attribute::USER_DICTIONARY;
+  Joined("記事を", "描く");
+  graph->paths.mutable_candidate(3)->attributes |= Attribute::PARTIALLY_KEY_CONSUMED;
+  Joined("記事を", "描く");
+  graph->paths.mutable_candidate(4)->ranking_constraints = RankingConstraint::NO_TOP;
+  EXPECT_FALSE(Menu());
+  EXPECT_EQ(calls, 0);
+}
+
+TEST_F(MixedMenuTest, MultipleAnchorsKeepWidthAndRejectStaleScores) {
+  key = "はしAIとAIで";
+  auto req = Request().WithShiftAsciiSpans({{2, "AI", "ＡＩ"}, {5, "AI", "AI"}});
+  Fill(*native->add_segment(), "はし", {"橋", "箸"});
+  Fill(*native->add_segment(), "AI", {"ＡＩ"});
+  Fill(*native->add_segment(), "と", {"と"});
+  Fill(*native->add_segment(), "AI", {"AI"});
+  Fill(*native->add_segment(), "で", {"で"});
+  graph->Add({{"はし", "箸"}, {"AIと", "ＡＩと"}, {"AIで", "AIで"}});
+  auto menu = MitsumeRanking::Prepare(owner, req, current, std::move(native),
+                                      std::move(graph));
+  ASSERT_TRUE(menu);
+  EXPECT_EQ(menu->surfaces(),
+            (std::vector<std::string>{"橋ＡＩとAIで", "箸ＡＩとAIで"}));
+  auto changed = Request().WithShiftAsciiSpans(
+      {{2, "AI", "AI"}, {5, "AI", "ＡＩ"}});
+  EXPECT_FALSE(menu->Finish(*owner, changed, {key, menu->surfaces(), {0, 1}},
+                            current));
+  EXPECT_EQ(current.conversion_segments_size(), 0);
+  EXPECT_EQ(calls, 0);
+}
+
+TEST_F(MixedMenuTest, ExactFullPathCanUseExistingJapaneseBreaks) {
+  Article();
+  graph->Add({{"きじ", "生地"}, {"を", "を"}, {"GPT", "GPT"},
+              {"でかく", "で書く"}});
+  auto menu = Menu();
+  ASSERT_TRUE(menu);
+  EXPECT_EQ(menu->surfaces(),
+            (std::vector<std::string>{"記事をGPTで書く", "生地をGPTで書く"}));
+  ASSERT_TRUE(menu->Finish(*owner, MixedRequest(),
+                           {key, menu->surfaces(), {1, 1}}, current));
+  ASSERT_EQ(current.conversion_segments_size(), 4);
+  EXPECT_EQ(current.conversion_segment(0).candidate(0).value, "記事を");
+  EXPECT_EQ(current.conversion_segment(1).key(), "GPT");
+  EXPECT_EQ(calls, 0);
+}
+
+TEST_F(MixedMenuTest, RecoveredOffersRespectTheSixteenSurfaceCap) {
+  Article();
+  auto* first = native->mutable_conversion_segment(0);
+  for (const auto* value : {"木地を", "機事を", "木次を", "奇事を", "記事を",
+                            "生地を", "雉を", "キジを", "きじを", "紀事を"}) {
+    Fill(*first, "きじを", {value});
+    Joined(value, "書く");
+    Joined(value, "描く");
+  }
+  auto menu = Menu();
+  ASSERT_TRUE(menu);
+  EXPECT_EQ(menu->surfaces().size(), mitsume::kMaxPaths);
+  EXPECT_EQ(menu->surfaces().front(), "記事をGPTで書く");
+  EXPECT_EQ(calls, 0);
+}
+
 TEST_F(RankingTest, KeepsReservedSlotsAndDoesNotLearnAnAutomaticPromotion) {
   auto& s = Hashi();
   s.mutable_candidate(1)->attributes |= Attribute::USER_DICTIONARY;

@@ -1601,6 +1601,10 @@ message Preedit {
     TRANSLITERATION_SCOPE_WHOLE = 1;
     TRANSLITERATION_SCOPE_FOCUSED = 2;
   }
+  // Live editing has a definite insertion point even before the first
+  // conversion. Keep the selection independent of a highlighted clause.
+  optional bool use_composition_caret = 6 [default = false];
+
   optional TransliterationScope transliteration_scope = 5
       [default = TRANSLITERATION_SCOPE_UNSPECIFIED];
 }

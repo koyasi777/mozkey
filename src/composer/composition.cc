@@ -224,11 +224,12 @@ void Composition::SetTransliterator(
 }
 
 Transliterators::Transliterator Composition::GetTransliterator(
-    size_t position) const {
+    size_t position, bool* shift_ascii) const {
   size_t inner_position = 0;
   const auto chunk_it =
       GetChunkAt(position, Transliterators::LOCAL, &inner_position);
   DCHECK(chunk_it != chunks_.end());
+  if (shift_ascii) *shift_ascii = chunk_it->is_shift_ascii();
   return chunk_it->GetTransliterator(Transliterators::LOCAL);
 }
 
@@ -237,7 +238,9 @@ size_t Composition::GetLength() const {
 }
 
 size_t Composition::GetTrailingPendingInputLength() const {
-  if (chunks_.empty()) {
+  // The Roman table may contain a rule starting with the last literal
+  // letter. It is still literal after IME ON changes the next input mode.
+  if (chunks_.empty() || chunks_.back().is_shift_ascii()) {
     return 0;
   }
   return Util::CharsLen(chunks_.back().pending());
@@ -263,6 +266,27 @@ size_t Composition::GetTrailingPendingDisplayLength() const {
   return chunks_.back().GetPendingDisplayLength(Transliterators::LOCAL);
 }
 
+namespace {
+// A Shift literal cannot complete a preceding Japanese rule. Keep an
+// unambiguous boundary reading (e.g. n|G -> んG) without consuming the n:
+// removing G can still let the next vowel complete "na". A custom rule
+// changing the number of displayed characters must keep its normal mapping.
+void AppendInteriorChunk(CharChunkList::const_iterator it,
+                         Transliterators::Transliterator transliterator,
+                         std::string* output) {
+  if (transliterator == Transliterators::LOCAL && !it->ambiguous().empty() &&
+      !it->is_shift_ascii() && std::next(it)->is_shift_ascii()) {
+    std::string fixed;
+    it->AppendFixedResult(transliterator, &fixed);
+    if (Util::CharsLen(fixed) == it->GetLength(transliterator)) {
+      output->append(fixed);
+      return;
+    }
+  }
+  it->AppendResult(transliterator, output);
+}
+}  // namespace
+
 std::string Composition::GetStringWithModes(
     Transliterators::Transliterator transliterator,
     const TrimMode trim_mode) const {
@@ -275,7 +299,7 @@ std::string Composition::GetStringWithModes(
   CharChunkList::const_iterator it;
   std::string composition;
   for (it = chunks_.begin(); it != std::prev(chunks_.end()); ++it) {
-    it->AppendResult(transliterator, &composition);
+    AppendInteriorChunk(it, transliterator, &composition);
   }
 
   switch (trim_mode) {
@@ -306,7 +330,7 @@ Composition::GetExpandedStrings() const {
   std::string base;
   CharChunkList::const_iterator it;
   for (it = chunks_.begin(); it != std::prev(chunks_.end()); ++it) {
-    it->AppendResult(transliterator, &base);
+    AppendInteriorChunk(it, transliterator, &base);
   }
 
   chunks_.back().AppendTrimedResult(transliterator, &base);
@@ -317,17 +341,7 @@ Composition::GetExpandedStrings() const {
 }
 
 std::string Composition::GetString() const {
-  if (chunks_.empty()) {
-    MOZC_VLOG(1) << "The composition size is zero.";
-    return std::string();
-  }
-
-  std::string composition;
-  for (CharChunkList::const_iterator it = chunks_.begin(); it != chunks_.end();
-       ++it) {
-    it->AppendResult(Transliterators::LOCAL, &composition);
-  }
-  return composition;
+  return GetStringWithModes(Transliterators::LOCAL, ASIS);
 }
 
 std::string Composition::GetStringWithTransliterator(
@@ -429,7 +443,8 @@ void Composition::CombinePendingChunks(CharChunkList::iterator it,
   while (it != chunks_.begin()) {
     CharChunkList::iterator left_it = it;
     --left_it;
-    if (!left_it->IsConvertible(input_t12r_, *table_,
+    if (left_it->is_shift_ascii() != it->is_shift_ascii() ||
+        !left_it->IsConvertible(input_t12r_, *table_,
                                 absl::StrCat(it->pending(), next_input))) {
       return;
     }
@@ -442,7 +457,7 @@ void Composition::CombinePendingChunks(CharChunkList::iterator it,
 // Insert a chunk to the prev of it.
 CharChunkList::iterator Composition::InsertChunk(
     CharChunkList::const_iterator it) {
-  return chunks_.insert(it, CharChunk(input_t12r_, table_));
+  return chunks_.emplace(it, input_t12r_, table_, input_shift_ascii_);
 }
 
 const CharChunkList& Composition::GetCharChunkList() const { return chunks_; }
@@ -460,14 +475,17 @@ CharChunkList::iterator Composition::GetInsertionChunk(
   }
 
   const CharChunkList::iterator left_it = std::prev(it);
-  if (left_it->IsAppendable(input_t12r_, *table_)) {
+  if (left_it->is_shift_ascii() == input_shift_ascii_ &&
+      left_it->IsAppendable(input_t12r_, *table_)) {
     return left_it;
   }
   return InsertChunk(it);
 }
 
-void Composition::SetInputMode(Transliterators::Transliterator transliterator) {
+void Composition::SetInputMode(Transliterators::Transliterator transliterator,
+                               bool shift_ascii) {
   input_t12r_ = transliterator;
+  input_shift_ascii_ = shift_ascii;
 }
 
 void Composition::SetTable(std::shared_ptr<const Table> table) {

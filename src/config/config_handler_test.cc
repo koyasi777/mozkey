@@ -243,6 +243,56 @@ TEST_F(ConfigHandlerTest, Phase17DisabledOnlyRemainsDisabled) {
   }
 }
 
+TEST_F(ConfigHandlerTest, ShiftAsciiCommitDefaultsOffAndRoundTrips) {
+  TempDirectory dir = testing::MakeTempDirectoryOrDie();
+  const auto path = FileUtil::JoinPath(dir.path(), "shift_ascii.db");
+  ConfigHandler::SetConfigFileNameForTesting(path);
+  ConfigHandler::Reload();
+  EXPECT_FALSE(Config().commit_live_conversion_on_shift_ascii_input());
+  EXPECT_FALSE(ConfigHandler::GetCopiedConfig()
+                   .commit_live_conversion_on_shift_ascii_input());
+  EXPECT_FALSE(ConfigHandler::GetProductDefaultConfig()
+                   .commit_live_conversion_on_shift_ascii_input());
+
+  // Field 1044 in existing profiles is a Zenz preference. It must not
+  // opt users into committing a live conversion on a Shift transition.
+  Config legacy;
+  legacy.set_use_zenz_strict_reading_preservation(true);
+  // A Shift preference change must preserve saved values even when the
+  // product defaults for live editing have changed.
+  legacy.set_live_conversion_delay_msec(300);
+  legacy.set_live_backspace_delay_msec(700);
+  legacy.set_show_live_conversion_ruby_window(false);
+  ASSERT_OK(FileUtil::SetContents(path, legacy.SerializeAsString()));
+  ConfigHandler::Reload();
+  const Config loaded = ConfigHandler::GetCopiedConfig();
+  EXPECT_FALSE(loaded.has_commit_live_conversion_on_shift_ascii_input());
+  EXPECT_FALSE(loaded.commit_live_conversion_on_shift_ascii_input());
+  EXPECT_TRUE(loaded.use_zenz_strict_reading_preservation());
+
+  for (bool live : {false, true}) {
+    for (bool commit : {false, true}) {
+      const Config current = ConfigHandler::GetCopiedConfig();
+      Config next = current;
+      next.set_use_live_conversion(live);
+      next.set_commit_live_conversion_on_shift_ascii_input(commit);
+      Config saved;
+      ASSERT_EQ(ConfigHandler::CompareAndSetConfig(current, next, &saved),
+                ConfigHandler::UpdateResult::kSuccess);
+      ConfigHandler::Reload();
+      const Config restored = ConfigHandler::GetCopiedConfig();
+      EXPECT_TRUE(restored.has_commit_live_conversion_on_shift_ascii_input());
+      EXPECT_EQ(restored.commit_live_conversion_on_shift_ascii_input(), commit);
+      EXPECT_EQ(restored.use_live_conversion(), live);
+      EXPECT_TRUE(restored.use_zenz_strict_reading_preservation());
+      EXPECT_FALSE(restored.has_use_nagamochi_history());
+      EXPECT_EQ(restored.live_conversion_delay_msec(), 300u);
+      EXPECT_EQ(restored.live_backspace_delay_msec(), 700u);
+      EXPECT_FALSE(restored.show_live_conversion_ruby_window());
+    }
+  }
+}
+
 TEST_F(ConfigHandlerTest, Phase17NoPartialMigrationOrReactivation) {
   TempDirectory dir = testing::MakeTempDirectoryOrDie();
   const auto path = FileUtil::JoinPath(dir.path(), "mixed.db");

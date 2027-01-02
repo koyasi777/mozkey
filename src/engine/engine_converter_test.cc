@@ -1387,6 +1387,92 @@ TEST_F(EngineConverterTest, PinEligibilityRejectsMetaAndCommandCandidates) {
   EXPECT_TRUE(saw_command);
 }
 
+TEST_F(EngineConverterTest, ShiftAsciiProtectsTopAndCommitFromSpanningHistory) {
+  config_->set_use_live_conversion(true);
+  config_->set_use_nagamochi_history(true);
+  config_->set_shift_key_mode_switch(Config::ASCII_INPUT_MODE);
+  composer_ = std::make_unique<composer::Composer>(table_, *request_, *config_);
+  for (char ch : std::string("kyouGPThana")) {
+    commands::KeyEvent key;
+    key.set_key_code(ch);
+    ASSERT_TRUE(composer_->InsertCharacterKeyEvent(key));
+  }
+  ASSERT_EQ(composer_->GetQueryForConversion(), "きょうGPTはな");
+  auto mock = std::make_shared<MockConverter>();
+  EngineConverter converter(mock, request_, config_);
+  Segments segments;
+  AddSegmentWithSingleCandidate(&segments, "きょう", "今日");
+  AddSegmentWithSingleCandidate(&segments, "GPT", "ジーピーティー");
+  AddSegmentWithSingleCandidate(&segments, "はな", "花");
+  auto* history = segments.mutable_conversion_segment(0)->push_front_candidate();
+  history->key = history->content_key = "きょうGPTはな";
+  history->value = history->content_value = "今日ＧＰＴ花";
+  history->converted_segment_count = 3;
+  history->attributes |= converter::Attribute::BEST_CANDIDATE;
+  segments.mutable_conversion_segment(1)->mutable_candidate(0)->attributes |=
+      converter::Attribute::BEST_CANDIDATE;
+  EXPECT_CALL(*mock, StartConversion(_, _))
+      .WillOnce([&](const ConversionRequest& request, Segments* dest) {
+        EXPECT_EQ(request.key(), "きょうGPTはな");
+        EXPECT_EQ(request.shift_ascii_spans().size(), 1);
+        *dest = segments;
+        return true;
+      });
+  auto live = converter.conversion_preferences();
+  live.protect_shift_ascii = true;
+  ASSERT_TRUE(converter.Convert(*composer_, Context(), live));
+  const auto& result = GetSegments(converter);
+  ASSERT_EQ(result.conversion_segments_size(), 3);
+  EXPECT_EQ(result.conversion_segment(0).candidate(0).value, "今日");
+  // Hidden full-phrase and phonetic alternatives must not be learned as
+  // the default context of neighboring Japanese clauses.
+  for (size_t i = 0; i < 2; ++i) {
+    const auto& part = result.conversion_segment(i);
+    ASSERT_GE(part.candidates_size(), 2);
+    EXPECT_TRUE(part.candidate(0).attributes &
+                converter::Attribute::BEST_CANDIDATE);
+    EXPECT_FALSE(part.candidate(1).attributes &
+                 converter::Attribute::BEST_CANDIDATE);
+    EXPECT_FALSE(part.candidate(0).attributes & converter::Attribute::RERANKED);
+  }
+  const auto& literal = result.conversion_segment(1).candidate(0);
+  EXPECT_EQ(literal.value, "GPT");
+  EXPECT_EQ(literal.attributes & converter::Attribute::NO_LEARNING,
+            converter::Attribute::NO_LEARNING);
+  EXPECT_EQ(result.conversion_segment(1).candidate(1).value, "ジーピーティー");
+  EXPECT_CALL(*mock, CommitSegmentValue(_, _, 0))
+      .Times(3).WillRepeatedly(Return(true));
+  EXPECT_CALL(*mock, FinishConversion(_, _));
+  converter.Commit(*composer_, Context::default_instance());
+  EXPECT_EQ(GetResult(converter).value(), "今日GPT花");
+  EXPECT_FALSE(GetResult(converter).has_selected_alternative());
+}
+
+TEST_F(EngineConverterTest, ShiftAsciiRejectsMisalignmentOnlyForLive) {
+  config_->set_use_live_conversion(true);
+  config_->set_shift_key_mode_switch(Config::ASCII_INPUT_MODE);
+  composer_ = std::make_unique<composer::Composer>(table_, *request_, *config_);
+  for (char ch : std::string("kyouGPT")) {
+    commands::KeyEvent key;
+    key.set_key_code(ch);
+    ASSERT_TRUE(composer_->InsertCharacterKeyEvent(key));
+  }
+  auto mock = std::make_shared<MockConverter>();
+  EngineConverter converter(mock, request_, config_);
+  Segments merged;
+  AddSegmentWithSingleCandidate(&merged, "きょうGPT", "今日ＧＰＴ");
+  EXPECT_CALL(*mock, StartConversion(_, _))
+      .Times(2).WillRepeatedly(DoAll(SetArgPointee<1>(merged), Return(true)));
+  auto live = converter.conversion_preferences();
+  live.protect_shift_ascii = true;
+  EXPECT_FALSE(converter.Convert(*composer_, Context(), live));
+  EXPECT_FALSE(converter.IsActive());
+  EXPECT_EQ(composer_->GetQueryForConversion(), "きょうGPT");
+  ASSERT_TRUE(converter.Convert(*composer_));
+  EXPECT_EQ(GetSegments(converter).conversion_segment(0).candidate(0).value,
+            "今日ＧＰＴ");
+}
+
 TEST_F(EngineConverterTest, ExplicitZipcodeLiteralPriority) {
   for (const char* key : {"1000001", "100-0001"}) {
     for (const bool prefer_literal : {false, true}) {

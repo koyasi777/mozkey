@@ -56,6 +56,52 @@ TEST(MitsumeProtocolTest, OnlyExactSurfacesAndApprovedContext) {
   EXPECT_EQ(result->scores.at(1), -6);
 }
 
+TEST(MitsumeProtocolTest, ShiftLiteralStaysServerSide) {
+  Query q{"きょうGPT", "", {"今日GPT", "京GPT"}, Model::kNano,
+          {{3, "GPT", "GPT"}}};
+  const auto wire = MakeRequest(7, q);
+  ASSERT_FALSE(wire.empty());
+  for (auto* field : {"reading", "きょう", "literals", "start", "spans"})
+    EXPECT_EQ(wire.find(field), std::string::npos);
+  const auto reply =
+      R"({"version":2,"id":7,"surfaces":["今日GPT","京GPT"],"scores":[0,1]})";
+  ASSERT_TRUE(ParseEvidence(reply, 7, q));
+  q.left.assign(kMaxLeftContext + 1, 'x');
+  EXPECT_FALSE(q.Valid());
+  EXPECT_TRUE(MakeRequest(7, q).empty());
+  EXPECT_FALSE(ParseEvidence(reply, 7, q));
+  q.left.clear();
+  q.surfaces[1] = "京GPあT";
+  EXPECT_TRUE(MakeRequest(7, q).empty());
+  q.surfaces[1] = "京GPT4";
+  EXPECT_TRUE(MakeRequest(7, q).empty());
+  q.surfaces[1] = "京ＧＰＴ";
+  EXPECT_TRUE(MakeRequest(7, q).empty());
+  EXPECT_FALSE(ParseEvidence(reply, 7, q));
+  q.surfaces = {"今日ＧＰＴ", "京ＧＰＴ"};
+  q.literals.front().value = "ＧＰＴ";
+  EXPECT_FALSE(MakeRequest(7, q).empty());
+  EXPECT_FALSE(ParseEvidence(reply, 7, q));
+  q.literals.clear();
+  EXPECT_TRUE(MakeRequest(7, q).empty());
+}
+
+TEST(MitsumeProtocolTest, MixedReadingsRequireExactProvenance) {
+  EXPECT_TRUE(ValidReading("あGいGPT", {{1, "G", "Ｇ"}, {3, "GPT", "GPT"}}));
+  EXPECT_TRUE(ValidReading("3Dをみる", {{0, "3D", "３Ｄ"}}));
+  EXPECT_FALSE(ValidReading("あGPTk", {{1, "GPT", "GPT"}}));
+  EXPECT_FALSE(ValidReading("あGPT", {{1, "GPT", "Gpt"}}));
+  EXPECT_FALSE(ValidReading("あGPT", {{1, "G", "G"}, {1, "GPT", "GPT"}}));
+  EXPECT_FALSE(ValidReading("あGPT", {{1, "GPT", "GPT"}, {4, "", ""}}));
+  EXPECT_FALSE(ValidReading("GPT", {{0, "GPT", "GPT"}}));
+  EXPECT_FALSE(ValidReading("あGPT", {{3, "GPT", "GPT"}}));
+  EXPECT_FALSE(ValidReading("あGいG", {{3, "G", "G"}, {1, "G", "G"}}));
+  EXPECT_FALSE(ValidReading("あG1い", {{1, "G", "G"}}));
+  EXPECT_FALSE(ValidReading("あ1Gい", {{2, "G", "G"}}));
+  EXPECT_FALSE(ValidReading("あG\n", {{1, "G\n", "G\n"}}));
+  EXPECT_FALSE(ValidReading("あい", {{0, "あ", "あ"}}));
+}
+
 TEST(MitsumeProtocolTest, QuantityInsideKanaReading) {
   for (const auto* key : {"くるま1だい", "くるま１０だい", "ほん123さつ"})
     EXPECT_FALSE(MakeRequest(7, {key, "", {"車1台", "車1代"}}).empty());
@@ -325,6 +371,27 @@ struct StagedBackend final : Backend {
         Evidence{query.reading, query.surfaces, {-1, 0}});
   }
 };
+
+TEST(MitsumeWorkerTest, MixedSupersessionRejectsLateReverseWithSameReading) {
+  auto backend = std::make_unique<StagedBackend>();
+  auto* gate = backend.get();
+  auto worker = MakeWorker(std::move(backend));
+  const auto old = worker->Submit(
+      {"はしGPT", "", {"橋GPT", "箸GPT"}, Model::kMedium, {{2, "GPT", "GPT"}}});
+  ASSERT_NE(old, 0);
+  worker->Expedite(old, {});
+  ASSERT_EQ(gate->published.get_future().wait_for(std::chrono::seconds(5)),
+            std::future_status::ready);
+  const Query now{"はしGPT", "", {"橋ＧＰＴ", "箸ＧＰＴ"}, Model::kNano,
+                  {{2, "GPT", "ＧＰＴ"}}};
+  const auto fresh = worker->Submit(now);
+  gate->release.set_value();
+  EXPECT_FALSE(worker->Take(old));
+  auto result = worker->Take(fresh, Worker::Clock::now() + std::chrono::seconds(3));
+  ASSERT_TRUE(result);
+  EXPECT_TRUE(result->Matches(now.reading, now.surfaces));
+  EXPECT_FALSE(worker->Take(fresh));
+}
 
 TEST(MitsumeWorkerTest, DeadlineFreezesOneResultAcrossModelSwitch) {
   for (bool complete : {true, false}) {

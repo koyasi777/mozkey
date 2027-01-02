@@ -291,6 +291,83 @@ bool PreferJapaneseOverCandidateOnlyEnglish(
   return false;
 }
 
+// Check the final ranked path, including history candidates that cover
+// multiple segments. Keep alternatives for an explicit selection via Space.
+// The same selected candidates drive both FillConversion and Commit.
+bool ProtectShiftAscii(const ConversionRequest& request, Segments* segments) {
+  const auto& spans = request.shift_ascii_spans();
+  if (spans.empty()) return true;
+  auto next = spans.begin();
+  absl::string_view rest = request.key();
+  const auto parts = segments->conversion_segments();
+  const size_t size = parts.size();
+  size_t offset = 0;
+  for (size_t i = 0; i < size; ++i) {
+    Segment& part = parts[i];
+    if (part.key().empty() || !rest.starts_with(part.key())) return false;
+    const bool literal = next != spans.end() && offset == next->start;
+    if (literal && part.key() != next->key) return false;
+    if (!literal && next != spans.end() &&
+        offset + part.key_len() > next->start) {
+      return false;
+    }
+
+    size_t id = 0;
+    for (; id < part.candidates_size(); ++id) {
+      const auto& c = part.candidate(id);
+      if (c.value.empty() ||
+          (c.ranking_constraints & converter::RankingConstraint::NO_TOP) ||
+          (c.attributes & (converter::Attribute::COMMAND_CANDIDATE |
+                           converter::Attribute::PARTIALLY_KEY_CONSUMED))) {
+        continue;
+      }
+      const size_t count = c.effective_converted_segment_count();
+      if (literal) {
+        if (count == 1 && c.key == next->key && c.value == next->value) break;
+        continue;
+      }
+      if (count == 1) break;
+      if (count > size - i || !rest.starts_with(c.key)) continue;
+      size_t bytes = 0;
+      for (size_t j = i; j < i + count; ++j) bytes += parts[j].key().size();
+      if (bytes == c.key.size() &&
+          (next == spans.end() ||
+           offset + Util::CharsLen(c.key) <= next->start)) {
+        break;
+      }
+    }
+    if (id < part.candidates_size()) {
+      if (id != 0) part.move_candidate(id, 0);
+    } else {
+      if (!literal) return false;
+      // A width rewriter or dictionary may have eliminated the literal.
+      // Do not reuse a different candidate's POS, inner tokens or provenance.
+      auto* c = part.push_front_candidate();
+      c->key = c->content_key = next->key;
+      c->value = c->content_value = next->value;
+    }
+    if (literal || id != 0) {
+      // Segment history uses the default candidates of adjacent clauses as
+      // context. Never learn a hidden spelling or a phrase spanning a literal
+      // as that default. This is not a user-driven rerank.
+      for (size_t j = 1; j < part.candidates_size(); ++j) {
+        part.mutable_candidate(j)->attributes &=
+            ~converter::Attribute::BEST_CANDIDATE;
+      }
+      part.mutable_candidate(0)->attributes |=
+          converter::Attribute::BEST_CANDIDATE;
+    }
+    if (literal) {
+      part.mutable_candidate(0)->attributes |= converter::Attribute::NO_LEARNING;
+      part.set_segment_type(Segment::FREE);
+      ++next;
+    }
+    offset += part.key_len();
+    rest.remove_prefix(part.key().size());
+  }
+  return next == spans.end() && rest.empty();
+}
+
 // Calculate cursor offset for committed text.
 int32_t CalculateCursorOffset(absl::string_view committed_text) {
   // If committed_text is a bracket pair, set the cursor in the middle.
@@ -351,6 +428,9 @@ std::shared_ptr<MitsumeRanking> EngineConverter::PrepareMitsume(
       context.is_private_input() ||
       context.input_field_type() != commands::Context::NORMAL ||
       composer.GetInputFieldType() != commands::Context::NORMAL ||
+      (composer.HasShiftAscii() &&
+       (!config_->use_live_conversion() ||
+        config_->commit_live_conversion_on_shift_ascii_input())) ||
       ExactCandidateOnlyRule(composer, *config_, *request_)) {
     return nullptr;
   }
@@ -365,8 +445,14 @@ std::shared_ptr<MitsumeRanking> EngineConverter::PrepareMitsume(
                            .SetOptions(options)
                            .Build();
   const auto scope = converter_->CaptureLocalScope(base_request);
-  const auto request = std::move(base_request).WithLocalScope(scope);
-  if (request.incognito_mode() || !mitsume::ValidReading(request.key()) ||
+  const auto request =
+      std::move(base_request)
+          .WithShiftAsciiSpans(composer.HasShiftAscii()
+                                   ? composer.GetShiftAsciiSpans()
+                                   : mitsume::Literals{})
+          .WithLocalScope(scope);
+  if (request.incognito_mode() ||
+      !mitsume::ValidReading(request.key(), request.shift_ascii_spans()) ||
       EffectivePin(request.key(), scope).has_value()) {
     return nullptr;
   }
@@ -382,6 +468,9 @@ std::shared_ptr<MitsumeRanking> EngineConverter::PrepareMitsume(
   if (config_->use_live_conversion() && request.options().use_zip_code_conversion) {
     PreferStandalonePostalLiteral(composer, native.get());
   }
+  // Score the exact protected baseline the live view would display.
+  // The foreground segments and their learning state remain untouched.
+  if (!ProtectShiftAscii(request, native.get())) return nullptr;
   return MitsumeRanking::Prepare(converter_, request, segments_,
                                 std::move(native),
                                 std::move(graph));
@@ -420,7 +509,17 @@ bool EngineConverter::Convert(const composer::Composer& composer,
                      !preferences.ignore_zenz_feedback &&
                      !ExactCandidateOnlyRule(composer, *effective_config, *request_);
   auto scope = local ? converter_->CaptureLocalScope(base_request) : nullptr;
-  const auto conversion_request = std::move(base_request).WithLocalScope(scope);
+  std::vector<composer::ShiftAsciiSpan> literals;
+  if (preferences.protect_shift_ascii && composer.HasShiftAscii()) {
+    literals = composer.GetShiftAsciiSpans();
+    if (literals.empty()) {
+      ResetState();
+      return false;
+    }
+  }
+  const auto conversion_request = std::move(base_request)
+                                      .WithShiftAsciiSpans(std::move(literals))
+                                      .WithLocalScope(scope);
 
   // The first presentation is the only point at which a response can win.
   // A stale/missing score, a changed pin or an invalid layout always runs
@@ -429,6 +528,7 @@ bool EngineConverter::Convert(const composer::Composer& composer,
   retained_local_suggestion_ = false;
   local_view_ = false;
   const bool prepared =
+      (!composer.HasShiftAscii() || preferences.protect_shift_ascii) &&
       preferences.mitsume_ranking && preferences.mitsume_evidence &&
       preferences.use_history && !preferences.ignore_zenz_feedback &&
       effective_config->use_mitsume_unified_ranking() &&
@@ -494,6 +594,12 @@ bool EngineConverter::Convert(const composer::Composer& composer,
         segments_.mutable_conversion_segment(0)->move_candidate(*index, 0);
       }
     }
+  }
+
+  if (!ProtectShiftAscii(conversion_request, &segments_)) {
+    segments_.clear_conversion_segments();
+    ResetState();
+    return false;
   }
 
 #if defined(_WIN32) && defined(MOZC_LEFT_CONTEXT_DEBUG)
