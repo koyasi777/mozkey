@@ -131,6 +131,56 @@ inline int pool_default_threads() {"""),
                   "std::min(mitsume_cpu::cpu_budget(), 8)"))
 
 
+def linux_direct_work(cpp):
+    """Allow the dispatcher to finish chunks still waiting for a worker."""
+    replace_once(
+        cpp / "cpu_kernels.hpp",
+        ('struct FastThreadPool {', """#include "direct_work.h"
+
+struct FastThreadPool {"""),
+        ('    std::atomic<int> remaining{0};', '    MozkeyRanges ranges;'),
+        ("""    void (*fn_ptr)(void *, int32_t, int32_t) = nullptr;
+    void * fn_ctx = nullptr;
+    int32_t total_n = 0;
+    int32_t active_chunks = 0;
+
+""", ''),
+        ("""            const int32_t chunks = active_chunks;
+            if (tid < chunks) {
+                const int32_t n = total_n;
+                const int32_t per = (n + chunks - 1) / chunks;
+                const int32_t i0 = tid * per;
+                const int32_t i1 = std::min(n, i0 + per);
+                if (i0 < i1) {
+                    fn_ptr(fn_ctx, i0, i1);
+                }
+            }
+            remaining.fetch_sub(1, std::memory_order_release);
+""", """            ranges.Help();
+"""),
+        ("""        fn_ptr = fn;
+        fn_ctx = ctx;
+        total_n = n;
+        active_chunks = chunks;
+        remaining.store(n_threads - 1, std::memory_order_release);
+""", """        ranges.Publish(n, chunks, fn, ctx);
+"""),
+        ("""        // Main thread executes chunk 0
+        const int32_t per = (n + chunks - 1) / chunks;
+        const int32_t i1 = std::min(n, per);
+        if (i1 > 0) fn(ctx, 0, i1);
+
+        while (remaining.load(std::memory_order_acquire) > 0) {
+            cpu_relax();
+        }
+""", """        ranges.Lead();
+        while (!ranges.Done()) cpu_relax();
+        ranges.Retire();
+"""),
+    )
+    shutil.copyfile(Path(__file__).with_name("direct_work.h"), cpp / "direct_work.h")
+
+
 def linux_f16_tiles(cpp):
     """Pack complete weight tiles using the same runtime ISA as inference."""
     replace_once(cpp / "cpu_kernels.hpp", (
@@ -360,6 +410,7 @@ def build_bridge(root, host, target, env, flags):
     if target in LINUX:
         linux_embeddings(cpp)
         linux_cpu_budget(cpp)
+        linux_direct_work(cpp)
         if target == "x86_64-unknown-linux-gnu":
             linux_f16_tiles(cpp)
             linux_dense_f16(cpp)
