@@ -9997,33 +9997,49 @@ void ConfigDialog::UpdateLinuxReconversionBindings() {
   *prefs.mutable_overlay_keymaps() = base_config_.overlay_keymaps();
   const keymap::KeyMapManager manager(prefs);
   using P = keymap::PrecompositionState;
-  QStringList lines;
-  lines << StatusUiText("Before typing, single actions only (IME on)",
-                        "入力前の割り当て（IMEオン、単独コマンドのみ）");
-  const auto append = [&](P::Commands command, const QString& label) {
-    const auto names = manager.GetSinglePrecompositionBindings(command);
-    if (names.empty()) return;
-    QStringList keys;
-    for (const auto& name : names) {
-      if (keys.size() == 3) {
-        keys << QStringLiteral("…");
-        break;
+  const auto describe = [&](bool zero_query) {
+    auto preview = manager.InspectPrecompositionBindings(zero_query);
+    QStringList lines;
+    const auto append = [&](const auto& names, const QString& label) {
+      if (names.empty()) return;
+      QStringList keys;
+      for (const auto& name : names) {
+        if (keys.size() == 3) {
+          keys << QStringLiteral("…");
+          break;
+        }
+        keys << QString::fromStdString(name);
       }
-      keys << QString::fromStdString(name);
+      lines << label + QStringLiteral("  ") + keys.join(QStringLiteral(", "));
+    };
+    append(preview.singles[P::RECONVERT], StatusUiText("Reconvert", "再変換"));
+    append(preview.singles[P::RECONVERT_SELECTION_OR_INSERT_SPACE],
+           StatusUiText("Combined key", "兼用キー"));
+    append(preview.reconversion_macros,
+           StatusUiText("Macros containing reconversion", "再変換を含むマクロ"));
+    const auto before_spaces = lines.size();
+    append(preview.singles[P::INSERT_SPACE], StatusUiText("Space", "空白"));
+    append(preview.singles[P::INSERT_ALTERNATE_SPACE],
+           StatusUiText("Alternate width", "逆の幅の空白"));
+    append(preview.singles[P::INSERT_FULL_SPACE],
+           StatusUiText("Full-width space", "全角空白"));
+    append(preview.singles[P::INSERT_HALF_SPACE],
+           StatusUiText("Half-width space", "半角空白"));
+    if (lines.size() == before_spaces) {
+      lines << StatusUiText("No separate space key assigned.",
+                            "空白専用のキーがありません。");
     }
-    lines << label + QStringLiteral("  ") + keys.join(QStringLiteral(", "));
+    return lines;
   };
-  append(P::RECONVERT, StatusUiText("Reconvert", "再変換"));
-  append(P::RECONVERT_SELECTION_OR_INSERT_SPACE,
-         StatusUiText("Combined key", "兼用キー"));
-  const auto before_spaces = lines.size();
-  append(P::INSERT_SPACE, StatusUiText("Space", "空白"));
-  append(P::INSERT_ALTERNATE_SPACE, StatusUiText("Alternate width", "逆の幅の空白"));
-  append(P::INSERT_FULL_SPACE, StatusUiText("Full-width space", "全角空白"));
-  append(P::INSERT_HALF_SPACE, StatusUiText("Half-width space", "半角空白"));
-  if (lines.size() == before_spaces) {
-    lines << StatusUiText("No separate space key assigned.",
-                          "空白専用のキーがありません。");
+  const auto idle = describe(false);
+  const auto suggesting = describe(true);
+  QStringList lines;
+  lines << StatusUiText("Before typing (IME on)", "入力前の割り当て（IMEオン）")
+        << idle;
+  if (suggesting != idle) {
+    lines << StatusUiText("While showing suggestions before typing",
+                          "入力前のサジェスト表示中の割り当て")
+          << suggesting;
   }
   linux_reconversion_bindings_->setText(lines.join(QLatin1Char('\n')));
 }

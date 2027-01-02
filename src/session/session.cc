@@ -3398,11 +3398,7 @@ bool Session::ExecuteCommandSequenceWithInitialOutput(
   // its suffix edit an unreported selection. A disabled key must be consumed
   // even when the client reports no selection. Keep any earlier output.
   if (config::LinuxReconversionKeysDisabled(context_->GetConfig()) &&
-      std::any_of(command_sequence.begin(), command_sequence.end(),
-                  [](const std::string& name) {
-                    return name == "Reconvert" ||
-                           name == "ReconvertSelectionOrInsertSpace";
-                  })) {
+      keymap::ContainsReconversion(command_sequence)) {
     if (initial_output != nullptr) {
       *command->mutable_output() = *initial_output;
     }

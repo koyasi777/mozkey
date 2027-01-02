@@ -1528,12 +1528,50 @@ TEST_F(KeyMapTest, InspectingCustomKeymapLeavesNoDiskCopy) {
   config.set_custom_keymap_table(
       "status\tkey\tcommand\nPrecomposition\tF5\tReconvert\n");
   KeyMapManager manager(config);
-  EXPECT_EQ(manager.GetSinglePrecompositionBindings(
-                PrecompositionState::RECONVERT),
+  auto preview = manager.InspectPrecompositionBindings(false);
+  EXPECT_EQ(preview.singles[PrecompositionState::RECONVERT],
             std::vector<std::string>{"F5"});
   EXPECT_EQ(ConfigFileStream::OpenReadText("user://keymap.tsv"), nullptr);
 }
 #endif
+
+TEST_F(KeyMapTest, PreviewUsesEffectiveRulesAndInspectsEntireMacro) {
+  using P = PrecompositionState;
+  config::Config config;
+  config.set_session_keymap(config::Config::CUSTOM);
+  config.set_custom_keymap_table(
+      "status\tkey\tcommand\n"
+      "Precomposition\tSpace\tInsertSpace|Delay(700)|Reconvert\n"
+      "Precomposition\tF5\tReconvert|InsertFullSpace\n"
+      "Precomposition\tF5\tInsertFullSpace\n"
+      "Precomposition\tF6\tInsertHalfSpace\n"
+      "Precomposition\tF7\tInsertHalfSpace|Delay(100)|IMEOn\n"
+      "Precomposition\tF8\tReconvertSelectionOrInsertSpace|InsertSpace\n"
+      "ZeroQuerySuggestion\tF5\tIMEOff\n"
+      "ZeroQuerySuggestion\tSpace\tInsertAlternateSpace\n"
+      "ZeroQuerySuggestion\tF9\tReconvert|Delay(500)|InsertSpace\n");
+  KeyMapManager manager(config);
+  auto before = manager.InspectPrecompositionBindings(false);
+  EXPECT_TRUE(before.singles[P::INSERT_SPACE].empty());
+  EXPECT_EQ(before.singles[P::INSERT_FULL_SPACE], std::vector<std::string>{"F5"});
+  EXPECT_EQ(before.singles[P::INSERT_HALF_SPACE], std::vector<std::string>{"F6"});
+  EXPECT_EQ(before.reconversion_macros,
+            (std::vector<std::string>{"F8", "Space"}));
+  auto showing = manager.InspectPrecompositionBindings(true);
+  EXPECT_TRUE(showing.singles[P::INSERT_FULL_SPACE].empty());
+  EXPECT_EQ(showing.singles[P::INSERT_HALF_SPACE], std::vector<std::string>{"F6"});
+  EXPECT_EQ(showing.singles[P::INSERT_ALTERNATE_SPACE],
+            std::vector<std::string>{"Space"});
+  EXPECT_EQ(showing.reconversion_macros, (std::vector<std::string>{"F8", "F9"}));
+  commands::KeyEvent key;
+  ASSERT_TRUE(KeyParser::ParseKey("Space", &key));
+  CommandSequence seq;
+  ASSERT_TRUE(manager.GetCommandSequencePrecomposition(key, &seq));
+  EXPECT_TRUE(ContainsReconversion(seq));
+  ASSERT_TRUE(manager.GetCommandSequenceZeroQuerySuggestion(key, &seq));
+  EXPECT_FALSE(ContainsReconversion(seq));
+  EXPECT_EQ(seq, CommandSequence{"InsertAlternateSpace"});
+}
 
 TEST_F(KeyMapTest, SeparateSpacesExcludeMacrosOtherStatesAndReplacedRules) {
   config::Config config;
@@ -1549,13 +1587,13 @@ TEST_F(KeyMapTest, SeparateSpacesExcludeMacrosOtherStatesAndReplacedRules) {
       "DirectInput\tF6\tReconvert\n");
   KeyMapManager manager(config);
   using P = PrecompositionState;
-  EXPECT_TRUE(manager.GetSinglePrecompositionBindings(P::INSERT_SPACE).empty());
-  EXPECT_EQ(manager.GetSinglePrecompositionBindings(P::INSERT_ALTERNATE_SPACE),
+  auto preview = manager.InspectPrecompositionBindings(false);
+  EXPECT_TRUE(preview.singles[P::INSERT_SPACE].empty());
+  EXPECT_EQ(preview.singles[P::INSERT_ALTERNATE_SPACE],
             std::vector<std::string>{"Shift Space"});
-  EXPECT_EQ(manager.GetSinglePrecompositionBindings(P::RECONVERT),
+  EXPECT_EQ(preview.singles[P::RECONVERT],
             (std::vector<std::string>{"F5", "Ctrl Shift r"}));
-  EXPECT_EQ(manager.GetSinglePrecompositionBindings(
-                P::RECONVERT_SELECTION_OR_INSERT_SPACE),
+  EXPECT_EQ(preview.singles[P::RECONVERT_SELECTION_OR_INSERT_SPACE],
             std::vector<std::string>{"Space"});
 }
 

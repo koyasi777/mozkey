@@ -990,12 +990,41 @@ std::vector<std::string> SortedKeyNames(const std::vector<Binding>& bindings) {
 
 }  // namespace
 
-std::vector<std::string> KeyMapManager::GetSinglePrecompositionBindings(
-    PrecompositionState::Commands command) const {
-  std::vector<KeyMap<PrecompositionState>::NamedBinding> bindings;
-  keymap_precomposition_.AppendNamedBindings(command, &bindings,
-                                             /*single_command_only=*/true);
-  return SortedKeyNames(bindings);
+bool ContainsReconversion(const CommandSequence& sequence) {
+  return std::any_of(sequence.begin(), sequence.end(),
+                     [](const std::string& name) {
+                       return name == "Reconvert" ||
+                              name == "ReconvertSelectionOrInsertSpace";
+                     });
+}
+
+KeyMapManager::PrecompositionBindings
+KeyMapManager::InspectPrecompositionBindings(bool zero_query) const {
+  using Binding = KeyMap<PrecompositionState>::NamedBinding;
+  std::map<PrecompositionState::Commands, std::vector<Binding>> single;
+  std::vector<Binding> macros;
+  const auto collect = [&](const auto& layer, bool fallback) {
+    layer.VisitNamedSequences(
+        [&](KeyInformation key, const std::string& name,
+            PrecompositionState::Commands command, const CommandSequence& seq) {
+          // Match GetCommandSequenceZeroQuerySuggestion: any explicit rule
+          // shadows the same key, even if that rule is not displayed.
+          if (fallback && keymap_zero_query_suggestion_.HasBinding(key)) return;
+          if (seq.size() == 1) {
+            single[command].emplace_back(key, name);
+          } else if (seq.size() > 1 && ContainsReconversion(seq)) {
+            macros.emplace_back(key, name);
+          }
+        });
+  };
+  collect(keymap_precomposition_, zero_query);
+  if (zero_query) collect(keymap_zero_query_suggestion_, false);
+  PrecompositionBindings result;
+  for (const auto& [command, bindings] : single) {
+    result.singles.emplace(command, SortedKeyNames(bindings));
+  }
+  result.reconversion_macros = SortedKeyNames(macros);
+  return result;
 }
 
 std::vector<std::string> KeyMapManager::GetKeyBindingsForConversionCommand(
