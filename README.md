@@ -706,7 +706,7 @@ Windows / macOS では、通常の Mozc ライブ変換結果の各文節を細�
 
 #### 日本語とシフト英数字を続けて入力する
 
-「入力補助」→「シフトキーでの入力切替」の直下にある **「シフト英数字入力の開始時に未確定文字列を確定する」** は、ライブ変換が有効で、切り替え先が「英数字」のときに変更できます。それ以外のときも保存した設定は保持されます。
+「入力補助」→「シフトキーでの入力切替」の直下にある **「シフト英数字入力の開始時に未確定文字列を確定する（ライブ変換ON時）」** は、ライブ変換が有効で、切り替え先が「英数字」のときに変更できます。それ以外のときも保存した設定は保持されます。
 
 - **OFF（初期値）** — 日本語と英数字をまとめて編集できます。後続の入力に応じて、前の日本語も再評価されます。
 - **ON** — 従来どおり、表示中のライブ変換結果を確定してから英数字入力を始めます。
@@ -2263,7 +2263,7 @@ You can also type `こまんど` (komando), open the conversion candidate list, 
 
 #### Mixing Japanese and alphanumeric text with Shift
 
-In the input assistance settings, **Commit text when Shift starts alphanumeric input** appears below **Shift key mode switch**. You can change it when live conversion is on and the switch is set to **Alphanumeric**. Your preference is retained while the control is disabled.
+In the input assistance settings, **Commit text when Shift starts alphanumeric input (live conversion on)** appears below **Shift key mode switch**. You can change it when live conversion is on and the switch is set to **Alphanumeric**. Your preference is retained while the control is disabled.
 
 - **Off (default)** — Edit Japanese and alphanumeric text together. Later input can change the conversion of earlier Japanese text.
 - **On** — Commit the visible live conversion result before starting alphanumeric input, as in earlier versions.

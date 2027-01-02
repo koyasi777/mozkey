@@ -4,8 +4,8 @@
 <context>
     <name>ConfigDialog</name>
     <message>
-        <source>Commit text when Shift starts alphanumeric input</source>
-        <translation>シフト英数字入力の開始時に未確定文字列を確定する</translation>
+        <source>Commit text when Shift starts alphanumeric input (live conversion on)</source>
+        <translation>シフト英数字入力の開始時に未確定文字列を確定する（ライブ変換ON時）</translation>
     </message>
     <message>
         <source>Applies during live conversion when Shift key mode switch is set to Alphanumeric.
