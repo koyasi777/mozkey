@@ -210,6 +210,7 @@ struct ConversionState {
     DELETE_SELECTED_CANDIDATE,
     REPORT_BUG,
     BLOCK_VISIBLE_ZENZ_CORRECTION,  // Manual full-sequence hard block.
+    DEL,  // Forward delete on the reading. DELETE is a Windows macro.
     COMMIT_FIRST_SUGGESTION,  // Explicit live passive-suggestion action.
   };
 };

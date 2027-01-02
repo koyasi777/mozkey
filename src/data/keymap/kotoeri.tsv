@@ -1,5 +1,6 @@
 status	key	command
 Composition	Backspace	Backspace
+Composition	Shift Backspace	Backspace
 Composition	Ctrl ;	DisplayAsHalfWidth
 Composition	Ctrl :	DisplayAsHalfAlphanumeric
 Composition	Ctrl '	DisplayAsHalfAlphanumeric
@@ -143,3 +144,6 @@ Suggestion	Shift Enter	CommitFirstSuggestion
 ZenzConversion	Space	RevertZenzToMozc
 ZenzConversion	Ctrl Delete	BlockVisibleZenzCorrection
 LiveConversion	Backspace	Backspace
+LiveConversion	Shift Backspace	Backspace
+LiveConversion	Ctrl h	Backspace
+LiveConversion	Delete	Delete

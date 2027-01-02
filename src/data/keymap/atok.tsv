@@ -1,5 +1,6 @@
 status	key	command
 Composition	Backspace	Backspace
+Composition	Shift Backspace	Backspace
 Composition	Ctrl [	Cancel
 Composition	Ctrl @	ConvertToHalfAlphanumeric
 Composition	Ctrl g	Delete
@@ -128,3 +129,7 @@ Suggestion	Shift Enter	CommitFirstSuggestion
 ZenzConversion	Space	RevertZenzToMozc
 ZenzConversion	Ctrl Delete	BlockVisibleZenzCorrection
 LiveConversion	Backspace	Backspace
+LiveConversion	Shift Backspace	Backspace
+LiveConversion	Ctrl h	Backspace
+LiveConversion	Delete	Delete
+LiveConversion	Ctrl g	Delete

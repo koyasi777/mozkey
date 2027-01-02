@@ -808,6 +808,7 @@ void KeyMapManager::InitCommandData() {
                             ConversionState::REVERT_ZENZ_TO_MOZC);
   RegisterConversionCommand("BlockVisibleZenzCorrection",
                             ConversionState::BLOCK_VISIBLE_ZENZ_CORRECTION);
+  RegisterConversionCommand("Delete", ConversionState::DEL);
   RegisterConversionCommand("Backspace", ConversionState::BACKSPACE);
   RegisterConversionCommand("IMEOff", ConversionState::IME_OFF);
   RegisterConversionCommand("IMEOn", ConversionState::IME_ON);
