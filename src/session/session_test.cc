@@ -34,6 +34,7 @@
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <initializer_list>
 #include <iostream>
 #include <iterator>
 #include <memory>
@@ -65,6 +66,7 @@
 #include "converter/attribute.h"
 #include "converter/candidate.h"
 #include "converter/converter_mock.h"
+#include "converter/inner_segment.h"
 #include "converter/segments.h"
 #include "data_manager/testing/mock_data_manager.h"
 #include "dictionary/dictionary_interface.h"
@@ -2339,6 +2341,7 @@ TEST_F(SessionTest, SimpleLogicalLayoutLiveConversionShiftAsciiCommitsOriginal) 
   SessionTestPeer peer(session);
   auto config = CreateSimpleLogicalLayoutShiftTestConfig(
       config::Config::ASCII_INPUT_MODE);
+  config.set_commit_live_conversion_on_shift_ascii_input(true);
   config.set_use_live_conversion(true);
   session.SetConfig(config);
   InitSessionToPrecomposition(&session);
@@ -2446,6 +2449,7 @@ TEST_F(SessionTest, SimpleLogicalLayoutRetiredAsciiLiveConversionShift) {
   SessionTestPeer peer(session);
   auto config = CreateSimpleLogicalLayoutShiftTestConfig(
       config::Config::ASCII_INPUT_MODE);
+  config.set_commit_live_conversion_on_shift_ascii_input(true);
   config.set_use_live_conversion(true);
   ASSERT_TRUE(config.MergeFromString(
       "\x80\x58\x02\x8a\x58\x04\x08" "a" "\x10" "e"));
@@ -12618,6 +12622,55 @@ class LiveBackspaceTest : public SessionTest {
   commands::Command cmd_;
 };
 
+TEST_F(LiveBackspaceTest, DisplayedRomanRulePreservesMixedPrefix) {
+  cfg_.set_session_keymap(config::Config::MSIME);
+  cfg_.set_shift_key_mode_switch(config::Config::ASCII_INPUT_MODE);
+  cfg_.set_commit_live_conversion_on_shift_ascii_input(false);
+  cfg_.set_custom_roman_table(
+      "kyo\tきょ\nu\tう\nde\tで\nka\tか\nki\tき\n"
+      "ms\tます\t\tDisplayAmbiguousResult\n"
+      "mst\tました\t\tDisplayAmbiguousResult\nmstr\tましたら\n");
+  session_->SetConfig(cfg_);
+  session_->SetKeyMapManager(std::make_shared<keymap::KeyMapManager>(cfg_));
+  auto table = std::make_shared<composer::Table>();
+  ASSERT_TRUE(table->InitializeWithRequestAndConfig(
+      commands::Request::default_instance(), cfg_));
+  session_->SetTable(table);
+  for (char c : std::string("kyouGPT")) {
+    ASSERT_TRUE(SendKey(std::string(1, c), session_.get(), &cmd_));
+    ASSERT_FALSE(cmd_.output().has_result());
+  }
+  ASSERT_TRUE(SendSpecialKey(commands::KeyEvent::ON, session_.get(), &cmd_));
+  for (char c : std::string("dekakimst")) {
+    ASSERT_TRUE(SendKey(std::string(1, c), session_.get(), &cmd_));
+    ASSERT_FALSE(cmd_.output().has_result());
+  }
+  ASSERT_TRUE(cmd_.output().has_callback());
+  ASSERT_TRUE(session_->context().composer().HasShiftAscii());
+  Segments segments;
+  for (auto [key, value] : {std::pair{"きょう", "今日"}, {"GPT", "GPT"},
+                            {"で", "で"}, {"かきました", "書きました"}}) {
+    auto* seg = segments.add_segment();
+    seg->set_key(key);
+    AddCandidate(key, value, seg)->content_value = value;
+  }
+  EXPECT_CALL(*backend_, StartConversion(_, _))
+      .WillOnce(DoAll(SetArgPointee<1>(segments), Return(true)));
+  const auto original = cmd_.output().callback().session_command();
+  ASSERT_NO_FATAL_FAILURE(Apply(original));
+  ASSERT_EQ(GetComposition(cmd_), "今日GPTで書きました");
+  ASSERT_NO_FATAL_FAILURE(Erase("今日GPTでかきまし", 875));
+  EXPECT_EQ(cmd_.output().preedit().cursor(), Util::CharsLen(GetComposition(cmd_)));
+  EXPECT_EQ(session_->context().composer().GetQueryForConversion(),
+            "きょうGPTでかきまし");
+  const auto stale = cmd_.output().callback().session_command();
+  ASSERT_NO_FATAL_FAILURE(Erase("今日GPTでかきま", 875));
+  ASSERT_NO_FATAL_FAILURE(Apply(stale));
+  EXPECT_EQ(GetComposition(cmd_), "今日GPTでかきま");
+  ASSERT_TRUE(SendSpecialKey(commands::KeyEvent::ENTER, session_.get(), &cmd_));
+  EXPECT_RESULT("今日GPTでかきま", cmd_);
+}
+
 TEST_F(LiveBackspaceTest, ProductDefaultsResumeOnlyAfterReadingChange) {
   const auto defaults = config::ConfigHandler::GetProductDefaultConfig();
   cfg_.set_use_live_backspace_reading(defaults.use_live_backspace_reading());
@@ -13075,12 +13128,505 @@ TEST_F(PendingDisplayCommitTest, NonTriggerRomanResultStaysEditable) {
   EXPECT_EQ(GetComposition(cmd_), "今日はしごと…");
 }
 
+class ShiftAsciiLiveTest : public SessionTest {
+ protected:
+  void SetUp() override {
+    SessionTest::SetUp();
+    converter_ = CreateEngineConverterMock(&engine_);
+    session_ = std::make_unique<Session>(engine_);
+    InitSessionToPrecomposition(session_.get());
+    commands::Capability capability;
+    capability.set_text_deletion(commands::Capability::DELETE_PRECEDING_TEXT);
+    session_->set_client_capability(capability);
+    config::ConfigHandler::GetDefaultConfig(&cfg_);
+    cfg_.set_session_keymap(config::Config::MSIME);
+    cfg_.set_preedit_method(config::Config::ROMAN);
+    cfg_.set_shift_key_mode_switch(config::Config::ASCII_INPUT_MODE);
+    cfg_.set_use_auto_conversion(false);
+    cfg_.set_use_live_conversion(true);
+    cfg_.set_live_conversion_delay_msec(300);
+    cfg_.set_live_conversion_min_key_length(2);
+    cfg_.set_use_zenz_live_correction(false);
+    cfg_.set_use_mitsume_unified_ranking(false);
+    cfg_.set_use_history_suggest(false);
+    cfg_.set_use_dictionary_suggest(false);
+    cfg_.set_use_live_backspace_reading(false);
+    Configure();
+  }
+
+  void Configure() {
+    session_->SetConfig(cfg_);
+    session_->SetKeyMapManager(std::make_shared<keymap::KeyMapManager>(cfg_));
+  }
+
+  void Type(absl::string_view keys) {
+    for (size_t i = 0; i < keys.size(); ++i) {
+      ASSERT_TRUE(SendKey(keys.substr(i, 1), session_.get(), &cmd_));
+      ASSERT_FALSE(cmd_.output().has_result())
+          << "UnexpectedCommitOnInput=" << keys.substr(0, i + 1);
+      ASSERT_TRUE(cmd_.output().has_preedit());
+      EXPECT_EQ(cmd_.output().preedit().cursor(),
+                Util::CharsLen(GetComposition(cmd_)));
+    }
+  }
+
+  void Apply(commands::SessionCommand timer) {
+    cmd_.Clear();
+    auto* input = cmd_.mutable_input();
+    input->set_type(commands::Input::SEND_COMMAND);
+    *input->mutable_command() = std::move(timer);
+    ASSERT_TRUE(session_->SendCommand(&cmd_));
+    EXPECT_FALSE(cmd_.output().has_result());
+  }
+
+  void ExpectConversion(
+      std::initializer_list<std::pair<const char*, const char*>> parts) {
+    Segments segments;
+    std::string key;
+    for (const auto& [reading, value] : parts) {
+      key.append(reading);
+      auto* part = segments.add_segment();
+      part->set_key(reading);
+      AddCandidate(reading, value, part)->content_value = value;
+    }
+    EXPECT_CALL(*converter_, StartConversion(_, _))
+        .WillOnce(Invoke([key, segments](const ConversionRequest& request,
+                                         Segments* output) {
+          EXPECT_EQ(request.key(), key);
+          *output = segments;
+          return true;
+        }));
+  }
+
+  MockEngine engine_;
+  std::shared_ptr<MockConverter> converter_;
+  std::unique_ptr<Session> session_;
+  config::Config cfg_;
+  commands::Command cmd_;
+};
+
+TEST_F(ShiftAsciiLiveTest, WholeReadingAndDisplayAcrossImeOn) {
+  ASSERT_NO_FATAL_FAILURE(Type("kyou"));
+  const auto stale = cmd_.output().callback().session_command();
+  ASSERT_NO_FATAL_FAILURE(Type("GPT"));
+  EXPECT_PREEDIT("きょうGPT", cmd_);
+  EXPECT_EQ(cmd_.output().mode(), commands::HALF_ASCII);
+  ASSERT_TRUE(cmd_.output().live_conversion_pending());
+  EXPECT_TRUE(cmd_.output().preedit().use_composition_caret());
+  ASSERT_GT(cmd_.output().preedit().segment_size(), 0);
+  EXPECT_FALSE(cmd_.output().preedit().segment(0).is_stable_mozc_clause());
+  EXPECT_EQ(cmd_.output().callback().delay_millisec(), 300);
+  const auto latest = cmd_.output().callback().session_command();
+  EXPECT_NE(stale.live_conversion_generation(), latest.live_conversion_generation());
+  ASSERT_NO_FATAL_FAILURE(Apply(stale));
+  EXPECT_PREEDIT("きょうGPT", cmd_);
+  EXPECT_TRUE(cmd_.output().live_conversion_pending());
+  ExpectConversion({{"きょう", "今日"}, {"GPT", "ＧＰＴ"}});
+  ASSERT_NO_FATAL_FAILURE(Apply(latest));
+  EXPECT_PREEDIT("今日GPT", cmd_);
+  EXPECT_EQ(cmd_.output().mode(), commands::HALF_ASCII);
+  EXPECT_EQ(cmd_.output().preedit().cursor(), 5);
+  ASSERT_TRUE(SendSpecialKey(commands::KeyEvent::ON, session_.get(), &cmd_));
+  EXPECT_FALSE(cmd_.output().has_result());
+  EXPECT_TRUE(cmd_.output().live_conversion());
+  EXPECT_PREEDIT("今日GPT", cmd_);
+  EXPECT_EQ(cmd_.output().mode(), commands::HIRAGANA);
+  EXPECT_EQ(cmd_.output().preedit().cursor(), 5);
+  ASSERT_NO_FATAL_FAILURE(Type("hana"));
+  EXPECT_PREEDIT("今日GPTはな", cmd_);
+  EXPECT_TRUE(cmd_.output().preedit().use_composition_caret());
+  ASSERT_GT(cmd_.output().preedit().segment_size(), 0);
+  EXPECT_TRUE(cmd_.output().preedit().segment(0).is_stable_mozc_clause());
+  // Deliberately change the first Japanese clause in response to the suffix.
+  ExpectConversion({{"きょう", "京"}, {"GPT", "GPT"}, {"はな", "花"}});
+  ASSERT_NO_FATAL_FAILURE(Apply(cmd_.output().callback().session_command()));
+  EXPECT_PREEDIT("京GPT花", cmd_);
+  EXPECT_EQ(cmd_.output().preedit().cursor(), 5);
+  EXPECT_CALL(*converter_, CommitSegmentValue(_, _, 0))
+      .Times(3).WillRepeatedly(Return(true));
+  EXPECT_CALL(*converter_, FinishConversion(_, _)).Times(1);
+  ASSERT_TRUE(SendKey("Enter", session_.get(), &cmd_));
+  EXPECT_RESULT("京GPT花", cmd_);
+  EXPECT_FALSE(cmd_.output().has_preedit());
+  ASSERT_NO_FATAL_FAILURE(Apply(latest));
+  EXPECT_FALSE(cmd_.output().has_preedit());
+}
+
+TEST_F(ShiftAsciiLiveTest, ModeOnlyReturnKeepsOriginalTimer) {
+  ASSERT_NO_FATAL_FAILURE(Type("kyouGPT"));
+  const auto timer = cmd_.output().callback().session_command();
+  ASSERT_EQ(timer.live_conversion_key(), "きょうGPT");
+  ASSERT_TRUE(SendSpecialKey(commands::KeyEvent::ON, session_.get(), &cmd_));
+  EXPECT_FALSE(cmd_.output().has_callback());
+  EXPECT_TRUE(cmd_.output().live_conversion_pending());
+  EXPECT_EQ(cmd_.output().mode(), commands::HIRAGANA);
+  ExpectConversion({{"きょう", "今日"}, {"GPT", "GPT"}});
+  ASSERT_NO_FATAL_FAILURE(Apply(timer));
+  EXPECT_PREEDIT("今日GPT", cmd_);
+  EXPECT_FALSE(cmd_.output().live_conversion_pending());
+}
+
+TEST_F(ShiftAsciiLiveTest, WaitingDisplayBackspaceSubmitUndo) {
+  ASSERT_NO_FATAL_FAILURE(Type("kyou"));
+  ExpectConversion({{"きょう", "今日"}});
+  ASSERT_NO_FATAL_FAILURE(Apply(cmd_.output().callback().session_command()));
+  ASSERT_NO_FATAL_FAILURE(Type("GPT"));
+  EXPECT_PREEDIT("今日GPT", cmd_);
+  const auto before = cmd_.output().callback().session_command();
+  ASSERT_TRUE(SendKey("Backspace", session_.get(), &cmd_));
+  EXPECT_PREEDIT("今日GP", cmd_);
+  EXPECT_TRUE(cmd_.output().live_conversion_pending());
+  EXPECT_EQ(cmd_.output().callback().delay_millisec(), 300);
+  ASSERT_NO_FATAL_FAILURE(Type("T"));
+  const auto same_text = cmd_.output().callback().session_command();
+  EXPECT_NE(before.live_conversion_generation(), same_text.live_conversion_generation());
+  ASSERT_NO_FATAL_FAILURE(Apply(before));
+  EXPECT_TRUE(cmd_.output().live_conversion_pending());
+  EXPECT_PREEDIT("今日GPT", cmd_);
+  ASSERT_TRUE(SendKey("Enter", session_.get(), &cmd_));
+  EXPECT_RESULT("今日GPT", cmd_);
+  cmd_.Clear();
+  ASSERT_TRUE(session_->Undo(&cmd_));
+  EXPECT_EQ(cmd_.output().deletion_range().length(), 5);
+  EXPECT_PREEDIT("今日GPT", cmd_);
+  EXPECT_EQ(cmd_.output().preedit().cursor(), 5);
+  ASSERT_NO_FATAL_FAILURE(Apply(same_text));
+  EXPECT_TRUE(cmd_.output().live_conversion_pending());
+  ASSERT_TRUE(SendKey("Enter", session_.get(), &cmd_));
+  EXPECT_RESULT("今日GPT", cmd_);
+}
+
 TEST_F(PendingDisplayCommitTest, ShiftAsciiStartsNextComposition) {
+  auto cfg = session_->context().GetConfig();
+  cfg.set_commit_live_conversion_on_shift_ascii_input(true);
+  session_->SetConfig(cfg);
   ASSERT_NO_FATAL_FAILURE(ComposeJapanese("igotodesu"));
   ASSERT_TRUE(SendKey("A", session_.get(), &cmd_));
   EXPECT_RESULT("今日はしごとです", cmd_);
   EXPECT_PREEDIT("A", cmd_);
   EXPECT_EQ(cmd_.output().mode(), commands::HALF_ASCII);
+}
+
+TEST_F(ShiftAsciiLiveTest, ImmediateReevaluatesAtEveryLiteral) {
+  cfg_.set_live_conversion_delay_msec(0);
+  cfg_.set_live_conversion_min_key_length(4);
+  cfg_.set_use_mitsume_unified_ranking(true);
+  Configure();
+  ASSERT_NO_FATAL_FAILURE(Type("kyou"));
+  for (const std::string literal : {"G", "GP", "GPT"}) {
+    ExpectConversion({{"きょう", "今日"}, {literal.c_str(), "別の候補"}});
+    ASSERT_NO_FATAL_FAILURE(Type(literal.substr(literal.size() - 1)));
+    EXPECT_EQ(GetComposition(cmd_), "今日" + literal);
+    EXPECT_TRUE(cmd_.output().live_conversion());
+    EXPECT_TRUE(cmd_.output().preedit().use_composition_caret());
+    EXPECT_FALSE(cmd_.output().has_callback());
+  }
+}
+
+TEST_F(ShiftAsciiLiveTest, ExplicitAsciiOnlyDoesNotRequestConversion) {
+  EXPECT_CALL(*converter_, StartConversion(_, _)).Times(0);
+  ASSERT_NO_FATAL_FAILURE(Type("GPT"));
+  EXPECT_FALSE(cmd_.output().has_callback());
+  ASSERT_TRUE(SendSpecialKey(commands::KeyEvent::ON, session_.get(), &cmd_));
+  EXPECT_PREEDIT("GPT", cmd_);
+  EXPECT_FALSE(cmd_.output().has_callback());
+}
+
+TEST_F(ShiftAsciiLiveTest, TurnOnCommandKeepsTimerAndMode) {
+  ASSERT_NO_FATAL_FAILURE(Type("kyouGPT"));
+  auto timer = cmd_.output().callback().session_command();
+  ASSERT_TRUE(SendCommand(commands::SessionCommand::TURN_ON_IME,
+                          session_.get(), &cmd_));
+  EXPECT_PREEDIT("きょうGPT", cmd_);
+  EXPECT_EQ(cmd_.output().mode(), commands::HIRAGANA);
+  EXPECT_FALSE(cmd_.output().has_callback());
+  ExpectConversion({{"きょう", "京"}, {"GPT", "GPT"}});
+  ASSERT_NO_FATAL_FAILURE(Apply(timer));
+  EXPECT_PREEDIT("京GPT", cmd_);
+  EXPECT_EQ(cmd_.output().preedit().cursor(), 4);
+  ASSERT_NO_FATAL_FAILURE(Type("hanaGPT"));
+  EXPECT_PREEDIT("京GPTはなGPT", cmd_);
+  EXPECT_EQ(cmd_.output().callback().session_command().live_conversion_key(),
+            "きょうGPTはなGPT");
+}
+
+TEST_F(ShiftAsciiLiveTest, MixedTimerCannotCrossFocusRevision) {
+  commands::Context original;
+  original.set_revision(41);
+  InsertCharacterCharsWithContext("kyouGPT", original, session_.get(), &cmd_);
+  const auto timer = cmd_.output().callback().session_command();
+  ASSERT_EQ(timer.live_conversion_key(), "きょうGPT");
+  EXPECT_CALL(*converter_, StartConversion(_, _)).Times(0);
+  cmd_.Clear();
+  auto* input = cmd_.mutable_input();
+  input->set_type(commands::Input::SEND_COMMAND);
+  input->mutable_context()->set_revision(42);
+  *input->mutable_command() = timer;
+  ASSERT_TRUE(session_->SendCommand(&cmd_));
+  EXPECT_FALSE(cmd_.output().has_result());
+  EXPECT_FALSE(cmd_.output().live_conversion_pending());
+  ASSERT_NO_FATAL_FAILURE(Apply(timer));
+  EXPECT_FALSE(cmd_.output().live_conversion());
+}
+
+TEST_F(ShiftAsciiLiveTest, ManualCorrectionDoesNotCommitViaNextKey) {
+  ASSERT_NO_FATAL_FAILURE(Type("kyou"));
+  cfg_.set_session_keymap(config::Config::CUSTOM);
+  cfg_.set_custom_keymap_table(
+      "status\tkey\tcommand\n"
+      "Composition\tShift Space\tForceZenzLiveCorrectionWithoutFeedback\n"
+      "Conversion\tTextInput\tInsertCharacter\n");
+  Configure();
+  ExpectConversion({{"きょう", "今日"}});
+  ASSERT_TRUE(SendKey("Shift Space", session_.get(), &cmd_));
+  SessionTestPeer peer(*session_);
+  ASSERT_TRUE(peer.manual_zenz_commit_on_next_input_());
+  const auto timer = cmd_.output().callback().session_command();
+  ASSERT_NO_FATAL_FAILURE(Type("G"));
+  EXPECT_PREEDIT("今日G", cmd_);
+  EXPECT_FALSE(peer.manual_zenz_commit_on_next_input_());
+  EXPECT_FALSE(peer.pending_zenz_live_().pending);
+  EXPECT_FALSE(peer.pending_zenz_feedback_().pending);
+  ASSERT_NO_FATAL_FAILURE(Apply(timer));
+  EXPECT_PREEDIT("今日G", cmd_);
+  EXPECT_FALSE(cmd_.output().zenz_live_correction_applied());
+}
+
+TEST_F(ShiftAsciiLiveTest, ZenzResponseAndEditGeneration) {
+  cfg_.set_use_zenz_live_correction(true);
+  cfg_.set_zenz_live_correction_min_key_length(2);
+  cfg_.set_zenz_live_correction_delay_msec(500);
+  cfg_.set_defer_live_conversion_display_until_zenz_result(false);
+  cfg_.set_use_zenz_feedback_promotion(false);
+  Configure();
+  ASSERT_NO_FATAL_FAILURE(Type("kyouGPT"));
+  ExpectConversion({{"きょう", "今日"}, {"GPT", "GPT"}});
+  ASSERT_NO_FATAL_FAILURE(Apply(cmd_.output().callback().session_command()));
+  const auto timer = cmd_.output().callback().session_command();
+  ASSERT_EQ(timer.type(), commands::SessionCommand::APPLY_ZENZ_LIVE_CORRECTION);
+  EXPECT_EQ(cmd_.output().callback().delay_millisec(), 500);
+  ASSERT_TRUE(SendSpecialKey(commands::KeyEvent::ON, session_.get(), &cmd_));
+  EXPECT_FALSE(cmd_.output().has_callback());
+  EXPECT_TRUE(cmd_.output().zenz_live_correction_pending());
+  EXPECT_EQ(cmd_.output().mode(), commands::HIRAGANA);
+  ASSERT_NO_FATAL_FAILURE(Type("hana"));
+  ASSERT_NO_FATAL_FAILURE(Apply(timer));
+  EXPECT_FALSE(cmd_.output().zenz_live_correction_applied());
+  EXPECT_PREEDIT("今日GPTはな", cmd_);
+  EXPECT_TRUE(cmd_.output().live_conversion_pending());
+}
+
+TEST_F(ShiftAsciiLiveTest, ZenzCannotAppendDigitToLiteral) {
+  cfg_.set_use_zenz_live_correction(true);
+  cfg_.set_zenz_live_correction_min_key_length(2);
+  cfg_.set_zenz_live_correction_delay_msec(500);
+  cfg_.set_use_zenz_synthetic_candidate(true);
+  cfg_.set_use_zenz_feedback_promotion(false);
+  cfg_.set_defer_live_conversion_display_until_zenz_result(false);
+  Configure();
+  ASSERT_NO_FATAL_FAILURE(Type("kyouGPT"));
+  ASSERT_TRUE(SendSpecialKey(commands::KeyEvent::ON, session_.get(), &cmd_));
+  ASSERT_NO_FATAL_FAILURE(Type("hana"));
+  ExpectConversion({{"きょう", "今日"}, {"GPT", "GPT"}, {"はな", "花"}});
+  ASSERT_NO_FATAL_FAILURE(Apply(cmd_.output().callback().session_command()));
+  SessionTestPeer peer(*session_);
+  ASSERT_TRUE(peer.pending_zenz_live_().pending);
+  ZenzLiveResponse response;
+  response.ok = true;
+  response.value = "京GPT4鼻";
+  cmd_.Clear();
+  ASSERT_TRUE(peer.ApplyZenzLiveCorrectionResult(response, &cmd_));
+  EXPECT_FALSE(cmd_.output().zenz_live_correction_applied());
+  EXPECT_PREEDIT("今日GPT花", cmd_);
+  EXPECT_FALSE(peer.pending_zenz_feedback_().pending);
+}
+
+TEST_F(ShiftAsciiLiveTest, DeferredResultIsNotCommittedOnReturn) {
+  cfg_.set_use_zenz_live_correction(true);
+  cfg_.set_zenz_live_correction_min_key_length(2);
+  cfg_.set_zenz_live_correction_delay_msec(500);
+  cfg_.set_use_zenz_feedback_promotion(false);
+  cfg_.set_defer_live_conversion_display_until_zenz_result(true);
+  Configure();
+  ASSERT_NO_FATAL_FAILURE(Type("kyouGPT"));
+  ExpectConversion({{"きょう", "今日"}, {"GPT", "GPT"}});
+  ASSERT_NO_FATAL_FAILURE(Apply(cmd_.output().callback().session_command()));
+  EXPECT_PREEDIT("きょうGPT", cmd_);
+  ASSERT_TRUE(SendSpecialKey(commands::KeyEvent::ON, session_.get(), &cmd_));
+  EXPECT_PREEDIT("きょうGPT", cmd_);
+  EXPECT_FALSE(cmd_.output().has_result());
+  ASSERT_TRUE(SendKey("Enter", session_.get(), &cmd_));
+  EXPECT_RESULT("きょうGPT", cmd_);
+  EXPECT_FALSE(cmd_.output().has_preedit());
+}
+
+// A deferred Mozc candidate was never visible. A stale AI response must
+// neither expose it nor change what Enter commits, even when replayed.
+TEST_F(ShiftAsciiLiveTest, DeferredCorrectionCannotCrossInputScope) {
+  cfg_.set_use_zenz_live_correction(true);
+  cfg_.set_zenz_live_correction_min_key_length(2);
+  cfg_.set_zenz_live_correction_delay_msec(500);
+  cfg_.set_use_zenz_feedback_promotion(false);
+  cfg_.set_defer_live_conversion_display_until_zenz_result(true);
+  cfg_.set_use_nagamochi_history(true);
+  Configure();
+  commands::Context original;
+  original.set_revision(41);
+  InsertCharacterCharsWithContext("kyouGPT", original, session_.get(), &cmd_);
+  ASSERT_EQ(cmd_.output().callback().session_command().live_conversion_key(),
+            "きょうGPT");
+  ExpectConversion({{"きょう", "今日"}, {"GPT", "GPT"}});
+  ASSERT_NO_FATAL_FAILURE(Apply(cmd_.output().callback().session_command()));
+  EXPECT_PREEDIT("きょうGPT", cmd_);
+  ASSERT_TRUE(cmd_.output().zenz_live_correction_pending());
+  const auto timer = cmd_.output().callback().session_command();
+  ASSERT_EQ(timer.type(), commands::SessionCommand::APPLY_ZENZ_LIVE_CORRECTION);
+
+  cmd_.Clear();
+  auto* input = cmd_.mutable_input();
+  input->set_type(commands::Input::SEND_COMMAND);
+  input->mutable_context()->set_revision(42);
+  *input->mutable_command() = timer;
+  ASSERT_TRUE(session_->SendCommand(&cmd_));
+  EXPECT_PREEDIT("きょうGPT", cmd_);
+  EXPECT_FALSE(cmd_.output().has_result());
+  EXPECT_FALSE(cmd_.output().has_candidate_window());
+  EXPECT_FALSE(cmd_.output().has_callback());
+  EXPECT_FALSE(cmd_.output().zenz_live_correction_pending());
+  EXPECT_FALSE(cmd_.output().zenz_live_correction_applied());
+  EXPECT_TRUE(cmd_.output().live_conversion_pending());
+  EXPECT_TRUE(cmd_.output().preedit().use_composition_caret());
+  ASSERT_NO_FATAL_FAILURE(Apply(timer));
+  EXPECT_PREEDIT("きょうGPT", cmd_);
+  EXPECT_FALSE(cmd_.output().zenz_live_correction_pending());
+  EXPECT_FALSE(cmd_.output().has_callback());
+  ASSERT_TRUE(SendKey("Enter", session_.get(), &cmd_));
+  EXPECT_RESULT("きょうGPT", cmd_);
+  EXPECT_FALSE(cmd_.output().has_preedit());
+}
+
+TEST_F(ShiftAsciiLiveTest, CursorUsesVisibleClauseBoundaries) {
+  ASSERT_NO_FATAL_FAILURE(Type("kyou"));
+  ExpectConversion({{"きょう", "今日"}});
+  ASSERT_NO_FATAL_FAILURE(Apply(cmd_.output().callback().session_command()));
+  ASSERT_NO_FATAL_FAILURE(Type("GPT"));
+  const auto timer = cmd_.output().callback().session_command();
+  const auto move = [&](uint32_t position) {
+    commands::SessionCommand click;
+    click.set_type(commands::SessionCommand::MOVE_CURSOR);
+    click.set_cursor_position(position);
+    Apply(click);
+  };
+  ASSERT_NO_FATAL_FAILURE(move(5));
+  EXPECT_PREEDIT("今日GPT", cmd_);
+  EXPECT_TRUE(cmd_.output().live_conversion_pending());
+  EXPECT_FALSE(cmd_.output().has_callback());
+  ASSERT_TRUE(SendKey("Delete", session_.get(), &cmd_));
+  EXPECT_TRUE(cmd_.output().live_conversion_pending());
+  EXPECT_FALSE(cmd_.output().has_callback());
+  ASSERT_NO_FATAL_FAILURE(move(4));
+  EXPECT_PREEDIT("きょうGPT", cmd_);
+  EXPECT_EQ(cmd_.output().preedit().cursor(), 5);
+  EXPECT_FALSE(cmd_.output().live_conversion_pending());
+  ASSERT_NO_FATAL_FAILURE(Apply(timer));
+  EXPECT_EQ(cmd_.output().preedit().cursor(), 5);
+  ASSERT_TRUE(SendKey("Delete", session_.get(), &cmd_));
+  EXPECT_PREEDIT("きょうGP", cmd_);
+  EXPECT_FALSE(cmd_.output().has_result());
+}
+
+// Inject an already accepted overlay. This exercises the real commit, undo
+// and next-edit paths independently of model availability and ranking.
+TEST_F(ShiftAsciiLiveTest, VisibleCorrectionSurvivesCommitUndoAndEdit) {
+  cfg_.set_use_zenz_feedback_learning(false);
+  cfg_.set_use_zenz_mozc_history_learning(false);
+  Configure();
+  ASSERT_NO_FATAL_FAILURE(Type("kyouGPT"));
+  ExpectConversion({{"きょう", "今日"}, {"GPT", "GPT"}});
+  ASSERT_NO_FATAL_FAILURE(Apply(cmd_.output().callback().session_command()));
+  SessionTestPeer peer(*session_);
+  peer.zenz_live_visible_generation_() = 1;
+  peer.zenz_live_key_() = "きょうGPT";
+  peer.zenz_live_mozc_value_() = "今日GPT";
+  peer.zenz_live_value_() = "京GPT";
+  ASSERT_TRUE(SendSpecialKey(commands::KeyEvent::ON, session_.get(), &cmd_));
+  EXPECT_PREEDIT("京GPT", cmd_);
+  EXPECT_TRUE(cmd_.output().zenz_live_correction_applied());
+  ASSERT_TRUE(SendKey("Enter", session_.get(), &cmd_));
+  EXPECT_RESULT("京GPT", cmd_);
+  cmd_.Clear();
+  ASSERT_TRUE(session_->Undo(&cmd_));
+  EXPECT_EQ(cmd_.output().deletion_range().length(), 4);
+  EXPECT_PREEDIT("京GPT", cmd_);
+  EXPECT_TRUE(cmd_.output().zenz_live_correction_applied());
+  EXPECT_EQ(cmd_.output().preedit().cursor(), 4);
+  ASSERT_NO_FATAL_FAILURE(Type("hana"));
+  EXPECT_PREEDIT("京GPTはな", cmd_);
+  EXPECT_FALSE(cmd_.output().zenz_live_correction_applied());
+  EXPECT_EQ(cmd_.output().callback().session_command().live_conversion_key(),
+            "きょうGPTはな");
+}
+
+TEST_F(ShiftAsciiLiveTest, SpaceAndEscapeKeepManualSelectionSemantics) {
+  ASSERT_NO_FATAL_FAILURE(Type("kyouGPT"));
+  const auto timer = cmd_.output().callback().session_command();
+  Segments segments;
+  auto* first = segments.add_segment();
+  first->set_key("きょう");
+  AddCandidate("きょう", "今日", first)->content_value = "今日";
+  AddCandidate("きょう", "京", first)->content_value = "京";
+  auto* literal = segments.add_segment();
+  literal->set_key("GPT");
+  AddCandidate("GPT", "GPT", literal)->content_value = "GPT";
+  EXPECT_CALL(*converter_, StartConversion(_, _))
+      .WillOnce(DoAll(SetArgPointee<1>(segments), Return(true)));
+  ASSERT_NO_FATAL_FAILURE(Apply(timer));
+  ASSERT_TRUE(SendSpecialKey(commands::KeyEvent::ON, session_.get(), &cmd_));
+  EXPECT_PREEDIT("今日GPT", cmd_);
+  ASSERT_TRUE(SendKey("Space", session_.get(), &cmd_));
+  EXPECT_FALSE(cmd_.output().has_result());
+  EXPECT_FALSE(cmd_.output().live_conversion());
+  EXPECT_PREEDIT("京GPT", cmd_);
+  ASSERT_TRUE(SendKey("ESC", session_.get(), &cmd_));
+  EXPECT_PREEDIT("きょうGPT", cmd_);
+  EXPECT_FALSE(cmd_.output().has_result());
+  ASSERT_NO_FATAL_FAILURE(Apply(timer));
+  EXPECT_PREEDIT("きょうGPT", cmd_);
+  EXPECT_FALSE(cmd_.output().live_conversion());
+}
+
+TEST_F(ShiftAsciiLiveTest, DisablingLiveCancelsOnlyThePendingWork) {
+  ASSERT_NO_FATAL_FAILURE(Type("kyouGPT"));
+  const auto timer = cmd_.output().callback().session_command();
+  cfg_.set_use_live_conversion(false);
+  Configure();
+  EXPECT_CALL(*converter_, StartConversion(_, _)).Times(0);
+  ASSERT_NO_FATAL_FAILURE(Apply(timer));
+  EXPECT_PREEDIT("きょうGPT", cmd_);
+  EXPECT_FALSE(cmd_.output().live_conversion_pending());
+  ASSERT_TRUE(SendSpecialKey(commands::KeyEvent::ON, session_.get(), &cmd_));
+  ASSERT_NO_FATAL_FAILURE(Type("hana"));
+  EXPECT_PREEDIT("きょうGPTはな", cmd_);
+  EXPECT_FALSE(cmd_.output().has_callback());
+}
+
+TEST_F(ShiftAsciiLiveTest, JapaneseOnlyResumesAfterRemovingLastLiteral) {
+  cfg_.set_use_mitsume_unified_ranking(true);
+  Configure();
+  ASSERT_NO_FATAL_FAILURE(Type("kyouG"));
+  const auto old = cmd_.output().callback().session_command();
+  ASSERT_TRUE(SendSpecialKey(commands::KeyEvent::ON, session_.get(), &cmd_));
+  ASSERT_TRUE(SendKey("Backspace", session_.get(), &cmd_));
+  EXPECT_FALSE(cmd_.output().has_result());
+  EXPECT_FALSE(session_->context().composer().HasShiftAscii());
+  ASSERT_NO_FATAL_FAILURE(Apply(old));
+  EXPECT_FALSE(cmd_.output().has_result());
+  ASSERT_NO_FATAL_FAILURE(Type("hana"));
+  EXPECT_EQ(cmd_.output().callback().session_command().live_conversion_key(),
+            "きょうはな");
+  ExpectConversion({{"きょう", "今日"}, {"はな", "花"}});
+  ASSERT_NO_FATAL_FAILURE(Apply(cmd_.output().callback().session_command()));
+  EXPECT_PREEDIT("今日花", cmd_);
 }
 
 TEST_F(PendingDisplayCommitTest, IncompatiblePrefixDoesNotSubmitOrLearn) {
@@ -15816,6 +16362,7 @@ TEST_F(SessionTest,
 
   config::Config config;
   config::ConfigHandler::GetDefaultConfig(&config);
+  config.set_commit_live_conversion_on_shift_ascii_input(true);
   config.set_use_live_conversion(true);
   config.set_live_conversion_delay_msec(0);
   config.set_live_conversion_min_key_length(4);
@@ -16028,6 +16575,7 @@ TEST_F(SessionTest,
 
   config::Config config;
   config::ConfigHandler::GetDefaultConfig(&config);
+  config.set_commit_live_conversion_on_shift_ascii_input(true);
   config.set_use_live_conversion(true);
   config.set_shift_key_mode_switch(config::Config::ASCII_INPUT_MODE);
   session.SetConfig(config);
@@ -16831,7 +17379,9 @@ class FakeMitsumeWorker final : public mitsume::Worker {
     active = 0;
     if (!ready) return nullptr;
     std::string best;
-    if (last.reading == "あい") {
+    if (!last.literals.empty()) {
+      best = mixed_choice;
+    } else if (last.reading == "あい") {
       best = "藍";
     } else if (last.reading == "しゃしんをとる") {
       best = "写真を撮る";
@@ -16851,6 +17401,7 @@ class FakeMitsumeWorker final : public mitsume::Worker {
   }
   void Reset() override { active = 0; }
   Deadline last_deadline{};
+  std::string mixed_choice;
   mitsume::Query last;
   Ticket active = 0;
   Ticket submits = 0;
@@ -16897,6 +17448,46 @@ bool MitsumeSpace(const commands::Context& ctx, Session* session,
 class MitsumeEditTest : public SessionTest {
  protected:
   using Key = commands::KeyEvent;
+  void InitMixed(int delay = 300) {
+    Init(true, delay);
+    cfg_.set_shift_key_mode_switch(config::Config::ASCII_INPUT_MODE);
+    cfg_.set_commit_live_conversion_on_shift_ascii_input(false);
+    session_->SetConfig(cfg_);
+    // Keep the original single-segment mock for Japanese and for tests
+    // covering the no-compatible-path fallback.
+    EXPECT_CALL(*converter_, StartConversionWithAlternatives(
+        ::testing::Truly([](const ConversionRequest& r) {
+          return !r.shift_ascii_spans().empty();
+        }), _)).WillRepeatedly([this](const ConversionRequest& r, Segments* out) {
+      auto paths = std::make_unique<TestPaths>();
+      const auto& literal = r.shift_ascii_spans().front();
+      auto* path = paths->choices.add_candidate();
+      converter::InnerSegmentBoundaryBuilder boundary;
+      auto add = [&](const std::string& key, const std::string& first,
+                     const std::string& alternate) {
+        auto* s = out->add_segment();
+        s->set_key(key);
+        s->set_segment_type(Segment::FREE);
+        for (const auto& text : {first, alternate}) {
+          auto* c = AddCandidate(key, text, s);
+          c->content_key = key;
+          c->content_value = text;
+        }
+        boundary.Add(key.size(), alternate.size(), key.size(), alternate.size());
+        path->key += key;
+        path->value += alternate;
+      };
+      add("はし", "橋", "箸");
+      add(literal.key, "別", literal.value);
+      if (r.key().ends_with("あ")) add("あ", "亜", "阿");
+      if (r.key().ends_with("あい")) add("あい", "愛", "藍");
+      path->inner_segment_boundary = boundary.Build(path->key, path->value);
+      FillT13Ns(r, out);
+      return paths;
+    });
+    worker_->mixed_choice = "箸GPT";
+  }
+
   void Init(bool live, int delay = 0, int resume = -1) {
     converter_ = CreateMitsumeConverter(&engine_);
     // Backspace verifies the exposed unit with the converter's POS data.
@@ -16948,6 +17539,222 @@ class MitsumeEditTest : public SessionTest {
   commands::Command command_;
   std::unique_ptr<Session> session_;
 };
+
+TEST_F(MitsumeEditTest, MixedBackspaceRetainsRankedPrefixAndReevaluates) {
+  InitMixed();
+  cfg_.set_use_live_backspace_reading(true);
+  cfg_.set_resume_live_conversion_after_backspace(true);
+  cfg_.set_live_backspace_delay_msec(700);
+  session_->SetConfig(cfg_);
+  Type("hashiGPT");
+  KeyPress(Key::ON);
+  worker_->mixed_choice = "箸GPT藍";
+  Type("ai");
+  const auto first = command_.output().callback().session_command();
+  Fire(first);
+  ASSERT_EQ(GetComposition(command_), "箸GPT藍");
+  ASSERT_EQ(worker_->takes, 1);
+
+  KeyPress(Key::BACKSPACE);
+  ASSERT_FALSE(command_.output().has_result());
+  ASSERT_EQ(GetComposition(command_), "箸GPTあ");
+  EXPECT_EQ(command_.output().preedit().cursor(), 5);
+  EXPECT_TRUE(session_->context().composer().HasShiftAscii());
+  ASSERT_TRUE(command_.output().has_callback());
+  const auto stale = command_.output().callback().session_command();
+  worker_->mixed_choice = "橋GPT愛";
+  Type("i");
+  ASSERT_EQ(worker_->last.reading, "はしGPTあい");
+  const auto fresh = command_.output().callback().session_command();
+  ASSERT_NE(fresh.live_conversion_generation(), stale.live_conversion_generation());
+  Fire(stale);
+  EXPECT_EQ(worker_->takes, 1);
+  EXPECT_FALSE(command_.output().has_result());
+  Fire(fresh);
+  EXPECT_EQ(worker_->takes, 2);
+  EXPECT_PREEDIT("橋GPT愛", command_);
+  EXPECT_FALSE(command_.output().has_result());
+}
+
+TEST_F(MitsumeEditTest, MixedDelayRanksWhileTemporaryAsciiAndAfterJapanese) {
+  InitMixed();
+  Type("hashiG");
+  const auto stale = command_.output().callback().session_command();
+  Type("PT");
+  ASSERT_NE(worker_->active, 0);
+  EXPECT_EQ(worker_->last.reading, "はしGPT");
+  EXPECT_EQ(worker_->last.surfaces,
+            (std::vector<std::string>{"橋GPT", "箸GPT"}));
+  const auto timer = command_.output().callback().session_command();
+  Fire(stale);
+  EXPECT_EQ(worker_->takes, 0);
+  Fire(timer);
+  EXPECT_PREEDIT("箸GPT", command_);
+  EXPECT_EQ(command_.output().mode(), commands::HALF_ASCII);
+  EXPECT_EQ(command_.output().preedit().cursor(), 4);
+  EXPECT_FALSE(command_.output().has_result());
+  KeyPress(Key::ON);
+  EXPECT_PREEDIT("箸GPT", command_);
+  EXPECT_FALSE(command_.output().has_result());
+  worker_->mixed_choice = "箸GPT藍";
+  Type("ai");
+  ASSERT_NE(worker_->active, 0);
+  EXPECT_EQ(worker_->last.reading, "はしGPTあい");
+  EXPECT_EQ(worker_->last.surfaces,
+            (std::vector<std::string>{"橋GPT愛", "箸GPT藍"}));
+  Fire(command_.output().callback().session_command());
+  EXPECT_PREEDIT("箸GPT藍", command_);
+  EXPECT_EQ(command_.output().preedit().cursor(), 5);
+  EXPECT_EQ(worker_->takes, 2);
+  EXPECT_CALL(*converter_, CommitSegmentValue(_, _, 0))
+      .Times(3).WillRepeatedly(Return(true));
+  EXPECT_CALL(*converter_, FinishConversion(_, _)).Times(1);
+  KeyPress(Key::ENTER);
+  EXPECT_RESULT("箸GPT藍", command_);
+  Fire(timer);
+  EXPECT_FALSE(command_.output().has_preedit());
+  EXPECT_EQ(worker_->takes, 2);
+}
+
+TEST_F(MitsumeEditTest, MixedImeOnKeepsTicketAndOriginalTimer) {
+  InitMixed();
+  worker_->busy = true;
+  Type("hashiGPT");
+  const auto ticket = worker_->active;
+  ASSERT_NE(ticket, 0);
+  const auto timer = command_.output().callback().session_command();
+  EXPECT_LE(command_.output().callback().delay_millisec(), 300);
+  KeyPress(Key::ON);
+  EXPECT_EQ(worker_->active, ticket);
+  EXPECT_EQ(worker_->submits, ticket);
+  EXPECT_FALSE(command_.output().has_callback());
+  EXPECT_FALSE(command_.output().has_result());
+  worker_->busy = false;
+  Fire(timer);
+  EXPECT_PREEDIT("箸GPT", command_);
+  EXPECT_EQ(command_.output().mode(), commands::HIRAGANA);
+  EXPECT_EQ(worker_->takes, 1);
+}
+
+TEST_F(MitsumeEditTest, MixedReturnCommandPreservesOnlyCurrentGeneration) {
+  InitMixed();
+  Type("hashiGPT");
+  const auto ticket = worker_->active;
+  ASSERT_NE(ticket, 0);
+  const auto old = command_.output().callback().session_command();
+  commands::SessionCommand on;
+  on.set_type(commands::SessionCommand::TURN_ON_IME);
+  Fire(on);
+  EXPECT_EQ(worker_->active, ticket);
+  EXPECT_FALSE(command_.output().has_result());
+  worker_->mixed_choice = "箸GPT藍";
+  Type("ai");
+  const auto current = worker_->active;
+  ASSERT_GT(current, ticket);
+  const auto timer = command_.output().callback().session_command();
+  Fire(old);
+  EXPECT_EQ(worker_->active, current);
+  Fire(timer);
+  EXPECT_PREEDIT("箸GPT藍", command_);
+  EXPECT_EQ(worker_->takes, 1);
+}
+
+TEST_F(MitsumeEditTest, MixedPendingCannotCrossFocus) {
+  InitMixed();
+  Type("hashiGPT");
+  ASSERT_NE(worker_->active, 0);
+  const auto old = command_.output().callback().session_command();
+  ctx_.set_revision(ctx_.revision() + 1);
+  Fire(old);
+  EXPECT_EQ(worker_->active, 0);
+  EXPECT_EQ(worker_->takes, 0);
+  EXPECT_FALSE(command_.output().has_result());
+  EXPECT_FALSE(command_.output().live_conversion());
+}
+
+TEST_F(MitsumeEditTest, MixedBlockedTsfDoesNotSubmit) {
+  InitMixed();
+  ctx_.set_mitsume_context_policy(commands::Context::MITSUME_ALLOWED);
+  Type("hashiG");
+  ASSERT_NE(worker_->active, 0);
+  const auto count = worker_->submits;
+  ctx_.set_mitsume_context_policy(commands::Context::MITSUME_BLOCKED);
+  Type("P");
+  ctx_.set_mitsume_context_policy(commands::Context::MITSUME_ALLOWED);
+  Type("T");
+  EXPECT_EQ(worker_->submits, count);
+  EXPECT_EQ(worker_->active, 0);
+  EXPECT_PREEDIT("はしGPT", command_);
+}
+
+TEST_F(MitsumeEditTest, MixedNoEvidenceKeepsProtectedMozcDisplay) {
+  InitMixed();
+  Type("hashiGPT");
+  ASSERT_NE(worker_->active, 0);
+  worker_->ready = false;
+  Segments fallback;
+  for (auto pair : {std::make_pair("はし", "橋"), std::make_pair("GPT", "ＧＰＴ")}) {
+    auto* s = fallback.add_segment();
+    s->set_key(pair.first);
+    AddCandidate(pair.first, pair.second, s)->content_value = pair.second;
+  }
+  EXPECT_CALL(*converter_, StartConversion(_, _))
+      .WillOnce(DoAll(SetArgPointee<1>(fallback), Return(true)));
+  Fire(command_.output().callback().session_command());
+  EXPECT_PREEDIT("橋GPT", command_);
+  EXPECT_FALSE(command_.output().has_result());
+  EXPECT_EQ(worker_->takes, 1);
+  EXPECT_EQ(worker_->active, 0);
+}
+
+TEST_F(MitsumeEditTest, MixedRetypeDoesNotReviveOldScore) {
+  InitMixed();
+  Type("hashiGPT");
+  const auto before = command_.output().callback().session_command();
+  const auto first = worker_->active;
+  ASSERT_NE(first, 0);
+  KeyPress(Key::BACKSPACE);
+  EXPECT_PREEDIT("はしGP", command_);
+  Type("T");
+  const auto after = command_.output().callback().session_command();
+  ASSERT_EQ(before.live_conversion_key(), after.live_conversion_key());
+  EXPECT_NE(before.live_conversion_generation(), after.live_conversion_generation());
+  const auto fresh = worker_->active;
+  ASSERT_GT(fresh, first);
+  Fire(before);
+  EXPECT_EQ(worker_->active, fresh);
+  EXPECT_EQ(worker_->takes, 0);
+  Fire(after);
+  EXPECT_PREEDIT("箸GPT", command_);
+  EXPECT_EQ(worker_->takes, 1);
+}
+
+TEST_F(MitsumeEditTest, MixedEnterWhileBusyCommitsOnlyVisibleText) {
+  InitMixed();
+  worker_->busy = true;
+  Type("hashiGPT");
+  ASSERT_NE(worker_->active, 0);
+  const auto pending = command_.output().callback().session_command();
+  EXPECT_PREEDIT("はしGPT", command_);
+  KeyPress(Key::ENTER);
+  EXPECT_RESULT("はしGPT", command_);
+  EXPECT_EQ(worker_->active, 0);
+  EXPECT_EQ(worker_->takes, 0);
+  Fire(pending);
+  EXPECT_FALSE(command_.output().has_preedit());
+  EXPECT_FALSE(command_.output().has_result());
+  EXPECT_EQ(worker_->takes, 0);
+}
+
+TEST_F(MitsumeEditTest, MixedImmediateUsesSettledEvidence) {
+  InitMixed(0);
+  Type("hashiGPT");
+  EXPECT_PREEDIT("箸GPT", command_);
+  EXPECT_EQ(command_.output().preedit().cursor(), 4);
+  EXPECT_FALSE(command_.output().has_result());
+  EXPECT_EQ(worker_->last.reading, "はしGPT");
+  EXPECT_EQ(worker_->active, 0);
+}
 
 TEST_F(MitsumeEditTest, TsfBlankStartRanksOnFirstSpaceWithoutLiveConversion) {
   Init(/*live=*/false);
@@ -17228,6 +18035,116 @@ TEST_F(MitsumeEditTest, PreeditOnlyTimerCannotUpgrade) {
   EXPECT_EQ(worker_->submits, submits);
   EXPECT_EQ(worker_->takes, 0);
   EXPECT_SINGLE_SEGMENT("橋", command_);
+}
+
+TEST_F(MitsumeEditTest, ShiftAsciiPreeditOnlyRefreshesTheSameReading) {
+  Init(/*live=*/true, /*delay=*/300);
+  cfg_.set_shift_key_mode_switch(config::Config::ASCII_INPUT_MODE);
+  session_->SetConfig(cfg_);
+  ctx_ = MitsumePreeditOnlyStart();
+  worker_->busy = true;
+  Type("a");
+  ctx_.set_preceding_text(MitsumeDisplayedPreedit(command_));
+  Type("i");
+  ASSERT_NE(worker_->active, 0);
+  const auto submitted = worker_->submits;
+  ASSERT_TRUE(command_.output().has_callback());
+  const auto old = command_.output().callback().session_command();
+
+  ctx_.set_preceding_text(MitsumeDisplayedPreedit(command_));
+  Type("G");
+  ASSERT_FALSE(command_.output().has_result());
+  EXPECT_PREEDIT("あいG", command_);
+  EXPECT_EQ(worker_->active, 0);
+  ASSERT_EQ(command_.output().callback().delay_millisec(), 300);
+  const auto mixed = command_.output().callback().session_command();
+  ctx_.set_preceding_text(MitsumeDisplayedPreedit(command_));
+  KeyPress(Key::ON);
+  EXPECT_PREEDIT("あいG", command_);
+  EXPECT_FALSE(command_.output().has_callback());
+  EXPECT_EQ(worker_->submits, submitted);
+
+  // The TSF snapshot still contains the visible literal when it is deleted.
+  // Preedit-only authorization must never send it as left context.
+  worker_->busy = false;
+  KeyPress(Key::BACKSPACE);
+  ASSERT_FALSE(command_.output().has_result());
+  ASSERT_EQ(worker_->submits, submitted + 1);
+  const auto fresh = worker_->active;
+  ASSERT_NE(fresh, 0);
+  EXPECT_EQ(worker_->last.reading, "あい");
+  EXPECT_TRUE(worker_->last.left.empty());
+  ASSERT_EQ(command_.output().callback().delay_millisec(), 300);
+  const auto current = command_.output().callback().session_command();
+  EXPECT_EQ(current.live_conversion_key(), old.live_conversion_key());
+  EXPECT_NE(current.live_conversion_generation(),
+            old.live_conversion_generation());
+  Fire(old);
+  Fire(mixed);
+  EXPECT_EQ(worker_->active, fresh);
+  EXPECT_EQ(worker_->takes, 0);
+  Fire(current);
+  EXPECT_SINGLE_SEGMENT("藍", command_);
+  EXPECT_EQ(worker_->takes, 1);
+  EXPECT_EQ(worker_->submits, submitted + 1);
+}
+
+TEST_F(MitsumeEditTest, ShiftAsciiRetainsFrozenContextAcrossLiveDisplay) {
+  Init(/*live=*/true, /*delay=*/200);
+  cfg_.set_shift_key_mode_switch(config::Config::ASCII_INPUT_MODE);
+  session_->SetConfig(cfg_);
+  ctx_.set_mitsume_context_policy(commands::Context::MITSUME_ALLOWED);
+  const std::string left = ctx_.preceding_text();
+  Type("hashi");
+  ASSERT_TRUE(command_.output().has_callback());
+  Fire(command_.output().callback().session_command());
+  EXPECT_SINGLE_SEGMENT("箸", command_);
+  const auto submitted = worker_->submits;
+
+  ctx_.set_preceding_text(left + "箸");
+  Type("G");
+  ASSERT_FALSE(command_.output().has_result());
+  EXPECT_PREEDIT("箸G", command_);
+  ctx_.set_preceding_text(left + "箸G");
+  KeyPress(Key::ON);
+  EXPECT_PREEDIT("箸G", command_);
+  EXPECT_EQ(worker_->submits, submitted);
+  KeyPress(Key::BACKSPACE);
+  ASSERT_EQ(worker_->submits, submitted + 1);
+  EXPECT_EQ(worker_->last.reading, "はし");
+  EXPECT_EQ(worker_->last.left, left);
+  ASSERT_TRUE(command_.output().has_callback());
+  Fire(command_.output().callback().session_command());
+  EXPECT_SINGLE_SEGMENT("箸", command_);
+  EXPECT_EQ(worker_->takes, 2);
+}
+
+TEST_F(MitsumeEditTest, ShiftAsciiCannotUndoTsfVeto) {
+  Init(/*live=*/true, /*delay=*/200);
+  cfg_.set_shift_key_mode_switch(config::Config::ASCII_INPUT_MODE);
+  session_->SetConfig(cfg_);
+  ctx_.set_mitsume_context_policy(commands::Context::MITSUME_ALLOWED);
+  Type("hashi");
+  ASSERT_NE(worker_->active, 0);
+  const auto submitted = worker_->submits;
+  ctx_.set_mitsume_context_policy(commands::Context::MITSUME_BLOCKED);
+  Type("G");
+  EXPECT_PREEDIT("はしG", command_);
+  ASSERT_EQ(worker_->active, 0);
+
+  // Returning to Japanese and removing the protected span cannot undo a
+  // platform veto. Ordinary live conversion must still work.
+  ctx_.set_mitsume_context_policy(commands::Context::MITSUME_ALLOWED);
+  KeyPress(Key::ON);
+  KeyPress(Key::BACKSPACE);
+  EXPECT_FALSE(command_.output().has_result());
+  EXPECT_EQ(worker_->submits, submitted);
+  ASSERT_TRUE(command_.output().has_callback());
+  ExpectHashiConversion(*converter_, *session_);
+  Fire(command_.output().callback().session_command());
+  EXPECT_SINGLE_SEGMENT("橋", command_);
+  EXPECT_EQ(worker_->submits, submitted);
+  EXPECT_EQ(worker_->takes, 0);
 }
 
 TEST_F(MitsumeEditTest, PendingConsonantDoesNotBecomeConvertedPrefix) {

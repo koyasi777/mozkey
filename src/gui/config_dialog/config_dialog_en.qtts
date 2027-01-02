@@ -4,6 +4,18 @@
 <context>
     <name>ConfigDialog</name>
     <message>
+        <source>Commit text when Shift starts alphanumeric input</source>
+        <translation>Commit text when Shift starts alphanumeric input</translation>
+    </message>
+    <message>
+        <source>Applies during live conversion when Shift key mode switch is set to Alphanumeric.
+By default, Japanese and alphanumeric text stay together so you can edit both.
+Turn this on to commit the preceding text before entering letters and numbers.</source>
+        <translation>Applies during live conversion when Shift key mode switch is set to Alphanumeric.
+By default, Japanese and alphanumeric text stay together so you can edit both.
+Turn this on to commit the preceding text before entering letters and numbers.</translation>
+    </message>
+    <message>
         <source>Show the edited clause in hiragana after Backspace</source>
         <translation>Show the edited clause in hiragana after Backspace</translation>
     </message>

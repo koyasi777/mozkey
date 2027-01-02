@@ -29,8 +29,7 @@ class AsyncWorker final : public Worker {
   }
 
   Ticket Submit(Query query) override {
-    if (!ValidReading(query.reading) || !ValidSurfaces(query.surfaces))
-      return 0;
+    if (!query.Valid()) return 0;
     std::lock_guard lock(mu_);
     Clear();
     if (!thread_.joinable()) thread_ = std::thread(&AsyncWorker::Run, this);

@@ -1201,7 +1201,7 @@
                 <property name="bottomMargin">
                  <number>9</number>
                 </property>
-                <item row="11" column="0" colspan="8">
+                <item row="12" column="0" colspan="8">
                  <widget class="QWidget" name="liveConversionSectionWidget">
                   <layout class="QHBoxLayout" name="horizontalLayout_liveConversionSection">
                    <property name="spacing">
@@ -1242,7 +1242,7 @@
                   </layout>
                  </widget>
                 </item>
-                <item row="16" column="0" colspan="8">
+                <item row="17" column="0" colspan="8">
                  <widget class="QWidget" name="zenzLiveCorrectionSectionWidget">
                   <layout class="QHBoxLayout" name="horizontalLayout_zenzLiveCorrectionSection">
                    <property name="spacing">
@@ -1283,7 +1283,7 @@
                   </layout>
                  </widget>
                 </item>
-                <item row="24" column="0" colspan="8">
+                <item row="25" column="0" colspan="8">
                  <widget class="QWidget" name="zenzConditionFieldsSectionWidget">
                   <layout class="QHBoxLayout" name="horizontalLayout_zenzConditionFieldsSection">
                    <property name="spacing">
@@ -1327,7 +1327,7 @@
                   </layout>
                  </widget>
                 </item>
-                <item row="32" column="0" colspan="8">
+                <item row="33" column="0" colspan="8">
                  <widget class="QWidget" name="zenzFeedbackLearningSectionWidget">
                   <layout class="QHBoxLayout" name="horizontalLayout_zenzFeedbackLearningSection">
                    <property name="spacing">
@@ -1368,14 +1368,14 @@
                   </layout>
                  </widget>
                 </item>
-                <item row="8" column="0" colspan="8">
+                <item row="9" column="0" colspan="8">
                  <widget class="QCheckBox" name="autoSwitchCompositionMode">
                   <property name="text">
                    <string>Automatically switch to halfwidth</string>
                   </property>
                  </widget>
                 </item>
-                <item row="9" column="0" colspan="8">
+                <item row="10" column="0" colspan="8">
                  <widget class="QCheckBox" name="showCandidateWindowOnInitialConversionCheckBox">
                   <property name="toolTip">
                    <string>When live conversion is off, the first conversion action opens the candidate window without advancing to the second candidate.</string>
@@ -1385,7 +1385,7 @@
                   </property>
                  </widget>
                 </item>
-                <item row="10" column="0" colspan="8">
+                <item row="11" column="0" colspan="8">
                  <layout class="QHBoxLayout" name="mitsumeSettingsLayout">
                   <property name="spacing"><number>8</number></property>
                   <item>
@@ -1410,7 +1410,7 @@
                   </item>
                  </layout>
                 </item>
-                <item row="12" column="0" colspan="8">
+                <item row="13" column="0" colspan="8">
                  <widget class="QCheckBox" name="liveConversionCheckBox">
                   <property name="toolTip">
                    <string>入力中の未確定文字列を、文字が入力されるたびに自動で変換します。</string>
@@ -1420,7 +1420,7 @@
                   </property>
                  </widget>
                 </item>
-                <item row="13" column="0" colspan="3">
+                <item row="14" column="0" colspan="3">
                  <widget class="QLabel" name="liveConversionDelayLabel">
                   <property name="toolTip">
                    <string>文字入力後、ライブ変換を開始するまでの待ち時間です。0 ms にすると即時変換します。</string>
@@ -1430,7 +1430,7 @@
                   </property>
                  </widget>
                 </item>
-                <item row="13" column="3" colspan="5">
+                <item row="14" column="3" colspan="5">
                  <widget class="QSpinBox" name="liveConversionDelaySpinBox">
                   <property name="toolTip">
                    <string>文字入力後、ライブ変換を開始するまでの待ち時間です。0 ms にすると即時変換します。</string>
@@ -1455,7 +1455,7 @@
                   </property>
                  </widget>
                 </item>
-                <item row="14" column="0" colspan="3">
+                <item row="15" column="0" colspan="3">
                  <widget class="QLabel" name="liveConversionMinKeyLengthLabel">
                   <property name="toolTip">
                    <string>ライブ変換を開始する最小文字数です。1 にすると 1 文字目からライブ変換します。</string>
@@ -1465,7 +1465,7 @@
                   </property>
                  </widget>
                 </item>
-                <item row="14" column="3" colspan="5">
+                <item row="15" column="3" colspan="5">
                  <widget class="QSpinBox" name="liveConversionMinKeyLengthSpinBox">
                   <property name="toolTip">
                    <string>ライブ変換を開始する最小文字数です。短くすると変換開始は早くなりますが、1 文字の助詞などが漢字化されやすくなります。</string>
@@ -1487,7 +1487,7 @@
                   </property>
                  </widget>
                 </item>
-                <item row="15" column="0" colspan="8">
+                <item row="16" column="0" colspan="8">
                  <layout class="QVBoxLayout" name="liveBackspaceLayout">
                   <property name="spacing">
                    <number>8</number>
@@ -1774,6 +1774,18 @@ Default: 600 ms (0.6 seconds).</string>
                  </widget>
                 </item>
                 <item row="4" column="0" colspan="8">
+                 <widget class="QCheckBox" name="commitOnShiftAsciiCheckBox">
+                  <property name="text">
+                   <string>Commit text when Shift starts alphanumeric input</string>
+                  </property>
+                  <property name="toolTip">
+                   <string>Applies during live conversion when Shift key mode switch is set to Alphanumeric.
+By default, Japanese and alphanumeric text stay together so you can edit both.
+Turn this on to commit the preceding text before entering letters and numbers.</string>
+                  </property>
+                 </widget>
+                </item>
+                <item row="5" column="0" colspan="8">
                  <widget class="QCheckBox" name="useJapaneseLayout">
                   <property name="enabled">
                    <bool>true</bool>
@@ -1783,7 +1795,7 @@ Default: 600 ms (0.6 seconds).</string>
                   </property>
                  </widget>
                 </item>
-                <item row="5" column="0" colspan="5">
+                <item row="6" column="0" colspan="5">
                  <widget class="QCheckBox" name="useModeIndicator">
                   <property name="enabled">
                    <bool>true</bool>
@@ -1793,7 +1805,7 @@ Default: 600 ms (0.6 seconds).</string>
                   </property>
                  </widget>
                 </item>
-                <item row="5" column="5" colspan="3">
+                <item row="6" column="5" colspan="3">
                  <widget class="QComboBox" name="modeIndicatorThemeComboBox">
                   <property name="minimumSize">
                    <size>
@@ -1809,7 +1821,7 @@ Default: 600 ms (0.6 seconds).</string>
                   </property>
                  </widget>
                 </item>
-                <item row="6" column="0" colspan="8">
+                <item row="7" column="0" colspan="8">
                  <widget class="QCheckBox" name="useDarkModeCandidateWindow">
                   <property name="enabled">
                    <bool>true</bool>
@@ -1819,14 +1831,14 @@ Default: 600 ms (0.6 seconds).</string>
                   </property>
                  </widget>
                 </item>
-                <item row="7" column="0" colspan="3">
+                <item row="8" column="0" colspan="3">
                  <widget class="QLabel" name="candidateRubyFontLabel">
                   <property name="text">
                    <string>Candidate/ruby font</string>
                   </property>
                  </widget>
                 </item>
-                <item row="7" column="3" colspan="5">
+                <item row="8" column="3" colspan="5">
                  <widget class="QComboBox" name="candidateRubyFontComboBox">
                   <property name="minimumSize">
                    <size>
@@ -1848,7 +1860,7 @@ Default: 600 ms (0.6 seconds).</string>
                   </property>
                  </widget>
                 </item>
-                <item row="17" column="0" colspan="8">
+                <item row="18" column="0" colspan="8">
                  <widget class="QCheckBox" name="zenzLiveCorrectionCheckBox">
                   <property name="toolTip">
                    <string>The local model checks the result of live conversion. You can also run a manual correction with an assigned key when this is off.</string>
@@ -1858,7 +1870,7 @@ Default: 600 ms (0.6 seconds).</string>
                   </property>
                  </widget>
                 </item>
-                <item row="18" column="0" colspan="3">
+                <item row="19" column="0" colspan="3">
                  <widget class="QLabel" name="zenzLiveCorrectionDelayLabel">
                   <property name="toolTip">
                    <string>Set the delay between live conversion and AI correction. Set to 0 ms to start immediately.</string>
@@ -1868,7 +1880,7 @@ Default: 600 ms (0.6 seconds).</string>
                   </property>
                  </widget>
                 </item>
-                <item row="18" column="3" colspan="5">
+                <item row="19" column="3" colspan="5">
                  <widget class="QSpinBox" name="zenzLiveCorrectionDelaySpinBox">
                   <property name="toolTip">
                    <string>Set the delay between live conversion and AI correction. Set to 0 ms to start immediately.</string>
@@ -1893,7 +1905,7 @@ Default: 600 ms (0.6 seconds).</string>
                   </property>
                  </widget>
                 </item>
-                <item row="19" column="0" colspan="3">
+                <item row="20" column="0" colspan="3">
                  <widget class="QLabel" name="zenzLiveCorrectionMinKeyLengthLabel">
                   <property name="toolTip">
                    <string>A shorter reading length allows more corrections but may increase mistakes.</string>
@@ -1903,7 +1915,7 @@ Default: 600 ms (0.6 seconds).</string>
                   </property>
                  </widget>
                 </item>
-                <item row="19" column="3" colspan="5">
+                <item row="20" column="3" colspan="5">
                  <widget class="QSpinBox" name="zenzLiveCorrectionMinKeyLengthSpinBox">
                   <property name="toolTip">
                    <string>A shorter reading length allows more corrections but may increase mistakes.</string>
@@ -1925,7 +1937,7 @@ Default: 600 ms (0.6 seconds).</string>
                   </property>
                  </widget>
                 </item>
-                <item row="20" column="0" colspan="8">
+                <item row="21" column="0" colspan="8">
                  <widget class="QCheckBox" name="zenzDeferLiveConversionDisplayCheckBox">
                   <property name="toolTip">
                    <string>Keep the current text visible during correction. If the correction is skipped or rejected, show the Mozc result.</string>
@@ -1935,7 +1947,7 @@ Default: 600 ms (0.6 seconds).</string>
                   </property>
                  </widget>
                 </item>
-                <item row="21" column="0" colspan="3">
+                <item row="22" column="0" colspan="3">
                  <widget class="QLabel" name="zenzDeferredPresentationTimeoutLabel">
                   <property name="toolTip">
                    <string>If the model takes longer than this, stop waiting and show the Mozc result.</string>
@@ -1945,7 +1957,7 @@ Default: 600 ms (0.6 seconds).</string>
                   </property>
                  </widget>
                 </item>
-                <item row="21" column="3" colspan="5">
+                <item row="22" column="3" colspan="5">
                  <widget class="QSpinBox" name="zenzDeferredPresentationTimeoutSpinBox">
                   <property name="toolTip">
                    <string>If the model takes longer than this, stop waiting and show the Mozc result.</string>
@@ -1967,7 +1979,7 @@ Default: 600 ms (0.6 seconds).</string>
                   </property>
                  </widget>
                 </item>
-                <item row="22" column="0" colspan="8">
+                <item row="23" column="0" colspan="8">
                  <widget class="QWidget" name="zenzAdoptionCriteriaSectionWidget">
                   <layout class="QHBoxLayout" name="horizontalLayout_zenzAdoptionCriteriaSection">
                    <property name="spacing">
@@ -2008,7 +2020,7 @@ Default: 600 ms (0.6 seconds).</string>
                   </layout>
                  </widget>
                 </item>
-                <item row="23" column="0" colspan="8">
+                <item row="24" column="0" colspan="8">
                  <layout class="QVBoxLayout" name="zenzAdoptionCriteriaLayout">
                   <property name="spacing">
                    <number>4</number>
@@ -2035,7 +2047,7 @@ Default: 600 ms (0.6 seconds).</string>
                   </item>
                  </layout>
                 </item>
-                <item row="25" column="0" colspan="3">
+                <item row="26" column="0" colspan="3">
                  <widget class="QLabel" name="zenzLiveCorrectionProfileLabel">
                   <property name="toolTip">
                    <string>U+EE03 profile として Zenzai v3/v3.2 のプロンプトに渡します。</string>
@@ -2045,7 +2057,7 @@ Default: 600 ms (0.6 seconds).</string>
                   </property>
                  </widget>
                 </item>
-                <item row="25" column="3" colspan="5">
+                <item row="26" column="3" colspan="5">
                  <widget class="QLineEdit" name="zenzLiveCorrectionProfileLineEdit">
                   <property name="toolTip">
                    <string>例: 技術文書を書く日本語ユーザー。空欄なら送信しません。</string>
@@ -2058,7 +2070,7 @@ Default: 600 ms (0.6 seconds).</string>
                   </property>
                  </widget>
                 </item>
-                <item row="26" column="0" colspan="3">
+                <item row="27" column="0" colspan="3">
                  <widget class="QLabel" name="zenzLiveCorrectionTopicLabel">
                   <property name="toolTip">
                    <string>U+EE04 topic として Zenzai v3/v3.2 のプロンプトに渡します。experimental です。</string>
@@ -2068,7 +2080,7 @@ Default: 600 ms (0.6 seconds).</string>
                   </property>
                  </widget>
                 </item>
-                <item row="26" column="3" colspan="5">
+                <item row="27" column="3" colspan="5">
                  <widget class="QLineEdit" name="zenzLiveCorrectionTopicLineEdit">
                   <property name="toolTip">
                    <string>例: Mozc、Rust、会計、法律。空欄なら送信しません。</string>
@@ -2081,7 +2093,7 @@ Default: 600 ms (0.6 seconds).</string>
                   </property>
                  </widget>
                 </item>
-                <item row="27" column="0" colspan="3">
+                <item row="28" column="0" colspan="3">
                  <widget class="QLabel" name="zenzLiveCorrectionStyleLabel">
                   <property name="toolTip">
                    <string>U+EE05 style として Zenzai v3/v3.2 のプロンプトに渡します。experimental です。</string>
@@ -2091,7 +2103,7 @@ Default: 600 ms (0.6 seconds).</string>
                   </property>
                  </widget>
                 </item>
-                <item row="27" column="3" colspan="5">
+                <item row="28" column="3" colspan="5">
                  <widget class="QLineEdit" name="zenzLiveCorrectionStyleLineEdit">
                   <property name="toolTip">
                    <string>例: 技術文書、ビジネス、口語、常体。空欄なら送信しません。</string>
@@ -2104,7 +2116,7 @@ Default: 600 ms (0.6 seconds).</string>
                   </property>
                  </widget>
                 </item>
-                <item row="28" column="0" colspan="3">
+                <item row="29" column="0" colspan="3">
                  <widget class="QLabel" name="zenzLiveCorrectionSettingsLabel">
                   <property name="toolTip">
                    <string>U+EE06 settings として Zenzai v3/v3.2 のプロンプトに渡します。experimental です。</string>
@@ -2114,7 +2126,7 @@ Default: 600 ms (0.6 seconds).</string>
                   </property>
                  </widget>
                 </item>
-                <item row="28" column="3" colspan="5">
+                <item row="29" column="3" colspan="5">
                  <widget class="QLineEdit" name="zenzLiveCorrectionSettingsLineEdit">
                   <property name="toolTip">
                    <string>例: 専門用語を優先。空欄なら送信しません。</string>
@@ -2127,7 +2139,7 @@ Default: 600 ms (0.6 seconds).</string>
                   </property>
                  </widget>
                 </item>
-                <item row="29" column="0" colspan="8">
+                <item row="30" column="0" colspan="8">
                  <widget class="QCheckBox" name="zenzLiveCorrectionRightContextCheckBox">
                   <property name="toolTip">
                    <string>Include text to the right of the cursor when the application makes it available.</string>
@@ -2137,7 +2149,7 @@ Default: 600 ms (0.6 seconds).</string>
                   </property>
                  </widget>
                 </item>
-                <item row="30" column="0" colspan="3">
+                <item row="31" column="0" colspan="3">
                  <widget class="QLabel" name="zenzLiveCorrectionRightContextLengthLabel">
                   <property name="toolTip">
                    <string>Limit the amount of text used from the right of the cursor.</string>
@@ -2147,7 +2159,7 @@ Default: 600 ms (0.6 seconds).</string>
                   </property>
                  </widget>
                 </item>
-                <item row="30" column="3" colspan="5">
+                <item row="31" column="3" colspan="5">
                  <widget class="QSpinBox" name="zenzLiveCorrectionRightContextLengthSpinBox">
                   <property name="toolTip">
                    <string>カーソル右側テキストが取得できる場合だけ使われます。0 文字なら送信しません。</string>
@@ -2172,7 +2184,7 @@ Default: 600 ms (0.6 seconds).</string>
                   </property>
                  </widget>
                 </item>
-                <item row="31" column="0" colspan="8">
+                <item row="32" column="0" colspan="8">
                  <widget class="QWidget" name="nagamochiReferenceWidget">
                   <layout class="QVBoxLayout" name="nagamochiReferenceLayout">
                    <property name="spacing"><number>5</number></property>
@@ -2230,7 +2242,7 @@ Default: 600 ms (0.6 seconds).</string>
                   </layout>
                  </widget>
                 </item>
-                <item row="33" column="0" colspan="8">
+                <item row="34" column="0" colspan="8">
                  <layout class="QVBoxLayout" name="aiCorrectionLearningLayout">
                   <property name="spacing"><number>5</number></property>
                   <item>
@@ -2265,7 +2277,7 @@ Default: 600 ms (0.6 seconds).</string>
                   </item>
                  </layout>
                 </item>
-                <item row="34" column="0" colspan="8">
+                <item row="35" column="0" colspan="8">
                  <widget class="QWidget" name="zenzFeedbackLearningSubsectionWidget">
                   <layout class="QHBoxLayout" name="horizontalLayout_zenzFeedbackLearningSubsection">
                    <property name="spacing"><number>6</number></property>
@@ -2292,7 +2304,7 @@ Default: 600 ms (0.6 seconds).</string>
                   </layout>
                  </widget>
                 </item>
-                <item row="35" column="0" colspan="8">
+                <item row="36" column="0" colspan="8">
                  <widget class="QCheckBox" name="zenzFeedbackRecordingCheckBox">
                   <property name="toolTip">
                    <string>Save decisions independently of reuse, automatic blocking and Mozc learning. Existing records remain available when saving is off.</string>
@@ -2302,12 +2314,12 @@ Default: 600 ms (0.6 seconds).</string>
                   </property>
                  </widget>
                 </item>
-                <item row="36" column="0" colspan="8">
+                <item row="37" column="0" colspan="8">
                  <widget class="QLabel" name="zenzFeedbackUseLabel">
                   <property name="text"><string>How to use saved feedback</string></property>
                  </widget>
                 </item>
-                <item row="37" column="0" colspan="8">
+                <item row="38" column="0" colspan="8">
                  <layout class="QVBoxLayout" name="zenzFeedbackReuseLayout">
                   <property name="spacing"><number>2</number></property>
                   <property name="bottomMargin"><number>4</number></property>
@@ -2331,7 +2343,7 @@ Default: 600 ms (0.6 seconds).</string>
                   </item>
                  </layout>
                 </item>
-                <item row="38" column="0" colspan="8">
+                <item row="39" column="0" colspan="8">
                  <layout class="QVBoxLayout" name="zenzFeedbackAutoBlockLayout">
                   <property name="spacing"><number>2</number></property>
                   <property name="bottomMargin"><number>4</number></property>
@@ -2355,7 +2367,7 @@ Default: 600 ms (0.6 seconds).</string>
                   </item>
                  </layout>
                 </item>
-                <item row="39" column="0" colspan="3">
+                <item row="40" column="0" colspan="3">
                  <widget class="QLabel" name="zenzFeedbackAutoBlockRejectThresholdLabel">
                   <property name="toolTip">
                    <string>Both thresholds must be met. Changes apply to existing feedback as well.</string>
@@ -2365,7 +2377,7 @@ Default: 600 ms (0.6 seconds).</string>
                   </property>
                  </widget>
                 </item>
-                <item row="39" column="3" colspan="5">
+                <item row="40" column="3" colspan="5">
                  <widget class="QSpinBox" name="zenzFeedbackAutoBlockRejectThresholdSpinBox">
                   <property name="toolTip">
                    <string>自動ブロック判定に必要な最低拒否回数です。</string>
@@ -2387,7 +2399,7 @@ Default: 600 ms (0.6 seconds).</string>
                   </property>
                  </widget>
                 </item>
-                <item row="40" column="0" colspan="3">
+                <item row="41" column="0" colspan="3">
                  <widget class="QLabel" name="zenzFeedbackAutoBlockMinimumRejectPercentageLabel">
                   <property name="toolTip">
                    <string>採用回数と通常拒否回数の合計に占める拒否の最低割合です。最低拒否回数の条件も同時に満たした場合だけ自動ブロックします。</string>
@@ -2397,7 +2409,7 @@ Default: 600 ms (0.6 seconds).</string>
                   </property>
                  </widget>
                 </item>
-                <item row="40" column="3" colspan="5">
+                <item row="41" column="3" colspan="5">
                  <widget class="QSpinBox" name="zenzFeedbackAutoBlockMinimumRejectPercentageSpinBox">
                   <property name="toolTip">
                    <string>自動ブロック判定に必要な最低拒否割合です。拒否割合は「通常拒否 ÷ (採用 + 通常拒否)」で計算します。</string>
@@ -2419,7 +2431,7 @@ Default: 600 ms (0.6 seconds).</string>
                   </property>
                  </widget>
                 </item>
-                <item row="41" column="0" colspan="8">
+                <item row="42" column="0" colspan="8">
                  <layout class="QHBoxLayout" name="zenzFeedbackShortReadingLayout" stretch="1,0">
                   <item>
                    <widget class="QCheckBox" name="zenzFeedbackMinKeyLengthCheckBox">
@@ -2438,14 +2450,14 @@ Default: 600 ms (0.6 seconds).</string>
                   </item>
                  </layout>
                 </item>
-                <item row="43" column="0" colspan="3">
+                <item row="44" column="0" colspan="3">
                  <widget class="QLabel" name="zenzFeedbackDataLabel">
                   <property name="text">
                    <string>Saved data</string>
                   </property>
                  </widget>
                 </item>
-                <item row="43" column="3" colspan="5">
+                <item row="44" column="3" colspan="5">
                  <widget class="QPushButton" name="editZenzFeedbackButton">
                   <property name="toolTip">
                    <string>Review, search, import, export or delete saved decisions and manual blocks. This does not manage temporary model history or Mozc conversion history.</string>
@@ -4237,6 +4249,7 @@ Default: 600 ms (0.6 seconds).</string>
   <tabstop>directCommitCloseBracketCheckBox</tabstop>
   <tabstop>directCommitMiddleDotCheckBox</tabstop>
   <tabstop>shiftKeyModeSwitchComboBox</tabstop>
+  <tabstop>commitOnShiftAsciiCheckBox</tabstop>
   <tabstop>useJapaneseLayout</tabstop>
   <tabstop>autoSwitchCompositionMode</tabstop>
   <tabstop>showCandidateWindowOnInitialConversionCheckBox</tabstop>

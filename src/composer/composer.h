@@ -47,6 +47,7 @@
 #include "composer/composition.h"
 #include "composer/composition_input.h"
 #include "composer/english_input_exceptions.h"
+#include "composer/query.h"
 #include "composer/table.h"
 #include "composer/transliterators.h"
 #include "protocol/commands.pb.h"
@@ -240,7 +241,8 @@ class Composer final {
   void SetConfigSnapshot(std::shared_ptr<const config::Config> config);
 
   void SetInputMode(transliteration::TransliterationType mode);
-  void SetTemporaryInputMode(transliteration::TransliterationType mode);
+  void SetTemporaryInputMode(transliteration::TransliterationType mode,
+                             bool shift_ascii = false);
   void SetInputFieldType(commands::Context::InputFieldType type);
   commands::Context::InputFieldType GetInputFieldType() const;
 
@@ -253,6 +255,12 @@ class Composer final {
   transliteration::TransliterationType GetInputMode() const;
   transliteration::TransliterationType GetComebackInputMode() const;
   void ToggleInputMode();
+
+  // The next key's input mode and the existing text's provenance are
+  // independent. Returning to Japanese preserves all existing literals.
+  bool IsShiftAsciiInput() const { return composition_.is_shift_ascii_input(); }
+  bool HasShiftAscii() const;
+  std::vector<ShiftAsciiSpan> GetShiftAsciiSpans() const;
 
   transliteration::TransliterationType GetOutputMode() const;
   void SetOutputMode(transliteration::TransliterationType mode);

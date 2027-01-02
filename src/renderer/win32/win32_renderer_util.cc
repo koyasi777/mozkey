@@ -1316,6 +1316,11 @@ bool LayoutManager::LayoutIndicatorWindow(
     return false;
   }
 
+  if (params.char_pos && app_info.indicator_info().has_caret_origin()) {
+    const auto& origin = app_info.indicator_info().caret_origin();
+    if (!IsValidPoint(origin)) return false;
+    params.char_pos->pt = ToPoint(origin);
+  }
   CRect target_rect;
   if (!GetTargetRectForIndicator(params, *this, &target_rect)) {
     return false;

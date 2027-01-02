@@ -68,7 +68,7 @@ bool ParseReady(std::string_view frame, Model model) {
 // The reading stays in the server. Only the approved context and the
 // bounded list of distinct, complete surfaces cross the private pipe.
 std::string MakeRequest(uint32_t id, const Query& query) {
-  if (!id || !ValidReading(query.reading) || !ValidSurfaces(query.surfaces) ||
+  if (!id || !query.Valid() ||
       query.left.size() > kMaxLeftContext * 4 ||
       !Util::IsValidUtf8(query.left) ||
       Util::CharsLen(query.left) > kMaxLeftContext ||
@@ -95,7 +95,7 @@ std::shared_ptr<const Evidence> ParseScores(std::string_view frame, uint32_t id,
                                             const Query& query, bool* more) {
   Struct object;
   uint64_t actual = 0;
-  if (!id || !ValidReading(query.reading) || !ValidSurfaces(query.surfaces) ||
+  if (!id || !query.Valid() ||
       !Parse(frame, &object) || !Header(object) ||
       !Integer(Field(object, "id"), UINT32_MAX, &actual) || actual != id)
     return nullptr;

@@ -9,16 +9,24 @@
 #include <string_view>
 #include <vector>
 
+#include "composer/query.h"
+
 namespace mozc::mitsume {
 
 inline constexpr size_t kMaxPaths = 16;
 inline constexpr size_t kMaxReading = 64;
 inline constexpr size_t kMaxLeftContext = 24;
 
-bool ValidReading(std::string_view text);
+// Only the server knows which ranges came from temporary Shift input.
+using Literals = std::vector<composer::ShiftAsciiSpan>;
+bool ValidReading(std::string_view text, const Literals& literals = {});
+
+// Exact spelling, including width, case and punctuation.
+std::u32string AsciiSpelling(std::string_view text);
 
 // Only complete Mozc surfaces can be scored. Order is part of the request.
-bool ValidSurfaces(const std::vector<std::string>& surfaces);
+bool ValidSurfaces(const std::vector<std::string>& surfaces,
+                   const Literals& literals = {});
 
 struct Evidence {
   std::string reading;

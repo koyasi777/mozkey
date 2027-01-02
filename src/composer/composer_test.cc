@@ -34,6 +34,7 @@
 #include <iterator>
 #include <memory>
 #include <optional>
+#include <random>
 #include <string>
 #include <utility>
 #include <vector>
@@ -51,6 +52,7 @@
 #include "protocol/commands.pb.h"
 #include "protocol/config.pb.h"
 #include "testing/gunit.h"
+#include "testing/mozctest.h"
 #include "testing/test_peer.h"
 #include "transliteration/transliteration.h"
 
@@ -112,7 +114,9 @@ void ExpectSameComposer(const Composer& lhs, const Composer& rhs) {
 
 }  // namespace
 
-class ComposerTest : public ::testing::Test {
+// The default digit rule uses LAST_FORM. Open the character form manager
+// under a temporary profile before any test can consult stored preferences.
+class ComposerTest : public testing::TestWithTempUserProfile {
  protected:
   ComposerTest() = default;
   ComposerTest(const ComposerTest&) = delete;
@@ -180,6 +184,54 @@ TEST_F(ComposerTest, RewriteBoundaryIsFromTheRuleThatConsumedOldInput) {
     ASSERT_TRUE(control.InsertCharacterKeyEvent(key));
     ExpectSameComposer(*composer_, control);
   }
+}
+
+TEST_F(ComposerTest, EditInsideDisplayedAmbiguousResult) {
+  config_->set_preedit_method(Config::ROMAN);
+  table_->AddRuleWithAttributes("ms", "ます", "", DISPLAY_AMBIGUOUS_RESULT);
+  table_->AddRuleWithAttributes("mst", "ました", "", DISPLAY_AMBIGUOUS_RESULT);
+  table_->AddRule("mstr", "ましたら", "");
+  table_->AddRule("ta", "た", "");
+  for (const char c : std::string("mst")) {
+    ASSERT_TRUE(InsertKey(std::string(1, c), composer_.get()));
+  }
+  ASSERT_TRUE(composer_->HasTrailingDisplayedAmbiguousRomanResult());
+  ASSERT_EQ(composer_->GetStringForPreedit(), "ました");
+  Composer extended = *composer_;
+  ASSERT_TRUE(InsertKey("r", &extended));
+  EXPECT_EQ(extended.GetStringForPreedit(), "ましたら");
+
+  Composer middle = *composer_;
+  middle.MoveCursorLeft();
+  middle.Backspace();
+  EXPECT_EQ(middle.GetStringForPreedit(), "また");
+  EXPECT_EQ(middle.GetCursor(), 1);
+  composer_->Backspace();
+  EXPECT_EQ(composer_->GetStringForPreedit(), "まし");
+  EXPECT_EQ(composer_->GetQueryForConversion(), "まし");
+  EXPECT_EQ(composer_->GetQueryForPrediction(), "まし");
+  EXPECT_EQ(composer_->GetPendingRomanInputLength(), 0);
+  EXPECT_EQ(composer_->GetCursor(), 2);
+  ASSERT_TRUE(InsertKey("t", composer_.get()));
+  ASSERT_TRUE(InsertKey("a", composer_.get()));
+  EXPECT_EQ(composer_->GetStringForPreedit(), "ました");
+}
+
+TEST_F(ComposerTest, SplitDisplayedResultLongerThanInput) {
+  config_->set_preedit_method(Config::ROMAN);
+  table_->AddRuleWithAttributes("xy", "ありがとう", "",
+                                DISPLAY_AMBIGUOUS_RESULT);
+  table_->AddRule("xyz", "ありがとうございました", "");
+  ASSERT_TRUE(InsertKey("x", composer_.get()));
+  ASSERT_TRUE(InsertKey("y", composer_.get()));
+  ASSERT_EQ(composer_->GetStringForPreedit(), "ありがとう");
+  composer_->Backspace();
+  EXPECT_EQ(composer_->GetQueryForConversion(), "ありがと");
+  composer_->Backspace();
+  EXPECT_EQ(composer_->GetStringForPreedit(), "ありが");
+  composer_->MoveCursorLeft();
+  composer_->Delete();
+  EXPECT_EQ(composer_->GetStringForPreedit(), "あり");
 }
 
 TEST_F(ComposerTest, DisplayedAmbiguousRomanResultIsSemanticState) {
@@ -755,6 +807,26 @@ TEST_F(ComposerTest, GetStringFunctionsForN) {
   composer_->InsertCharacter("ka");
   EXPECT_EQ(composer_->GetQueryForConversion(), "ny[NYA][N][KA]");
   EXPECT_EQ(composer_->GetQueryForPrediction(), "ny[NYA][N][KA]");
+}
+
+TEST_F(ComposerTest, DefaultAndExplicitPreeditDigitWidth) {
+  auto* manager = CharacterFormManager::GetCharacterFormManager();
+  table_->AddRule("0", "０", "");
+  const auto check = [&](const std::string& expected) {
+    composer_->Reset();
+    composer_->InsertCharacter("0");
+    EXPECT_EQ(composer_->GetStringForPreedit(), expected);
+    EXPECT_EQ(composer_->GetStringForSubmission(), expected);
+  };
+
+  // Only override the in-memory rule. Do not change learned preferences.
+  check("０");
+  manager->AddPreeditRule("0", Config::HALF_WIDTH);
+  check("0");
+  manager->AddPreeditRule("0", Config::FULL_WIDTH);
+  check("０");
+  manager->SetDefaultRule();
+  check("０");
 }
 
 TEST_F(ComposerTest, GetStringFunctionsInputFieldType) {
@@ -1367,6 +1439,198 @@ TEST_F(ComposerTest, ShiftKeyOperation) {
     InsertKey("a", composer_.get());  // "Aa"
 
     EXPECT_EQ(composer_->GetStringForPreedit(), "Aa");
+  }
+}
+
+TEST_F(ComposerTest, ShiftAsciiUsesInputProvenanceAndSurvivesEditing) {
+  config_->set_use_live_conversion(true);
+  config_->set_shift_key_mode_switch(Config::ASCII_INPUT_MODE);
+  table_->AddRule("a", "きょう", "");
+  table_->AddRule("b", "はな", "");
+  table_->AddRule("ta", "た", "");
+  for (const char c : std::string("aGPT")) {
+    ASSERT_TRUE(InsertKey(std::string(1, c), composer_.get()));
+  }
+  EXPECT_TRUE(composer_->IsShiftAsciiInput());
+  EXPECT_EQ(composer_->GetPendingRomanInputLength(), 0);
+  composer_->SetInputMode(transliteration::HIRAGANA);
+  EXPECT_FALSE(composer_->IsShiftAsciiInput());
+  EXPECT_EQ(composer_->GetPendingRomanInputLength(), 0);
+  EXPECT_EQ(composer_->CreateComposerData().GetPendingRomanInputLength(), 0);
+  for (const char c : std::string("bGPT")) {
+    ASSERT_TRUE(InsertKey(std::string(1, c), composer_.get()));
+  }
+  ASSERT_TRUE(InsertKey("a", composer_.get()));  // Automatic return.
+  EXPECT_EQ(composer_->GetInputMode(), transliteration::HIRAGANA);
+  EXPECT_EQ(composer_->GetQueryForConversion(), "きょうGPTはなGPTきょう");
+  const Composer saved = *composer_;
+  auto spans = saved.GetShiftAsciiSpans();
+  ASSERT_EQ(spans.size(), 2);
+  EXPECT_EQ(spans[0].start, 3);
+  EXPECT_EQ(spans[0].key, "GPT");
+  EXPECT_EQ(spans[1].start, 8);
+  EXPECT_EQ(spans[1].value, "GPT");
+
+  composer_->MoveCursorTo(4);  // G|PT
+  EXPECT_TRUE(composer_->IsShiftAsciiInput());
+  composer_->Delete();
+  ASSERT_TRUE(InsertKey("x", composer_.get()));
+  EXPECT_EQ(composer_->GetStringForPreedit(), "きょうGxTはなGPTきょう");
+  composer_->Backspace();
+  composer_->DeleteRange(0, 3);
+  spans = composer_->GetShiftAsciiSpans();
+  ASSERT_EQ(spans.size(), 2);
+  EXPECT_EQ(spans[0].start, 0);
+  EXPECT_EQ(spans[0].value, "GT");
+  EXPECT_EQ(spans[1].start, 4);
+  EXPECT_EQ(saved.GetStringForPreedit(), "きょうGPTはなGPTきょう");
+  composer_->Reset();
+  EXPECT_FALSE(composer_->HasShiftAscii());
+  EXPECT_TRUE(saved.HasShiftAscii());
+}
+
+TEST_F(ComposerTest, ShiftAsciiSeparatesLiteralFromRomanRule) {
+  config_->set_use_live_conversion(true);
+  config_->set_shift_key_mode_switch(Config::ASCII_INPUT_MODE);
+  table_->AddRule("a", "あ", "");
+  table_->AddRule("n", "ん", "");
+  table_->AddRule("na", "な", "");
+  table_->AddRule("ga", "が", "");
+  ASSERT_TRUE(InsertKey("n", composer_.get()));
+  ASSERT_TRUE(InsertKey("G", composer_.get()));
+  EXPECT_EQ(composer_->GetQueryForConversion(), "んG");
+  EXPECT_EQ(composer_->GetStringForPreedit(), "んG");
+  composer_->Backspace();
+  ASSERT_TRUE(InsertKey("a", composer_.get()));
+  EXPECT_EQ(composer_->GetQueryForConversion(), "な");
+  EXPECT_FALSE(composer_->HasShiftAscii());
+  ASSERT_TRUE(InsertKey("G", composer_.get()));
+  ASSERT_TRUE(InsertKey("a", composer_.get()));
+  composer_->SetOutputMode(transliteration::FULL_ASCII);
+  auto spans = composer_->GetShiftAsciiSpans();
+  ASSERT_EQ(spans.size(), 1);
+  EXPECT_EQ(spans[0].start, 2);  // ｎａ
+  EXPECT_EQ(spans[0].key, "Ga");
+  EXPECT_EQ(spans[0].value, "Ｇａ");
+  composer_->MoveCursorTo(3);
+  composer_->Delete();
+  spans = composer_->GetShiftAsciiSpans();
+  ASSERT_EQ(spans.size(), 1);
+  EXPECT_EQ(spans[0].value, "Ｇ");
+}
+
+TEST_F(ComposerTest, ShiftAsciiDoesNotTagOtherModesOrLegacyBehavior) {
+  for (bool live : {false, true}) {
+    for (bool commit : {false, true}) {
+      config_->set_use_live_conversion(live);
+      config_->set_commit_live_conversion_on_shift_ascii_input(commit);
+      config_->set_shift_key_mode_switch(Config::ASCII_INPUT_MODE);
+      composer_->Reset();
+      composer_->SetInputMode(transliteration::HIRAGANA);
+      ASSERT_TRUE(InsertKey("A", composer_.get()));
+      EXPECT_EQ(composer_->HasShiftAscii(), live && !commit);
+      composer_->Reset();
+      composer_->SetInputMode(transliteration::HALF_ASCII);
+      ASSERT_TRUE(InsertKey("A", composer_.get()));
+      EXPECT_FALSE(composer_->HasShiftAscii());
+      composer_->Reset();
+      composer_->SetInputMode(transliteration::HIRAGANA);
+      composer_->SetTemporaryInputMode(transliteration::HALF_ASCII);
+      ASSERT_TRUE(InsertKey("A", composer_.get()));
+      EXPECT_FALSE(composer_->HasShiftAscii());
+    }
+  }
+}
+
+TEST_F(ComposerTest, ShiftAsciiCapsLockOverridesAutomaticEnglishSpelling) {
+  config_->set_use_live_conversion(true);
+  config_->set_shift_key_mode_switch(Config::ASCII_INPUT_MODE);
+  config_->set_enable_english_input_exceptions(true);
+  auto* entry = config_->add_english_input_exceptions();
+  entry->set_input("github");
+  entry->set_preferred("GitHub");
+  for (const char c : std::string("github")) {
+    commands::KeyEvent key;
+    key.set_key_code(c);
+    key.add_modifier_keys(commands::KeyEvent::CAPS);
+    ASSERT_TRUE(composer_->InsertCharacterKeyEvent(key));
+  }
+  EXPECT_TRUE(composer_->HasShiftAscii());
+  EXPECT_EQ(composer_->PreferredEnglishSurface(
+                composer_->GetStringForPreedit()),
+            "github");
+}
+
+TEST_F(ComposerTest, ShiftAsciiRangesStayAlignedAfterRepeatedEdits) {
+  config_->set_use_live_conversion(true);
+  config_->set_shift_key_mode_switch(Config::ASCII_INPUT_MODE);
+  table_->AddRule("a", "あ", "");
+  table_->AddRule("i", "い", "");
+  table_->AddRule("o", "お", "");
+  table_->AddRule("u", "う", "");
+  table_->AddRule("kyo", "きょ", "");
+  table_->AddRule("kya", "きゃ", "");
+  table_->AddRule("ku", "く", "");
+  table_->AddRule("ka", "か", "");
+  table_->AddRule("ga", "が", "");
+  table_->AddRule("na", "な", "");
+  table_->AddRule("n", "ん", "");
+  table_->AddRule("ha", "は", "");
+  table_->AddRule("ta", "た", "");
+  table_->AddRule("tt", "っ", "t");
+
+  // Use the fixed seed and generator output directly so the sequence is
+  // reproducible across standard-library implementations.
+  std::mt19937 random(1104);
+  constexpr absl::string_view keys = "abcdefghijknoatuyGaGPTRIKUY123@+.";
+  Composer& c = *composer_;
+  for (int run = 0; run < 500; ++run) {
+    c.Reset();
+    c.SetInputMode(transliteration::HIRAGANA);
+    for (int step = 0; step < 40; ++step) {
+      SCOPED_TRACE(run);
+      SCOPED_TRACE(step);
+      switch (random() % 25) {
+        case 0: c.MoveCursorLeft(); break;
+        case 1: c.MoveCursorRight(); break;
+        case 2:
+          c.MoveCursorTo(static_cast<uint32_t>(random() % (c.GetLength() + 1)));
+          break;
+        case 3: c.MoveCursorToEnd(); break;
+        case 4: c.SetInputMode(transliteration::HIRAGANA); break;
+        case 5: c.SetInputMode(transliteration::HALF_ASCII); break;
+        case 6: c.Backspace(); break;
+        case 7: c.Delete(); break;
+        case 8: c.DeleteRange(0, random() % 5); break;
+        case 9: c.SetOutputMode(transliteration::FULL_ASCII); break;
+        case 10: c.SetOutputMode(transliteration::HALF_ASCII); break;
+        default: {
+          commands::KeyEvent key;
+          key.set_key_code(keys[random() % keys.size()]);
+          ASSERT_TRUE(c.InsertCharacterKeyEvent(key));
+        }
+      }
+      const std::string key = c.GetQueryForConversion();
+      const std::string value = c.GetStringForPreedit();
+      ASSERT_LE(c.GetCursor(), c.GetLength());
+      ASSERT_EQ(c.GetLength(), Util::CharsLen(value));
+      const auto spans = c.GetShiftAsciiSpans();
+      ASSERT_EQ(c.HasShiftAscii(), !spans.empty());
+      size_t end = 0;
+      for (const auto& span : spans) {
+        ASSERT_GE(span.start, end);
+        const size_t length = Util::CharsLen(span.key);
+        end = span.start + length;
+        ASSERT_EQ(Util::Utf8SubString(key, span.start, length), span.key);
+        ASSERT_EQ(Util::Utf8SubString(value, span.start, length), span.value);
+      }
+      Composer copy = c;
+      copy.SetInputMode(transliteration::HIRAGANA);
+      ASSERT_EQ(copy.GetShiftAsciiSpans(), spans);
+      ASSERT_EQ(copy.GetQueryForConversion(), key);
+      ASSERT_EQ(copy.GetStringForPreedit(), value);
+      ASSERT_EQ(copy.GetCursor(), c.GetCursor());
+    }
   }
 }
 

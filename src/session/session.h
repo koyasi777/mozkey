@@ -376,6 +376,8 @@ class Session {
     std::shared_ptr<engine::MitsumeRanking> ranking;
     mitsume::Worker::Deadline live_limit{};
     bool edited = false;
+    // Time spent preparing the protected menu counts towards the live delay.
+    mitsume::Worker::Deadline mixed_start{};
   };
   std::shared_ptr<mitsume::Worker> mitsume_worker_;
   std::optional<PendingMitsume> pending_mitsume_;
@@ -402,6 +404,8 @@ class Session {
   void ScheduleMitsumePreview(uint32_t delay_ms);
   uint32_t NextLiveDelay(uint32_t delay_ms) const;
   void DiscardMitsume();
+  bool KeepMixedMitsume(const commands::Input& input,
+                        uint32_t previous_generation) const;
   void UpdateCompositionDirection(const commands::Context& context);
   void TakeMitsume(const commands::Input& input,
                    engine::ConversionPreferences* preferences,
@@ -658,6 +662,7 @@ class Session {
     // Do not compensate earlier accepted records if this append failed.
     bool feedback_acceptance_write_succeeded = false;
     bool mozc_history_learning_requested = false;
+    bool has_shift_literals = false;
 
     // Phase 2: generalized Mozc history may be applied at the same explicit
     // commit point as the Zenz acceptance. Each handle corresponds to one
@@ -710,6 +715,10 @@ class Session {
   std::unique_ptr<ZenzLiveCorrector> zenz_live_corrector_;
 
   struct LiveConversionUndoState {
+    // Store only the accepted, visible overlay. Never restore a worker ticket.
+    std::string corrected_value;
+    std::string corrected_context_class;
+    std::string corrected_left_context;
     LivePreeditPrefix previous_prefix;
     std::string pending_key;
     commands::Input pending_input;
@@ -782,6 +791,8 @@ class Session {
       absl::string_view reason);
 
   bool IsLiveCompositionConversion() const;
+  void OutputAfterModeChange(commands::Command* command);
+  bool StaleShiftAsciiCallback(const commands::Input& input) const;
   bool PrepareLiveCompositionTransliteration();
   bool FinishTransliteration(mozc::commands::Command* command, bool converted,
                              bool from_live_composition);
