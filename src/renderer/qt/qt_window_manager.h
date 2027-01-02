@@ -30,6 +30,8 @@
 #ifndef MOZC_RENDERER_QT_QT_WINDOW_MANAGER_H_
 #define MOZC_RENDERER_QT_QT_WINDOW_MANAGER_H_
 
+#include <string>
+
 #include <QtWidgets>
 
 #include <array>
@@ -38,8 +40,10 @@
 
 #include "base/coordinates.h"
 #include "client/client_interface.h"
+#include "protocol/config.pb.h"
 #include "protocol/renderer_command.pb.h"
 #include "protocol/renderer_style.pb.h"
+#include "renderer/qt/qt_candidate_placement.h"
 #include "renderer/renderer_style_handler.h"
 
 namespace mozc {
@@ -121,6 +125,19 @@ class QtRoundedClipEffect : public QGraphicsEffect {
   int radius_ = 0;
 };
 
+class QtStatusWindow;
+#if defined(__linux__) && !defined(__ANDROID__)
+class QtReadingWindow;
+struct QtReadingPlacement {
+  bool enabled = false;
+  bool fixed = false;
+  uint32_t x = 50;
+  uint32_t y = 50;
+  Point offset{0, 0};
+  uint32_t wrap = 90;
+};
+#endif
+
 class QtWindowManager {
  public:
   QtWindowManager();
@@ -131,10 +148,25 @@ class QtWindowManager {
   void Initialize();
   // Repaint an already visible window after the platform theme changes.
   void RefreshCurrentStyle();
+#if defined(__linux__) && !defined(__ANDROID__)
+  void SetConversionStatusStyle(
+      const config::Config::ConversionStatusIndicatorStyle& style) {
+    status_style_ = style;
+  }
+  void SetReadingPlacement(const config::Config& config) {
+    reading_placement_ = {
+        config.linux_ibus_ruby_window() && config.show_live_conversion_ruby_window(),
+        config.ruby_window_placement_mode() == config::Config::RUBY_WINDOW_FIXED_SCREEN,
+        config.ruby_window_fixed_x_percent(), config.ruby_window_fixed_y_percent(),
+        Point(config.ruby_window_fixed_offset_x(), config.ruby_window_fixed_offset_y()),
+        config.ruby_window_fixed_wrap_width_percent()};
+  }
+#endif
 
   void HideAllWindows();
   void ShowAllWindows();
-  void UpdateLayout(const commands::RendererCommand &command);
+  void UpdateLayout(const commands::RendererCommand &command,
+                    bool refresh_style = false);
   bool Activate();
   bool IsAvailable() const;
   bool ExecCommand(const commands::RendererCommand &command);
@@ -149,28 +181,30 @@ class QtWindowManager {
   // Judges whether infolist should be shown or not.
   bool ShouldShowInfolistWindow(const commands::RendererCommand &command);
 
-  // Updates candidate window size and location based on given command, and
-  // returns actual rectangle.
-  Rect UpdateCandidateWindow(const commands::RendererCommand &command);
-
-  // Updates infolist window size and location based on given command and
-  // candidate window rectangle.
+  // Both windows use the same logical caret and screen for each update.
+  Rect UpdateCandidateWindow(const commands::RendererCommand &command,
+                             const Rect &preedit, const Rect &monitor_rect,
+                             bool refill);
   void UpdateInfolistWindow(const commands::RendererCommand &command,
-                            const Rect &candidate_window_rect);
-
-  // Returns monitor rectangle for the specified point.
-  Rect GetMonitorRect(int x, int y);
-
-  Point GetWindowPosition(const commands::RendererCommand &command,
-                          const Size &win_size);
+                            const Rect &candidate_window_rect,
+                            const Rect &preedit, const Rect &monitor_rect,
+                            bool refresh_style);
 
   void OnClicked(int row, int column);
 
  private:
   void ApplyStyleToWidgets();
+  Size PopulateInfolist(const commands::InformationList& info, Size capacity);
+  void ShowInfolist(const commands::RendererCommand &command,
+                    const Rect &candidate_window_rect, const Rect &preedit,
+                    const Rect &monitor_rect, bool same_page);
 
   QTableWidget *candidates_ = nullptr;
   QTableWidget *infolist_ = nullptr;
+  QSize measured_capacity_;
+  QRect measured_area_;
+  qreal measured_dpr_ = 0;
+  int measured_dpi_ = 0;
   CandidateTableDelegate *candidate_delegate_ = nullptr;
   CandidatePageIndicator *page_indicator_ = nullptr;
   QtWindowShadow *candidate_shadow_ = nullptr;
@@ -178,10 +212,26 @@ class QtWindowManager {
   QtRoundedClipEffect *candidate_clip_ = nullptr;
   QtRoundedClipEffect *infolist_clip_ = nullptr;
 
+  // Keep natural sizes. Moving to a wider screen must restore elided cells
+  // without rebuilding the page or changing any candidate identifiers.
+  QtCandidateColumns natural_columns_{};
+  int natural_height_ = 0;
   RendererStyle style_;
   RendererStyleHandler::RendererStyleType active_style_type_ =
       RendererStyleHandler::RendererStyleType::kCandidate;
   commands::RendererCommand prev_command_;
+#if defined(__linux__) && !defined(__ANDROID__)
+  void OnInfolistTimeout();
+  QTimer infolist_timer_;
+  QtStatusWindow* status_ = nullptr;
+  QtReadingWindow* reading_ = nullptr;
+  QtReadingPlacement reading_placement_;
+  config::Config::ConversionStatusIndicatorStyle status_style_;
+  std::string pressed_page_;
+  int pressed_row_ = -1;
+  int wheel_delta_ = 0;
+  bool wheel_pixels_ = false;
+#endif
   client::SendCommandInterface *send_command_interface_ = nullptr;
 };
 

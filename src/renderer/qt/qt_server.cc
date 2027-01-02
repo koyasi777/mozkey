@@ -43,9 +43,7 @@
 
 #include "absl/log/log.h"
 #include "absl/strings/string_view.h"
-#include "base/system_util.h"
 #include "base/vlog.h"
-#include "ipc/named_event.h"
 #include "protocol/config.pb.h"
 #include "protocol/renderer_command.pb.h"
 #include "renderer/qt/qt_ipc_thread.h"
@@ -60,20 +58,6 @@ Q_DECLARE_METATYPE(std::string);
 
 namespace mozc {
 namespace renderer {
-
-namespace {
-constexpr char kServiceName[] = "renderer";
-
-std::string GetServiceName() {
-  std::string name = kServiceName;
-  const std::string desktop_name = SystemUtil::GetDesktopNameAsString();
-  if (!desktop_name.empty()) {
-    name += '.';
-    name += desktop_name;
-  }
-  return name;
-}
-}  // namespace
 
 QtServer::QtServer() {
 #ifndef NDEBUG
@@ -107,11 +91,6 @@ int QtServer::StartServer(int argc, char** argv) {
   qRegisterMetaType<std::string>("std::string");
   QApplication app(argc, argv);
 
-  // send "ready" event to the client
-  const std::string name = GetServiceName();
-  NamedEventNotifier notifier(name);
-  notifier.Notify();
-
   renderer_.Initialize();
   UpdateRendererAppearance();
 #if QT_VERSION >= QT_VERSION_CHECK(6, 5, 0)
@@ -123,6 +102,9 @@ int QtServer::StartServer(int argc, char** argv) {
                    });
 #endif  // QT_VERSION >= QT_VERSION_CHECK(6, 5, 0)
   connect(&ipc_thread_, &QtIpcThread::EmitUpdated, this, &QtServer::Update);
+  // An IPC startup failure must not leave an unreachable renderer running.
+  connect(&ipc_thread_, &QThread::finished, &app, &QCoreApplication::quit,
+          Qt::QueuedConnection);
   ipc_thread_.start();
   return app.exec();
 }
@@ -136,11 +118,16 @@ void QtServer::UpdateRendererAppearance() {
                      : SystemColorTheme::kLight;
 #endif  // QT_VERSION >= QT_VERSION_CHECK(6, 5, 0)
   UpdateRendererStyleFromConfig(system_theme);
+#if defined(__linux__) && !defined(__ANDROID__)
+  renderer_.SetConversionStatusStyle(
+      config::ConfigHandler::GetSharedConfig()->conversion_status_indicator_style());
+  renderer_.SetReadingPlacement(*config::ConfigHandler::GetSharedConfig());
+#endif
   last_appearance_check_ = std::chrono::steady_clock::now();
 }
 
 bool QtServer::ExecCommandInternal(const commands::RendererCommand& command) {
-  MOZC_VLOG(2) << command;
+  MOZC_VLOG(2) << "Qt renderer command type: " << command.type();
   // Configuration is written by a separate mozc_tool process. Refresh at most
   // once per second while renderer commands arrive, never on each keystroke.
   if (command.type() == commands::RendererCommand::UPDATE &&

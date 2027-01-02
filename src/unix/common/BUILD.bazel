@@ -1,0 +1,99 @@
+# Copyright 2026 Mozkey contributors.
+# SPDX-License-Identifier: BSD-3-Clause
+
+load("//:build_defs.bzl", "mozc_cc_library", "mozc_cc_test")
+
+package(default_visibility = ["//unix:__subpackages__"])
+
+mozc_cc_library(
+    name = "surrounding_text",
+    srcs = ["surrounding_text.cc"],
+    hdrs = ["surrounding_text.h"],
+    deps = [
+        "//base/strings:grapheme_boundary",
+        "//base/strings:unicode",
+        "//protocol:commands_cc_proto",
+        "@com_google_absl//absl/hash",
+    ],
+)
+
+mozc_cc_test(
+    name = "surrounding_text_test",
+    size = "small",
+    srcs = ["surrounding_text_test.cc"],
+    deps = [
+        ":surrounding_text",
+        "//protocol:commands_cc_proto",
+        "//testing:gunit_main",
+    ],
+)
+
+mozc_cc_library(
+    name = "japanese_break",
+    hdrs = ["japanese_break.h"],
+    visibility = [
+        "//renderer/qt:__pkg__",
+        "//unix:__subpackages__",
+    ],
+)
+
+mozc_cc_library(
+    name = "output_util",
+    srcs = [
+        "output_util.cc",
+        "usage_pages.cc",
+    ],
+    hdrs = [
+        "output_util.h",
+        "usage_pages.h",
+    ],
+    visibility = [
+        "//renderer/qt:__pkg__",
+        "//unix:__subpackages__",
+    ],
+    deps = [
+        ":japanese_break",
+        "//base/strings:grapheme_boundary",
+        "//base/strings:unicode",
+        "//protocol:candidate_window_cc_proto",
+        "//protocol:commands_cc_proto",
+        "//protocol:config_cc_proto",
+        "//renderer:conversion_status_indicator",
+    ],
+)
+
+mozc_cc_test(
+    name = "output_util_test",
+    size = "small",
+    srcs = ["output_util_test.cc"],
+    deps = [
+        ":output_util",
+        "//protocol:candidate_window_cc_proto",
+        "//protocol:commands_cc_proto",
+        "//protocol:config_cc_proto",
+        "//testing:gunit_main",
+    ],
+)
+
+mozc_cc_library(
+    name = "candidate_click",
+    srcs = ["candidate_click.cc"],
+    hdrs = ["candidate_click.h"],
+    target_compatible_with = ["@platforms//os:linux"],
+    visibility = [
+        "//renderer/qt:__pkg__",
+        "//unix/ibus:__pkg__",
+    ],
+)
+
+mozc_cc_test(
+    name = "candidate_click_test",
+    size = "small",
+    srcs = ["candidate_click_test.cc"],
+    linkstatic = True,
+    target_compatible_with = ["@platforms//os:linux"],
+    deps = [
+        ":candidate_click",
+        "//testing:gunit_main",
+    ],
+)

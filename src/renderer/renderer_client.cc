@@ -96,6 +96,31 @@ class RendererLauncher : public RendererLauncherInterface {
  public:
   RendererLauncher() = default;
 
+#if defined(__linux__) && !defined(__ANDROID__) && !defined(OS_CHROMEOS)
+  // Called only after an actual IPC disconnect on a request that needs the
+  // renderer. READY describes a previous launch, not a liveness guarantee.
+  // Bound starts even if the child signals readiness and immediately exits.
+  bool PrepareLaunchAfterDisconnect() ABSL_LOCKS_EXCLUDED(mu_) {
+    absl::MutexLock l(mu_);
+    if (renderer_status_ == RendererStatus::RENDERER_LAUNCHING ||
+        renderer_status_ == RendererStatus::RENDERER_FATAL) {
+      return false;
+    }
+    const absl::Time now = Clock::GetAbslTime();
+    if (now < launch_window_start_ ||
+        now - launch_window_start_ >= kRetryIntervalTime) {
+      launch_window_start_ = now;
+      launches_in_window_ = 0;
+    }
+    if (launches_in_window_ >= kMaxErrorTimes) {
+      return false;
+    }
+    ++launches_in_window_;
+    renderer_status_ = RendererStatus::RENDERER_UNKNOWN;
+    return true;
+  }
+#endif
+
   ~RendererLauncher() override {
     if (!launcher_.has_value()) {
       // StartRenderer has never been called.
@@ -192,9 +217,19 @@ class RendererLauncher : public RendererLauncherInterface {
     // ignore NOOP|SHUTDOWN
     if (command.type() == commands::RendererCommand::UPDATE) {
       absl::MutexLock l(mu_);
+#if defined(__linux__) && !defined(__ANDROID__) && !defined(OS_CHROMEOS)
+      // The Qt renderer can still be starting while composition changes or
+      // ends. UPDATE is a complete snapshot. Keep only the latest one, even
+      // when it hides the window. If startup completed while acquiring mu_,
+      // ExecCommand rechecks CanConnect() and sends the update directly.
+      if (renderer_status_ != RendererStatus::RENDERER_READY) {
+        pending_command_.emplace(command);
+      }
+#else
       if (!pending_command_.has_value()) {
         pending_command_ = command;
       }
+#endif
     }
   }
 
@@ -330,6 +365,10 @@ class RendererLauncher : public RendererLauncherInterface {
   std::atomic<size_t> error_times_ = 0;
   IPCClientFactoryInterface* ipc_client_factory_interface_ = nullptr;
   mutable absl::Mutex mu_;
+#if defined(__linux__) && !defined(__ANDROID__) && !defined(OS_CHROMEOS)
+  absl::Time launch_window_start_ ABSL_GUARDED_BY(mu_) = absl::UnixEpoch();
+  size_t launches_in_window_ ABSL_GUARDED_BY(mu_) = 0;
+#endif
   std::optional<commands::RendererCommand> pending_command_
       ABSL_GUARDED_BY(mu_);
   RendererStatus renderer_status_ ABSL_GUARDED_BY(mu_) =
@@ -448,6 +487,12 @@ bool RendererClient::ExecCommand(const commands::RendererCommand& command) {
                    << "renderer is not running";
       return true;
     }
+#if defined(__linux__) && !defined(__ANDROID__) && !defined(OS_CHROMEOS)
+    if (renderer_launcher == default_renderer_launcher_.get() &&
+        !default_renderer_launcher_->PrepareLaunchAfterDisconnect()) {
+      return false;
+    }
+#endif
     LOG(WARNING) << "cannot connect to renderer. restarting";
     renderer_launcher->SetPendingCommand(command);
     renderer_launcher->StartRenderer(name_, SystemUtil::GetRendererPath(),

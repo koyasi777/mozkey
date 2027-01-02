@@ -29,6 +29,20 @@
 
 #include "renderer/qt/qt_window_manager.h"
 
+#if defined(__linux__) && !defined(__ANDROID__)
+#include <QApplication>
+#include <QWheelEvent>
+
+#include <functional>
+#include <optional>
+
+#include "renderer/qt/qt_conversion_badge.h"
+#include "renderer/qt/qt_reading_layout.h"
+
+#include "unix/common/candidate_click.h"
+#include "unix/common/output_util.h"
+#endif
+
 #include <QPainterPath>
 #include <QGraphicsEffect>
 #include <QImage>
@@ -56,6 +70,7 @@
 #include "protocol/candidate_window.pb.h"
 #include "protocol/commands.pb.h"
 #include "renderer/qt/qt_candidate_footer.h"
+#include "renderer/qt/qt_candidate_placement.h"
 #include "renderer/renderer_style_handler.h"
 #include "renderer/window_util.h"
 #include "renderer/window_effect_util.h"
@@ -78,6 +93,29 @@ constexpr int kInfolistTextPadding = 20;
 constexpr int kHasInformationRole = Qt::UserRole;
 constexpr int kIsFocusedRole = Qt::UserRole + 1;
 constexpr int kIsFooterRole = Qt::UserRole + 2;
+
+#if defined(__linux__) && !defined(__ANDROID__)
+// QAbstractScrollArea otherwise scrolls the viewport independently of the
+// engine, even when both scrollbar widgets are hidden.
+class CandidateTable final : public QTableWidget {
+ public:
+  std::function<void(QWheelEvent*)> on_wheel;
+
+ protected:
+  void wheelEvent(QWheelEvent* event) override {
+    event->accept();
+    if (on_wheel) on_wheel(event);
+  }
+};
+#endif
+
+int GetFocusedRow(const commands::CandidateWindow& candidate_window) {
+  if (candidate_window.has_focused_index()) {
+    return candidate_window.focused_index() -
+           candidate_window.candidate(0).index();
+  }
+  return -1;  // No focused row
+}
 
 QString QStr(absl::string_view str) {
   return QString::fromUtf8(str.data(), str.size());
@@ -313,9 +351,11 @@ void CandidatePageIndicator::paintEvent(QPaintEvent* event) {
   painter.fillRect(rect(), track_);
   const int thumb_height = std::clamp(
       static_cast<int>((static_cast<double>(visible_) / total_) * height()),
-      3, height());
+      std::min(3, height()), height());
   const int range = std::max(1, total_ - visible_);
-  const int y = (height() - thumb_height) * std::min(first_, range) / range;
+  const int y = static_cast<int>(
+      static_cast<int64_t>(height() - thumb_height) * std::min(first_, range) /
+      range);
   painter.fillRect(0, y, width(), thumb_height, thumb_);
 }
 
@@ -325,15 +365,27 @@ QtWindowManager::QtWindowManager() {
 
 void QtWindowManager::OnClicked(int row, int column) {
   DLOG(INFO) << "OnClicked: (" << row << ", " << column << ")";
+  const auto& window = prev_command_.output().candidate_window();
+  if (row < 0 || row >= window.candidate_size() ||
+      !window.candidate(row).has_id()) {
+    return;
+  }
+#if defined(__linux__) && !defined(__ANDROID__)
+  const auto& info = prev_command_.application_info();
+  if (info.input_framework() == commands::RendererCommand::ApplicationInfo::IBus &&
+      info.has_linux_candidate_page()) {
+    if (candidates_->isVisible() && std::exchange(pressed_row_, -1) == row &&
+        pressed_page_ == info.linux_candidate_page()) {
+      unix_frontend::SendClick(info.process_id(), pressed_page_, row);
+    }
+    pressed_page_.clear();
+    return;
+  }
+#endif
   if (send_command_interface_ == nullptr) {
     return;
   }
-  if (row < 0 ||
-      row >= prev_command_.output().candidate_window().candidate_size()) {
-    return;
-  }
-  const int cand_id =
-      prev_command_.output().candidate_window().candidate(row).id();
+  const int cand_id = window.candidate(row).id();
   commands::SessionCommand command;
   command.set_type(commands::SessionCommand::SELECT_CANDIDATE);
   command.set_id(cand_id);
@@ -341,7 +393,176 @@ void QtWindowManager::OnClicked(int row, int column) {
   send_command_interface_->SendCommand(command, &output);
 }
 
+#if defined(__linux__) && !defined(__ANDROID__)
+// Uses the same resolved palette and geometry as the desktop renderers.
+// The IPC field is display-only. Do not use it for click routing or document
+// edits, nor put the reading in a window title or parse it as rich text.
+class QtReadingWindow final : public QWidget {
+ public:
+  QtReadingWindow()
+      : QWidget(nullptr, Qt::ToolTip | Qt::FramelessWindowHint |
+                             Qt::WindowStaysOnTopHint |
+                             Qt::WindowTransparentForInput |
+                             Qt::WindowDoesNotAcceptFocus) {
+    setObjectName(QStringLiteral("mozkeyLiveReading"));
+    setWindowTitle(QStringLiteral("Mozkey reading"));
+    setAttribute(Qt::WA_TranslucentBackground);
+    setAttribute(Qt::WA_ShowWithoutActivating);
+    setAttribute(Qt::WA_TransparentForMouseEvents);
+    setFocusPolicy(Qt::NoFocus);
+  }
+
+  void Retire() {
+    layout_ = {};
+    hide();
+  }
+
+  bool Present(const std::string& reading, const QtReadingPlacement& placement,
+               const Rect& preedit, const Rect& work, const Rect* candidate,
+               bool vertical, Rect* position) {
+    style_ = RendererStyleHandler::GetRubyWindowStyle();
+    if (!style_.enabled || work.Width() < 1 || work.Height() < 1) return false;
+    QFont face = font();
+    if (!style_.font_name.empty()) {
+      face.setFamily(QString::fromStdString(style_.font_name));
+    }
+    face.setPixelSize(std::clamp(qRound(14.0 * style_.size_percent / 100), 6, 96));
+    face.setWeight(static_cast<QFont::Weight>(style_.font_weight));
+    // Shared spacing values use a 144-dpi design baseline. Convert to
+    // logical pixels once. Qt applies the device scale when painting.
+    const auto spacing = [this](uint32_t value) {
+      return value ? std::max(1, qRound(value * style_.size_percent / 150.0)) : 0;
+    };
+    const int x = 1 + spacing(vertical ? style_.vertical_padding
+                                       : style_.horizontal_padding);
+    const int y = 1 + spacing(vertical ? style_.horizontal_padding
+                                       : style_.vertical_padding);
+    const int gap = spacing(style_.composition_gap);
+    const double fraction =
+        placement.fixed ? std::clamp(placement.wrap, 1u, 100u) / 100.0 : 1.0;
+    const int width = qRound(work.Width() * (vertical ? 1.0 : fraction)) - 2 * x;
+    const int height = qRound(work.Height() * (vertical ? fraction : 1.0)) - 2 * y;
+    if (width < 1 || height < 1) return false;
+    const QString text = QString::fromStdString(reading);
+    const QSize limit(width, height);
+    if (!(vertical ? layout_.LayoutVertical(text, face, limit)
+                   : layout_.LayoutHorizontal(text, face, limit))) {
+      return false;
+    }
+    const QSize ink = layout_.size();
+    const Size size(ink.width() + 2 * x, ink.height() + 2 * y);
+    bool placed = false;
+    if (placement.fixed) {
+      placed = WindowUtil::GetFixedRubyWindowRect(
+          work, size, placement.x, placement.y, placement.offset, position);
+      const auto intersects = [position](const Rect& other) {
+        return position->Left() < other.Right() && other.Left() < position->Right() &&
+               position->Top() < other.Bottom() && other.Top() < position->Bottom();
+      };
+      if (placed && (intersects(preedit) || (candidate && intersects(*candidate)))) {
+        placed = false;
+      }
+    }
+    if (!placed) {
+      placed = vertical
+          ? QtVerticalRubyPosition(
+                preedit, size, y, gap, work, candidate, position)
+          : WindowUtil::GetRubyWindowRect(
+                preedit, size, gap, work, candidate, position);
+    }
+    if (!placed) return false;
+    origin_ = QPoint(x, y);
+    setGeometry(position->Left(), position->Top(), size.width, size.height);
+    if (!isVisible()) show();
+    update();
+    return true;
+  }
+
+ private:
+  void paintEvent(QPaintEvent*) override {
+    QPainter p(this);
+    p.setRenderHint(QPainter::Antialiasing);
+    p.setOpacity(style_.opacity_percent / 100.0);
+    p.setPen(QColor::fromRgb(style_.border_color));
+    p.setBrush(QColor::fromRgb(style_.background_color));
+    const double radius = std::min<double>(
+        style_.corner_radius, std::min(width(), height()) * 0.5);
+    p.drawRoundedRect(QRectF(rect()).adjusted(.5, .5, -.5, -.5), radius, radius);
+    p.setPen(QColor::fromRgb(style_.text_color));
+    layout_.Paint(&p, origin_);
+  }
+
+  RendererStyleHandler::RubyWindowStyle style_;
+  QtReadingLayout layout_;
+  QPoint origin_;
+};
+
+class QtStatusWindow final : public QWidget {
+ public:
+  QtStatusWindow()
+      : QWidget(nullptr, Qt::ToolTip | Qt::FramelessWindowHint |
+                             Qt::WindowStaysOnTopHint |
+                             Qt::WindowTransparentForInput |
+                             Qt::WindowDoesNotAcceptFocus) {
+    setObjectName(QStringLiteral("mozkeyConversionStatus"));
+    setAttribute(Qt::WA_TranslucentBackground);
+    setAttribute(Qt::WA_ShowWithoutActivating);
+    setAttribute(Qt::WA_TransparentForMouseEvents);
+    setFocusPolicy(Qt::NoFocus);
+  }
+
+  void Present(const commands::RendererCommand& command,
+               const config::Config::ConversionStatusIndicatorStyle& style,
+               const Rect& preedit, const Rect& work, const Rect* obstacle,
+               const Rect* ruby) {
+    using Info = commands::RendererCommand::ApplicationInfo;
+    using Status = ConversionDisplayStatus;
+    const auto& info = command.application_info();
+    const auto state = info.linux_conversion_status();
+    Status status;
+    switch (state) {
+      case Info::BADGE_READING:
+      case Info::BADGE_READING_JA: status = Status::kReading; break;
+      case Info::BADGE_MOZC: status = Status::kMozc; break;
+      case Info::BADGE_AI_PENDING: status = Status::kZenzPending; break;
+      case Info::BADGE_AI: status = Status::kZenz; break;
+      default: return hide();
+    }
+    const bool vertical = info.composition_target().vertical_writing();
+    badge_.emplace(style, status, font(), vertical, state == Info::BADGE_READING_JA);
+    const QRect ink = badge_->bounds();
+    Rect position;
+    if (!PlaceConversionStatusIndicator(
+            preedit, ruby, obstacle, work, Size(ink.width(), ink.height()),
+            vertical, style, &position)) {
+      return hide();
+    }
+    setGeometry(position.Left(), position.Top(), position.Width(), position.Height());
+    if (!isVisible()) show();
+    update();
+  }
+
+ private:
+  void paintEvent(QPaintEvent*) override {
+    if (!badge_) return;
+    QPainter p(this);
+    p.translate(-badge_->bounds().topLeft());
+    badge_->Draw(p);
+  }
+
+  std::optional<QtConversionBadge> badge_;
+};
+#endif
+
 void QtWindowManager::Initialize() {
+#if defined(__linux__) && !defined(__ANDROID__)
+  infolist_timer_.setSingleShot(true);
+  infolist_timer_.setTimerType(Qt::PreciseTimer);
+  QObject::connect(&infolist_timer_, &QTimer::timeout,
+                   [this] { OnInfolistTimeout(); });
+  status_ = new QtStatusWindow;
+  reading_ = new QtReadingWindow;
+#endif
   const auto initialize_table = [](QTableWidget* table) {
     table->setWindowFlags(Qt::ToolTip | Qt::FramelessWindowHint |
                           Qt::WindowStaysOnTopHint);
@@ -350,6 +571,7 @@ void QtWindowManager::Initialize() {
     table->setAttribute(Qt::WA_NoSystemBackground);
     table->setSelectionMode(QTableWidget::NoSelection);
     table->setShowGrid(false);
+    table->setWordWrap(false);
 
     table->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
     table->horizontalHeader()->hide();
@@ -362,7 +584,61 @@ void QtWindowManager::Initialize() {
     table->verticalHeader()->setMinimumSectionSize(1);
   };
 
+#if defined(__linux__) && !defined(__ANDROID__)
+  auto* table = new CandidateTable();
+  table->on_wheel = [this](QWheelEvent* event) {
+    const auto& info = prev_command_.application_info();
+    const auto& page = prev_command_.output().candidate_window();
+    if (!candidates_->isVisible() || !info.has_linux_candidate_page() ||
+        event->buttons() || event->modifiers() || event->angleDelta().x() ||
+        event->pixelDelta().x() || event->phase() == Qt::ScrollMomentum ||
+        page.candidate_size() == 0) {
+      wheel_delta_ = 0;
+      return;
+    }
+    // A device may report both units. Keep existing detent semantics when
+    // an angle is supplied, and never add a pixel residual to an angle.
+    const bool pixels = event->angleDelta().isNull() && event->pixelDelta().y();
+    if (event->phase() == Qt::ScrollBegin ||
+        ((!event->angleDelta().isNull() || pixels) && pixels != wheel_pixels_)) {
+      wheel_delta_ = 0;
+    }
+    if (!event->angleDelta().isNull() || pixels) wheel_pixels_ = pixels;
+    const auto step = unix_frontend::AccumulateWheel(
+        pixels ? event->pixelDelta().y() : event->angleDelta().y(),
+        wheel_delta_, pixels ? candidates_->rowHeight(0) : 120);
+    if (event->phase() == Qt::ScrollEnd) wheel_delta_ = 0;
+    if (!step) return;
+    const bool backward = *step == unix_frontend::PageStep::kPrevious;
+    const uint32_t first = page.candidate(0).index();
+    const uint32_t last = page.candidate(page.candidate_size() - 1).index();
+    if (first > last || last >= page.size()) return;
+    // A page may be taller than the viewport even when it is the only
+    // page. Move the engine highlight through those rows, never scroll the
+    // widget away from what Enter will commit. Exclude the footer.
+    const int end = page.candidate_size() - 1;
+    const bool clipped = candidates_->rowViewportPosition(0) < 0 ||
+        candidates_->rowViewportPosition(end) + candidates_->rowHeight(end) >
+            candidates_->viewport()->height();
+    const int focus = GetFocusedRow(page);
+    if (clipped && end > 0 &&
+        (!page.has_focused_index() ||
+         (focus >= 0 && focus <= end && (backward ? focus > 0 : focus < end)))) {
+      using unix_frontend::PageStep;
+      unix_frontend::SendPageStep(info.process_id(), info.linux_candidate_page(),
+                                  backward ? PageStep::kPreviousRow
+                                           : PageStep::kNextRow);
+      return;
+    }
+    if (page.size() <= static_cast<uint32_t>(page.candidate_size()) ||
+        (backward ? first == 0 : last == page.size() - 1)) return;
+    unix_frontend::SendPageStep(info.process_id(), info.linux_candidate_page(),
+                                *step);
+  };
+  candidates_ = table;
+#else
   candidates_ = new QTableWidget();
+#endif
   initialize_table(candidates_);
   candidate_delegate_ = new CandidateTableDelegate(candidates_);
   candidates_->setItemDelegate(candidate_delegate_);
@@ -370,6 +646,13 @@ void QtWindowManager::Initialize() {
   candidate_clip_ = new QtRoundedClipEffect(candidates_);
   candidates_->setGraphicsEffect(candidate_clip_);
   candidate_shadow_ = new QtWindowShadow;
+#if defined(__linux__) && !defined(__ANDROID__)
+  QObject::connect(candidates_, &QTableWidget::cellPressed,
+                   [this](int row, int) {
+    pressed_row_ = QApplication::mouseButtons() == Qt::LeftButton ? row : -1;
+    pressed_page_ = prev_command_.application_info().linux_candidate_page();
+  });
+#endif
   QObject::connect(candidates_, &QTableWidget::cellClicked,
                    [&](int row, int col) { OnClicked(row, col); });
 
@@ -389,6 +672,7 @@ void QtWindowManager::Initialize() {
 
 void QtWindowManager::ApplyStyleToWidgets() {
   if (candidates_ == nullptr || infolist_ == nullptr) return;
+  measured_capacity_ = {};
   auto apply = [](QTableWidget* table, const QColor& background,
                   const QColor& foreground) {
     QPalette palette = table->palette();
@@ -444,20 +728,36 @@ void QtWindowManager::ApplyStyleToWidgets() {
 }
 
 void QtWindowManager::RefreshCurrentStyle() {
-  if (candidates_ == nullptr || !candidates_->isVisible() ||
-      !prev_command_.has_output()) {
-    return;
-  }
+  if (!candidates_) return;
+  bool visible = candidates_->isVisible();
+#if defined(__linux__) && !defined(__ANDROID__)
+  visible = visible || reading_->isVisible() || status_->isVisible();
+#endif
+  if (!visible) return;
+  // Refreshing appearance must not mint a new page, restart a dictionary
+  // delay or lose its scroll position. UpdateLayout may retire the command.
   const commands::RendererCommand last = prev_command_;
-  prev_command_.Clear();
-  UpdateLayout(last);
+  UpdateLayout(last, /*refresh_style=*/true);
 }
 
 void QtWindowManager::HideAllWindows() {
+#if defined(__linux__) && !defined(__ANDROID__)
+  infolist_timer_.stop();
+  status_->hide();
+  reading_->Retire();
+  pressed_row_ = -1;
+  pressed_page_.clear();
+  wheel_delta_ = 0;
+#endif
+  prev_command_ = commands::RendererCommand();
   candidates_->hide();
   infolist_->hide();
   candidate_shadow_->hide();
   infolist_shadow_->hide();
+  // A hidden QTableWidget keeps its items (including their user data).
+  // Retire the model along with its view when the input context leaves.
+  candidates_->setRowCount(0);
+  infolist_->setRowCount(0);
 }
 
 void QtWindowManager::ShowAllWindows() {
@@ -473,7 +773,7 @@ bool QtWindowManager::ShouldShowCandidateWindow(
     return false;
   }
 
-  DCHECK(command.has_output());
+  if (!command.has_output()) return false;
   const commands::Output& output = command.output();
 
   if (!output.has_candidate_window()) {
@@ -500,6 +800,12 @@ void GetDisplayString(const commands::CandidateWindow::Candidate& candidate,
   if (!candidate.has_value()) {
     return;
   }
+#if defined(__linux__) && !defined(__ANDROID__)
+  // IBus prepares the localized, visible-only renderer copy.
+  shortcut = candidate.annotation().shortcut();
+  value = unix_frontend::CandidateText(candidate);
+  description = candidate.annotation().description();
+#else
   value.assign(candidate.value());
 
   if (!candidate.has_annotation()) {
@@ -524,16 +830,11 @@ void GetDisplayString(const commands::CandidateWindow::Candidate& candidate,
   if (annotation.has_suffix()) {
     value.append(annotation.suffix());
   }
+#endif
 }
 
 Rect GetRect(const QRect& qrect) {
   return Rect(qrect.x(), qrect.y(), qrect.width(), qrect.height());
-}
-
-Rect GetRect(const commands::RendererCommand::Rectangle& prect) {
-  const int width = prect.right() - prect.left();
-  const int height = prect.bottom() - prect.top();
-  return Rect(prect.left(), prect.top(), width, height);
 }
 
 bool IsUpdated(const commands::RendererCommand& prev_command,
@@ -550,6 +851,10 @@ bool IsUpdated(const commands::RendererCommand& prev_command,
   if (prev_cands.candidate_size() != new_cands.candidate_size() ||
       prev_cands.size() != new_cands.size() ||
       prev_cands.category() != new_cands.category() ||
+      // A passive suggestion can become focused without a wire change to
+      // Footer. An index-only footer then needs its own non-selectable row.
+      GetQtCandidateFooter(prev_cands).visible !=
+          GetQtCandidateFooter(new_cands).visible ||
       prev_cands.footer().SerializeAsString() !=
           new_cands.footer().SerializeAsString()) {
     return true;
@@ -594,14 +899,6 @@ int GetInfolistWrappedHeight(const QTableWidgetItem& item, int text_width) {
   return std::max(metrics.height(), bounds.height()) + 2 * kMarginHeight;
 }
 
-int GetFocusedRow(const commands::CandidateWindow& candidate_window) {
-  if (candidate_window.has_focused_index()) {
-    return candidate_window.focused_index() -
-           candidate_window.candidate(0).index();
-  }
-  return -1;  // No focused row
-}
-
 void FillCandidateHighlight(const commands::CandidateWindow& candidate_window,
                             const int row, const RendererStyle& style,
                             QTableWidget* table) {
@@ -630,7 +927,7 @@ void FillCandidateHighlight(const commands::CandidateWindow& candidate_window,
 
   const QBrush background = QBrush(
       QColorFromRGBAColor(style.candidate_style().background_color()));
-  if (candidate_window.candidate(row).annotation().shortcut().empty()) {
+  if (table->item(row, 0)->text().isEmpty()) {
     table->item(row, 0)->setBackground(background);
   } else {
     table->item(row, 0)->setBackground(
@@ -641,8 +938,9 @@ void FillCandidateHighlight(const commands::CandidateWindow& candidate_window,
   }
 }
 
-void FillCandidateWindow(const commands::CandidateWindow& candidate_window,
-                         const RendererStyle& style, QTableWidget* table) {
+QtCandidateColumns FillCandidateWindow(
+    const commands::CandidateWindow& candidate_window,
+    const RendererStyle& style, QTableWidget* table, int* height_out) {
   const size_t cands_size = candidate_window.candidate_size();
   table->clearSpans();
   table->clear();
@@ -655,6 +953,7 @@ void FillCandidateWindow(const commands::CandidateWindow& candidate_window,
   int max_width0 = kColumn0Width;
   int max_width1 = 0;
   int max_width2 = 0;
+  int footer_width = 0;
   int total_height = 0;
 
   const QBrush shortcut_brush =
@@ -735,10 +1034,21 @@ void FillCandidateWindow(const commands::CandidateWindow& candidate_window,
     table->setSpan(cands_size, 2, 1, 2);
     const QFontMetrics footer_metrics(footer2->font());
     constexpr int kFooterIndexRightPadding = 5;
-    max_width2 = std::max(
-        max_width2,
-        std::max(0, footer_metrics.horizontalAdvance(footer2->text()) +
-                        kFooterIndexRightPadding - kColumn3Width));
+    // Focus can cross a decimal boundary or arrive after the label.
+    // Reserve the widest index once for this list, independent of focus.
+    if (candidate_window.footer().index_visible() && candidate_window.size()) {
+      int digit_width = 0;
+      for (char c = '0'; c <= '9'; ++c) {
+        digit_width = std::max(
+            digit_width, footer_metrics.horizontalAdvance(QChar::fromLatin1(c)));
+      }
+      const QString suffix = QStringLiteral("/") +
+                             QString::number(candidate_window.size());
+      const int index_width = footer_metrics.horizontalAdvance(suffix) +
+                              (static_cast<int>(suffix.size()) - 1) * digit_width;
+      footer_width = index_width + kFooterIndexRightPadding - kColumn3Width;
+      max_width2 = std::max(max_width2, footer_width);
+    }
     const int footer_height =
         std::max(GetItemHeight(*footer0), GetItemHeight(*footer2)) +
         style.footer_border_colors_size();
@@ -746,15 +1056,8 @@ void FillCandidateWindow(const commands::CandidateWindow& candidate_window,
     total_height += footer_height;
   }
 
-  // Resize
-  table->setColumnWidth(0, max_width0);
-  table->setColumnWidth(1, max_width1);
-  table->setColumnWidth(2, max_width2);
-  const int border = std::clamp(style.window_border(), 0, 4);
-  const int width = max_width0 + max_width1 + max_width2 + kColumn3Width +
-                    (candidate_window.size() > candidate_window.candidate_size()
-                         ? kPageIndicatorWidth : 0);
-  table->resize(width + 2 * border, total_height + 2 * border);
+  *height_out = total_height;
+  return {max_width0, max_width1, max_width2, footer_width};
 }
 
 class VirtualRect {
@@ -826,27 +1129,9 @@ class VirtualRect {
 };
 }  // namespace
 
-Point QtWindowManager::GetWindowPosition(
-    const commands::RendererCommand& command, const Size& win_size) {
-  const Rect native_preedit_rect = GetRect(command.preedit_rectangle());
-  // Qt6 applications use virtual coordinates. Since IBus uses the device-pixel
-  // native coordinate system, we need to translate a received rect to virtual.
-  const VirtualRect virtual_rect =
-      VirtualRect::FromNativeRect(native_preedit_rect);
-  const Rect preedit_rect = virtual_rect.GetRect();
-  const Point win_pos = Point(preedit_rect.Left(), preedit_rect.Bottom());
-  const Rect monitor_rect = virtual_rect.GetMonitorRect();
-  const Point offset_to_column1(kColumn0Width, 0);
-
-  const Rect adjusted_win_geometry =
-      WindowUtil::GetWindowRectForMainWindowFromTargetPointAndPreedit(
-          win_pos, preedit_rect, win_size, offset_to_column1, monitor_rect,
-          /* vertical */ false);  // Only support horizontal window yet.
-  return adjusted_win_geometry.origin;
-}
-
 Rect QtWindowManager::UpdateCandidateWindow(
-    const commands::RendererCommand& command) {
+    const commands::RendererCommand& command, const Rect& preedit,
+    const Rect& monitor_rect, bool refill) {
   const commands::CandidateWindow& candidate_window =
       command.output().candidate_window();
 
@@ -860,18 +1145,39 @@ Rect QtWindowManager::UpdateCandidateWindow(
     style_ = std::move(selected_style);
     active_style_type_ = kind;
     ApplyStyleToWidgets();
-    // A style change needs a full refill, not only a focused-row update.
-    prev_command_.Clear();
+    refill = true;
   }
 
-  if (IsUpdated(prev_command_, command)) {
-    FillCandidateWindow(candidate_window, style_, candidates_);
+  refill = refill || IsUpdated(prev_command_, command);
+  if (refill) {
+    natural_columns_ = FillCandidateWindow(candidate_window, style_,
+                                            candidates_, &natural_height_);
   } else {
     // Reset the previous focused highlight
     const int prev_focused =
         GetFocusedRow(prev_command_.output().candidate_window());
     FillCandidateHighlight(candidate_window, prev_focused, style_, candidates_);
   }
+
+  const QRect former = candidates_->geometry();
+  const int old_scroll = candidates_->verticalScrollBar()->value();
+  const int border = std::clamp(style_.window_border(), 0, 4);
+  const Size limit = QtCandidateCapacity(
+      preedit, monitor_rect,
+      command.application_info().composition_target().vertical_writing());
+  const bool clipped = limit.height > 0 && natural_height_ + 2 * border > limit.height;
+  const bool paged = candidate_window.size() > candidate_window.candidate_size();
+  const int chrome = 2 * border + kColumn3Width +
+                     (paged || clipped ? kPageIndicatorWidth : 0);
+  const auto columns = natural_columns_.Fit(
+      limit.width > 0 ? std::max(3, limit.width - chrome) : 0);
+  candidates_->setColumnWidth(0, columns.shortcut);
+  candidates_->setColumnWidth(1, columns.value);
+  candidates_->setColumnWidth(2, columns.description);
+  const int natural = natural_height_ + 2 * border;
+  const int height = limit.height > 0 ? std::min(natural, limit.height) : natural;
+  candidates_->resize(chrome + columns.shortcut + columns.value +
+                          columns.description, height);
 
   // Window shape and position must be recomputed even for focus-only updates.
   // The same candidate list can move when the text caret or monitor changes.
@@ -882,7 +1188,8 @@ Rect QtWindowManager::UpdateCandidateWindow(
   ApplyCandidateWindowShape(candidates_, candidate_clip_, corner_radius,
                             effects.opacity_percent);
   const Size win_size(candidates_->width(), candidates_->height());
-  const Point win_pos = GetWindowPosition(command, win_size);
+  const Point win_pos = QtCandidatePosition(
+      command, preedit, win_size, monitor_rect, columns.shortcut);
   candidates_->move(win_pos.x, win_pos.y);
 
   // Set the focused highlight
@@ -896,24 +1203,49 @@ Rect QtWindowManager::UpdateCandidateWindow(
     candidates_->item(candidates_->rowCount() - 1, 2)
         ->setText(QStr(footer.index));
   }
-  const int border = std::clamp(style_.window_border(), 0, 4);
+  candidate_shadow_->UpdateFor(candidates_, corner_radius, effects.shadow);
+  candidates_->show();
+  candidates_->raise();
+  // The engine owns selection. Never give a hidden scrollbar an independent
+  // wheel action, but keep the current row reachable when a large font or a
+  // tall page exceeds the work area.
+  const int focus = GetFocusedRow(candidate_window);
+  if (height < natural && focus >= 0 && focus < candidate_window.candidate_size()) {
+    candidates_->scrollToItem(candidates_->item(focus, 1));
+  } else if (old_scroll) {
+    candidates_->verticalScrollBar()->setValue(0);
+  }
+  // A large configured page can span several viewports. Report the actual
+  // candidate range after Qt has laid out and scrolled the rows. A footer
+  // only consumes track space to the extent that it is currently visible.
+  const int count = candidate_window.candidate_size();
+  const int viewport = candidates_->viewport()->height();
+  const int first = std::clamp(candidates_->rowAt(0), 0, count - 1);
+  const int bottom = candidates_->rowAt(std::max(0, viewport - 1));
+  const int last = bottom < 0 ? count - 1 : std::min(bottom, count - 1);
   const int footer_height =
-      footer.visible ? candidates_->rowHeight(candidates_->rowCount() - 1) : 0;
+      footer.visible ? std::clamp(viewport - candidates_->rowViewportPosition(count),
+                                  0, candidates_->rowHeight(count)) : 0;
   page_indicator_->setGeometry(
       candidates_->width() - border - kPageIndicatorWidth, border,
       kPageIndicatorWidth,
       std::max(0, candidates_->height() - 2 * border - footer_height));
   page_indicator_->Configure(
-      candidate_window.size(), candidate_window.candidate(0).index(),
-      candidate_window.candidate_size(),
-      QColorFromRGBAColor(style_.scrollbar_background_color()),
+      candidate_window.size(), candidate_window.candidate(first).index(),
+      last - first + 1, QColorFromRGBAColor(style_.scrollbar_background_color()),
       QColorFromRGBAColor(style_.scrollbar_indicator_color()));
   page_indicator_->raise();
-
-  candidate_shadow_->UpdateFor(candidates_, corner_radius, effects.shadow);
-  candidates_->show();
-  candidates_->raise();
-  prev_command_ = command;
+#if defined(__linux__) && !defined(__ANDROID__)
+  // Hit regions can move during a style change, even on the same page.
+  if (refill || former != candidates_->geometry() ||
+      old_scroll != candidates_->verticalScrollBar()->value() ||
+      prev_command_.application_info().linux_candidate_page() !=
+                    command.application_info().linux_candidate_page()) {
+    wheel_delta_ = 0;
+    pressed_row_ = -1;
+    pressed_page_.clear();
+  }
+#endif
   return GetRect(candidates_->geometry());
 }
 
@@ -925,6 +1257,9 @@ bool QtWindowManager::ShouldShowInfolistWindow(
 
   const commands::CandidateWindow& candidate_window =
       command.output().candidate_window();
+#if defined(__linux__) && !defined(__ANDROID__)
+  return unix_frontend::HasRenderableUsageList(candidate_window);
+#else
   if (candidate_window.candidate_size() <= 0) {
     return false;
   }
@@ -949,41 +1284,77 @@ bool QtWindowManager::ShouldShowInfolistWindow(
   }
 
   return true;
+#endif
 }
 
-Rect QtWindowManager::GetMonitorRect(int x, int y) {
-  QPoint point{x, y};
-  const QScreen* screen = QGuiApplication::screenAt(point);
-  if (screen == nullptr) {
-    // (x, y) does not belong to any screen. Fall back to the primary screen.
-    // TODO: Return the nearest monitor rect instead.
-    // c.f. GetWorkingAreaFromPointImpl in win32_renderer_util.cc.
-    return GetRect(QGuiApplication::primaryScreen()->availableGeometry());
+#if defined(__linux__) && !defined(__ANDROID__)
+// Read only the current page. A caret update can change the screen or the
+// available space during the delay. The timer owns no command or text.
+void QtWindowManager::OnInfolistTimeout() {
+  if (!candidates_->isVisible() || !ShouldShowCandidateWindow(prev_command_) ||
+      !ShouldShowInfolistWindow(prev_command_)) {
+    return;
   }
-
-  return GetRect(screen->availableGeometry());
+  const VirtualRect placement =
+      VirtualRect::FromNativeRect(QtNativePreeditRect(prev_command_));
+  ShowInfolist(prev_command_, GetRect(candidates_->geometry()),
+               placement.GetRect(), placement.GetMonitorRect(),
+               /*same_page=*/false);
+  if (infolist_->isVisible()) {
+    reading_->Retire();
+    status_->hide();
+  }
 }
+#endif
 
 void QtWindowManager::UpdateInfolistWindow(
     const commands::RendererCommand& command,
-    const Rect& candidate_window_rect) {
-  if (!ShouldShowInfolistWindow(command)) {
+    const Rect& candidate_window_rect, const Rect& preedit,
+    const Rect& monitor_rect, bool refresh_style) {
+  const bool show = ShouldShowInfolistWindow(command);
+#if defined(__linux__) && !defined(__ANDROID__)
+  const auto& ticket = command.application_info().linux_candidate_page();
+  const auto& window = command.output().candidate_window();
+  const auto& previous = prev_command_.output().candidate_window();
+  // Internal style refresh always replays the current command, including
+  // display-only sessions without click tickets. New client commands still
+  // require a matching ticket to retain the timer and scroll position.
+  const bool same = refresh_style ||
+      (!ticket.empty() &&
+       ticket == prev_command_.application_info().linux_candidate_page() &&
+       window.focused_index() == previous.focused_index() &&
+       window.usages().SerializeAsString() == previous.usages().SerializeAsString());
+  const uint32_t delay = window.usages().delay();
+  if (!show || delay == 0) {
+    infolist_timer_.stop();
+  } else if (!same || (!infolist_->isVisible() && !infolist_timer_.isActive())) {
+    infolist_timer_.start(static_cast<int>(
+        std::min<uint32_t>(delay, std::numeric_limits<int>::max())));
+  }
+  const bool ready = show && !infolist_timer_.isActive();
+#else
+  const bool ready = show;
+  const bool same = false;
+#endif
+  if (!ready) {
     infolist_->hide();
+    infolist_->setRowCount(0);
     infolist_shadow_->hide();
     return;
   }
+  if (refresh_style) measured_capacity_ = {};
+  ShowInfolist(command, candidate_window_rect, preedit, monitor_rect, same);
+}
 
+Size QtWindowManager::PopulateInfolist(const commands::InformationList& info,
+                                       Size capacity) {
   infolist_->clear();
 
-  const commands::InformationList& info =
-      command.output().candidate_window().usages();
   const size_t size = info.information_size();
 
   infolist_->setColumnCount(1);
   infolist_->setRowCount(size * 2 + 1);  // +1 is for the caption title.
 
-  const Rect monitor_rect = GetMonitorRect(candidate_window_rect.Right(),
-                                           candidate_window_rect.Top());
   const int border = std::clamp(style_.infolist_style().window_border(), 0, 4);
   int natural_width = kInfolistMinWidth;
 
@@ -1037,13 +1408,9 @@ void QtWindowManager::UpdateInfolistWindow(
     }
   }
 
-  // A narrow monitor may be smaller than the nominal minimum width.
-  const int max_screen_width =
-      std::max(1, monitor_rect.Width() - 2 * kInfolistScreenMargin);
-  const int width = std::min({std::max(kInfolistMinWidth, natural_width + 2 * border),
-                              kInfolistMaxWidth, max_screen_width});
-  const int max_screen_height =
-      std::max(1, monitor_rect.Height() - 2 * kInfolistScreenMargin);
+  const int width = std::min(
+      std::max(kInfolistMinWidth, natural_width + 2 * border), capacity.width);
+  const int max_screen_height = capacity.height;
 
   // A vertical scrollbar reduces the width available for text. Measure once
   // without it, then remeasure with the scrollbar if clipping is necessary.
@@ -1070,15 +1437,52 @@ void QtWindowManager::UpdateInfolistWindow(
   const int height = std::min(content_height, max_screen_height);
   infolist_->setColumnWidth(
       0, std::max(1, width - 2 * border - scrollbar_width));
-  const Size infolist_size(width, height);
-  const Rect infolist_rect = WindowUtil::GetWindowRectForInfolistWindow(
-      infolist_size, candidate_window_rect, monitor_rect);
+  return Size(width, height);
+}
+
+void QtWindowManager::ShowInfolist(
+    const commands::RendererCommand& command,
+    const Rect& candidate_window_rect, const Rect& preedit,
+    const Rect& monitor_rect, bool same_page) {
+  const bool keep_scroll = same_page && infolist_->isVisible();
+  const int scroll = infolist_->verticalScrollBar()->value();
+  // A narrow monitor may be smaller than the nominal minimum width.
+  Size capacity = QtInfolistCapacity(
+      preedit, candidate_window_rect, monitor_rect,
+      Size(std::max(1, monitor_rect.Width() - 2 * kInfolistScreenMargin),
+           std::max(1, monitor_rect.Height() - 2 * kInfolistScreenMargin)),
+      kInfolistMinWidth);
+  capacity.width = std::min(capacity.width, kInfolistMaxWidth);
+  const int border = std::clamp(style_.infolist_style().window_border(), 0, 4);
+  if (capacity.height < infolist_->fontMetrics().height() + 2 * border) {
+    infolist_->hide();
+    infolist_->setRowCount(0);
+    infolist_shadow_->hide();
+    return;
+  }
+
+  const auto& info = command.output().candidate_window().usages();
+  // Caret-only updates can reuse the current wrapped rows. Do not retain
+  // another copy of the text. Always recompute placement and shadow.
+  const QRect area(monitor_rect.Left(), monitor_rect.Top(),
+                   monitor_rect.Width(), monitor_rect.Height());
+  const QSize room(capacity.width, capacity.height);
+  Size infolist_size(infolist_->width(), infolist_->height());
+  if (!keep_scroll || room != measured_capacity_ || area != measured_area_ ||
+      measured_dpr_ != infolist_->devicePixelRatioF() ||
+      measured_dpi_ != infolist_->logicalDpiY()) {
+    infolist_size = PopulateInfolist(info, capacity);
+    measured_capacity_ = room;
+    measured_area_ = area;
+    measured_dpr_ = infolist_->devicePixelRatioF();
+    measured_dpi_ = infolist_->logicalDpiY();
+  }
+  const Rect infolist_rect = QtInfolistPosition(
+      command, preedit, candidate_window_rect, infolist_size, monitor_rect);
 
   infolist_->move(infolist_rect.Left(), infolist_rect.Top());
-  infolist_->resize(width, height);
-  // A new focused entry starts at the top; overflowing descriptions remain
-  // accessible through the standard table scrollbar.
-  infolist_->verticalScrollBar()->setValue(0);
+  infolist_->resize(infolist_size.width, infolist_size.height);
+  infolist_->verticalScrollBar()->setValue(keep_scroll ? scroll : 0);
   // The infolist currently inherits the candidate window effect; its palette
   // remains independent, as defined in RendererStyle::InfolistStyle.
   const auto effects =
@@ -1089,17 +1493,81 @@ void QtWindowManager::UpdateInfolistWindow(
                             effects.opacity_percent);
   infolist_shadow_->UpdateFor(infolist_, radius, effects.shadow);
   infolist_->show();
+#if defined(__linux__) && !defined(__ANDROID__)
+  if (!keep_scroll) {
+    // Start at the caption unless the focused headword would be offscreen.
+    const int title = 1 + 2 * info.focused_index();
+    if (infolist_->rowViewportPosition(title + 1) >=
+        infolist_->viewport()->height()) {
+      infolist_->scrollToItem(infolist_->item(title, 0),
+                              QAbstractItemView::PositionAtTop);
+    }
+  }
+#endif
   infolist_->raise();
 }
 
-void QtWindowManager::UpdateLayout(const commands::RendererCommand& command) {
-  if (!ShouldShowCandidateWindow(command)) {
-    HideAllWindows();
-    return;
+void QtWindowManager::UpdateLayout(const commands::RendererCommand& command,
+                                   bool refresh_style) {
+  const bool page = ShouldShowCandidateWindow(command);
+  bool decoration = false;
+#if defined(__linux__) && !defined(__ANDROID__)
+  const auto& info = command.application_info();
+  const bool eligible = command.visible() && command.has_preedit_rectangle() &&
+      info.input_framework() == commands::RendererCommand::ApplicationInfo::IBus &&
+      !ShouldHideConversionStatusForCandidate(command.output(), page);
+  const bool badge = eligible && info.has_linux_conversion_status();
+  const bool ruby = eligible && reading_placement_.enabled &&
+      !command.output().has_result() && !command.output().has_deletion_range() &&
+      !command.output().candidate_window().has_focused_index() &&
+      unix_frontend::IsPanelReading(info.linux_live_reading());
+  decoration = badge || ruby;
+#endif
+  if (!page) {
+    if (!decoration || candidates_->isVisible()) HideAllWindows();
+    if (!decoration) return;
   }
 
-  const Rect candidate_window_rect = UpdateCandidateWindow(command);
-  UpdateInfolistWindow(command, candidate_window_rect);
+  // IBus reports device pixels. The exclusive right edge of the candidate
+  // window can already be on a different screen with a different scale.
+  const VirtualRect placement =
+      VirtualRect::FromNativeRect(QtNativePreeditRect(command));
+  const Rect preedit = placement.GetRect();
+  const Rect work_area = placement.GetMonitorRect();
+  Rect candidate;
+  if (page) {
+    candidate = UpdateCandidateWindow(command, preedit, work_area, refresh_style);
+    UpdateInfolistWindow(command, candidate, preedit, work_area, refresh_style);
+  }
+#if defined(__linux__) && !defined(__ANDROID__)
+  // The toolkit may expose a zero-width insertion caret in a vertical
+  // field. Give that line one logical pixel only for decoration placement,
+  // after scaling. Keep the original rectangle for candidate positioning.
+  Rect anchor = preedit;
+  if (info.composition_target().vertical_writing() && anchor.Width() == 0 &&
+      anchor.Height() > 0) {
+    anchor.size.width = 1;
+  }
+  const Rect* obstacle = page ? &candidate : nullptr;
+  Rect bounds;
+  const bool shown = ruby && !infolist_->isVisible() &&
+      reading_->Present(info.linux_live_reading(), reading_placement_, anchor,
+                        work_area, obstacle,
+                        info.composition_target().vertical_writing(), &bounds);
+  if (!shown) reading_->Retire();
+  if (badge && !infolist_->isVisible()) {
+    status_->Present(command, status_style_, anchor, work_area,
+                     obstacle, shown ? &bounds : nullptr);
+  } else {
+    status_->hide();
+  }
+#endif
+  prev_command_ = command;
+#if defined(__linux__) && !defined(__ANDROID__)
+  if (!shown && info.has_linux_live_reading()) {
+    prev_command_.mutable_application_info()->clear_linux_live_reading();
+  }
+#endif
 }
 
 bool QtWindowManager::Activate() {

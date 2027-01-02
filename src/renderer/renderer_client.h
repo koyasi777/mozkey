@@ -44,6 +44,8 @@ namespace mozc {
 
 namespace renderer {
 
+class RendererLauncher;
+
 class RendererLauncherInterface {
  public:
   enum RendererErrorType { RENDERER_VERSION_MISMATCH, RENDERER_FATAL };
@@ -127,7 +129,7 @@ class RendererClient final : public RendererInterface {
   bool is_window_visible_;
   int version_mismatch_nums_;
   const std::string name_;
-  std::unique_ptr<RendererLauncherInterface> default_renderer_launcher_;
+  std::unique_ptr<RendererLauncher> default_renderer_launcher_;
 
   // Behavior overrides for testing
   IPCClientFactoryInterface* const
