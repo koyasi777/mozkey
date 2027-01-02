@@ -29,6 +29,12 @@
 
 #include "dictionary/user_dictionary_storage.h"
 
+#if defined(__linux__) && !defined(__ANDROID__) && !defined(OS_CHROMEOS)
+#include <sys/stat.h>
+
+#include <filesystem>
+#endif  // defined(__linux__) && !defined(__ANDROID__) && !defined(OS_CHROMEOS)
+
 #include <cstddef>
 #include <cstdint>
 #include <ios>
@@ -94,6 +100,46 @@ TEST_F(UserDictionaryStorageTest, LockTest) {
   EXPECT_NOT_OK(storage1.Save());
   EXPECT_OK(storage2.Save());
 }
+
+#if defined(__linux__) && !defined(__ANDROID__) && !defined(OS_CHROMEOS)
+TEST_F(UserDictionaryStorageTest, PrivateSaveAndReplace) {
+  const std::string path = GetUserDictionaryFile();
+  UserDictionaryStorage storage(path);
+  ASSERT_TRUE(storage.Lock());
+  ASSERT_OK(storage.CreateDictionary("非表示候補"));
+  ASSERT_OK(storage.Save());
+  struct stat st;
+  ASSERT_EQ(::stat(path.c_str(), &st), 0);
+  EXPECT_EQ(st.st_mode & 0777, 0600);
+
+  // Earlier versions could create 0644 files. Never copy the old mode.
+  ASSERT_EQ(::chmod(path.c_str(), 0644), 0);
+  ASSERT_OK(storage.CreateDictionary("追加"));
+  ASSERT_OK(storage.Save());
+  ASSERT_EQ(::stat(path.c_str(), &st), 0);
+  EXPECT_EQ(st.st_mode & 0777, 0600);
+  UserDictionaryStorage reader(path);
+  ASSERT_OK(reader.Load());
+  EXPECT_EQ(reader.GetProto().SerializeAsString(),
+            storage.GetProto().SerializeAsString());
+}
+
+TEST_F(UserDictionaryStorageTest, FailedReplaceCleansUpStagingFile) {
+  const std::filesystem::path dir =
+      std::filesystem::path(GetUserDictionaryFile()).parent_path() / "save";
+  ASSERT_TRUE(std::filesystem::create_directory(dir));
+  const auto target = dir / "test.db";
+  ASSERT_TRUE(std::filesystem::create_directory(target));
+  UserDictionaryStorage storage(target.string());
+  ASSERT_TRUE(storage.Lock());
+  EXPECT_NOT_OK(storage.Save());
+  EXPECT_TRUE(std::filesystem::is_directory(target));
+  EXPECT_TRUE(std::filesystem::is_empty(target));
+  for (const auto& entry : std::filesystem::directory_iterator(dir)) {
+    EXPECT_EQ(entry.path(), target);
+  }
+}
+#endif  // defined(__linux__) && !defined(__ANDROID__) && !defined(OS_CHROMEOS)
 
 TEST_F(UserDictionaryStorageTest, BasicOperationsTest) {
   UserDictionaryStorage storage(GetUserDictionaryFile());

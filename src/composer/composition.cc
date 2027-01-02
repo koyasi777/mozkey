@@ -29,6 +29,7 @@
 
 #include "composer/composition.h"
 
+#include <algorithm>
 #include <cstddef>
 #include <iterator>
 #include <memory>
@@ -43,6 +44,7 @@
 #include "absl/status/statusor.h"
 #include "absl/strings/str_cat.h"
 #include "absl/strings/string_view.h"
+#include "absl/types/span.h"
 #include "base/util.h"
 #include "base/vlog.h"
 #include "composer/char_chunk.h"
@@ -147,55 +149,43 @@ size_t Composition::DeleteAt(const size_t position) {
 }
 
 size_t Composition::ConvertPosition(
-    const size_t position_from,
-    Transliterators::Transliterator transliterator_from,
-    Transliterators::Transliterator transliterator_to) const {
-  // TODO(komatsu) This is a hacky way.
-  if (transliterator_from == transliterator_to) {
-    return position_from;
+    size_t position, Transliterators::Transliterator from,
+    Transliterators::Transliterator to) const {
+  ConvertPositions(absl::MakeSpan(&position, 1), from, to);
+  return position;
+}
+
+void Composition::ConvertPositions(absl::Span<size_t> positions,
+                                   Transliterators::Transliterator from,
+                                   Transliterators::Transliterator to) const {
+  if (positions.empty() || from == to) return;
+  if (chunks_.empty()) {
+    std::fill(positions.begin(), positions.end(), 0);
+    return;
   }
-
-  size_t inner_position_from;
-  auto chunk_it =
-      GetChunkAt(position_from, transliterator_from, &inner_position_from);
-
-  // No chunk was found, return 0 as a fallback.
-  if (chunk_it == chunks_.end()) {
-    return 0;
+  DCHECK(std::is_sorted(positions.begin(), positions.end()));
+  auto chunk = chunks_.begin();
+  size_t start = 0;
+  size_t target = 0;
+  size_t length = chunk->GetLength(from);
+  for (size_t& position : positions) {
+    // As in GetChunkAt, ties belong to the chunk on the left. Keep the
+    // final chunk even for positions past the end (including invisible input).
+    while (position - start > length && std::next(chunk) != chunks_.end()) {
+      start += length;
+      target += chunk->GetLength(to);
+      length = (++chunk)->GetLength(from);
+    }
+    const size_t inner = std::min(position - start, length);
+    if (inner == 0) {
+      position = target;
+      continue;
+    }
+    // Align chunk ends ("ka|" -> "か|"). Within a chunk, preserve the
+    // offset up to the shorter spelling ("ts|u" -> "つ|", "っ|と" -> "t|to").
+    const size_t width = chunk->GetLength(to);
+    position = target + (inner == length ? width : std::min(inner, width));
   }
-
-  const size_t chunk_length_from = chunk_it->GetLength(transliterator_from);
-
-  CHECK(inner_position_from <= chunk_length_from);
-
-  const size_t position_to = GetPosition(transliterator_to, chunk_it);
-
-  if (inner_position_from == 0) {
-    return position_to;
-  }
-
-  const size_t chunk_length_to = chunk_it->GetLength(transliterator_to);
-  if (inner_position_from == chunk_length_from) {
-    // If the inner_position_from is the end of the chunk (ex. "ka|"
-    // vs "か"), the converted position should be the end of the
-    // chunk too (ie. "か|").
-    return position_to + chunk_length_to;
-  }
-
-  if (inner_position_from > chunk_length_to) {
-    // When inner_position_from is greater than chunk_length_to
-    // (ex. "ts|u" vs "つ", inner_position_from is 2 and
-    // chunk_length_to is 1), the converted position should be the end
-    // of the chunk (ie. "つ|").
-    return position_to + chunk_length_to;
-  }
-
-  DCHECK(inner_position_from <= chunk_length_to);
-  // When inner_position_from is less than or equal to chunk_length_to
-  // (ex. "っ|と" vs "tto", inner_position_from is 1 and
-  // chunk_length_to is 2), the converted position is adjusted from
-  // the beginning of the chunk (ie. "t|to").
-  return position_to + inner_position_from;
 }
 
 size_t Composition::SetDisplayMode(

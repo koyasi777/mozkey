@@ -29,6 +29,7 @@
 
 #include "dictionary/system/codec.h"
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <string>
@@ -42,6 +43,7 @@
 #include "base/util.h"
 #include "base/vlog.h"
 #include "dictionary/dictionary_token.h"
+#include "dictionary/system/reverse_token.h"
 #include "dictionary/system/words_info.h"
 
 namespace mozc {
@@ -89,7 +91,7 @@ constexpr int kValueHiraganaOffset = 0x4b;
 constexpr int kValueKatakanaOffset = 0x9f;
 
 //// Cost encoding flag ////
-constexpr uint8_t kSmallCostFlag = 0x80;
+using internal::kSmallCostFlag;
 constexpr uint8_t kSmallCostMask = 0x7f;
 
 //// Flags for token ////
@@ -381,7 +383,7 @@ void EncodeValueInfo(const TokenInfo& token_info, uint8_t flags, uint8_t* dst,
   }
 }
 
-uint8_t ReadFlags(uint8_t val) {
+constexpr uint8_t ReadFlags(uint8_t val) {
   uint8_t ret = val;
   if (ret & kCrammedIDFlag) {
     ret &= kUpperFlagsMask;
@@ -483,6 +485,7 @@ void DecodeValueInfo(const uint8_t* ptr, uint8_t flags, TokenInfo* token_info,
   }
 }
 
+#ifdef GOOGLE_JAPANESE_INPUT_BUILD
 // Get value id only for reverse conversion
 void ReadValueInfo(const uint8_t* ptr, uint8_t flags, int* value_id,
                    int* offset) {
@@ -504,6 +507,7 @@ void ReadValueInfo(const uint8_t* ptr, uint8_t flags, int* value_id,
   }
 }
 
+#endif
 }  // namespace
 
 #ifdef GOOGLE_JAPANESE_INPUT_BUILD
@@ -740,33 +744,36 @@ bool SystemDictionaryCodec::DecodeToken(const uint8_t* ptr,
   }
 }
 
+// Generate the reverse reader from the format flags above. A packed ID
+// reuses the POS and value bits, so always use ReadFlags before testing them.
+constinit const std::array<internal::ReverseLayout, 256>
+    internal::kReverseLayouts = [] {
+      std::array<internal::ReverseLayout, 256> table = {};
+      for (size_t i = 0; i < table.size(); ++i) {
+        const uint8_t flags = ReadFlags(static_cast<uint8_t>(i));
+        auto& layout = table[i];
+        switch (flags & kPosTypeFlagMask) {
+          case kSameAsPrevPosFlag: layout.cost = 1; break;
+          case kFrequentPosFlag: layout.cost = 2; break;
+          case kMonoPosFlag: layout.cost = 3; break;
+          case kFullPosFlag: layout.cost = 4; break;
+        }
+        if ((flags & kValueTypeFlagMask) == kNormalValueFlag) {
+          layout.size = (flags & kCrammedIDFlag) ? 2 : 3;
+          layout.high = i & kUpperCrammedIDMask;
+        }
+        layout.more = !(flags & kLastTokenFlag);
+      }
+      return table;
+    }();
+
 bool SystemDictionaryCodec::ReadTokenForReverseLookup(const uint8_t* ptr,
                                                       int* value_id,
                                                       int* read_bytes) const {
   DCHECK(ptr);
   DCHECK(value_id);
   DCHECK(read_bytes);
-
-  const uint8_t flags = ReadFlags(ptr[0]);
-  int offset = 1;
-  // Read pos
-  const uint8_t pos_flag = (flags & kPosTypeFlagMask);
-  if (pos_flag == kFrequentPosFlag) {
-    offset += 1;
-  } else if (pos_flag == kMonoPosFlag) {
-    offset += 2;
-  } else if (pos_flag == kFullPosFlag) {
-    offset += 3;
-  }
-  // Read cost
-  if ((ptr[offset] & kSmallCostFlag)) {
-    offset += 1;
-  } else {
-    offset += 2;
-  }
-  ReadValueInfo(ptr, flags, value_id, &offset);
-  *read_bytes = offset;
-  return !(flags & kLastTokenFlag);
+  return internal::ReadReverseToken(ptr, value_id, read_bytes);
 }
 
 #endif  // GOOGLE_JAPANESE_INPUT_BUILD

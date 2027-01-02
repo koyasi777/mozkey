@@ -79,6 +79,61 @@ class TestInputIterator : public InputIteratorInterface {
 
 }  // namespace
 
+TEST(UserDictionaryImporter, Utf8SignatureBelongsToFileNotReading) {
+  StringTextLineIterator lines(
+      "\uFEFFきょうと\t京都\t名詞\t\tmozkey:context\r\n"
+      "きょうと\t京都\t名詞\t\tmozkey:context\n"
+      "おおさか\t大阪\t名詞\t\uFEFF印\r");
+  UserDictionary dic;
+  ASSERT_OK(ImportFromTextLineIterator(IME_AUTO_DETECT, &lines, &dic));
+  ASSERT_EQ(dic.entries_size(), 2);
+  EXPECT_EQ(dic.entries(0).key(), "きょうと");
+  EXPECT_TRUE(dic.entries(0).contextual());
+  EXPECT_EQ(dic.entries(1).comment(), "\uFEFF印");
+}
+
+TEST(UserDictionaryImporter, DetectSignedHeaderAfterEmptyLines) {
+  const std::string data =
+      "\uFEFF\r\n\r\n# Gboard Dictionary Version:1\n"
+      "はし\t橋\tja-JP\nあめ\t雨\t\n";
+  StringTextLineIterator lines(data);
+  UserDictionary dic;
+  ASSERT_OK(ImportFromTextLineIterator(IME_AUTO_DETECT, &lines, &dic));
+  ASSERT_EQ(dic.entries_size(), 2);
+  EXPECT_EQ(dic.entries(0).locale(), "ja-JP");
+  EXPECT_EQ(dic.entries(1).locale(), "");
+  EXPECT_EQ(GuessIMEType("\uFEFF!Microsoft IME Dictionary Tool"), MSIME);
+  EXPECT_EQ(GuessIMEType("\uFEFF!!ATOK_TANGO_TEXT_HEADER"), ATOK);
+  EXPECT_EQ(GuessIMEType("\uFEFF\"あめ\",\"飴\",\"名詞\""), KOTOERI);
+}
+
+TEST(UserDictionaryImporter, SignatureStrippedOnlyAtPhysicalStart) {
+  StringTextLineIterator lines("\uFEFF# comment\n\uFEFFよみ\t読み\t名詞");
+  TextInputIterator input(IME_AUTO_DETECT, &lines);
+  RawEntry entry;
+  ASSERT_TRUE(input.Next(&entry));
+  EXPECT_EQ(entry.key, "\uFEFFよみ");
+  EXPECT_EQ(entry.value, "読み");
+}
+
+TEST(UserDictionaryImporter, LongExtensionTailCannotHideReservedMarker) {
+  RawEntry entry;
+  const std::string base = "はし\t橋\t名詞\t注釈";
+  ASSERT_TRUE(ParseTextColumns(MOZC, base + "\tmozkey:context", &entry));
+  EXPECT_TRUE(entry.contextual);
+  const std::string many = base + std::string(100000, '\t');
+  ASSERT_TRUE(ParseTextColumns(MOZC, many, &entry));
+  EXPECT_FALSE(entry.contextual);
+  EXPECT_EQ(entry.pos, "名詞");
+  EXPECT_EQ(entry.comment, "注釈");
+  ASSERT_TRUE(ParseTextColumns(MOZC, many + "mozkey:context", &entry));
+  EXPECT_FALSE(entry.contextual);
+  EXPECT_TRUE(entry.pos.empty());
+  ASSERT_TRUE(ParseTextColumns(MSIME, many + "mozkey:context", &entry));
+  EXPECT_EQ(entry.pos, "名詞");
+  EXPECT_FALSE(entry.contextual);
+}
+
 TEST(UserDictionaryImporter, LexiconContextMarkerIsLocalAndExplicit) {
   StringTextLineIterator iter(
       "はし\t橋\t名詞\t\tmozkey:context\n"

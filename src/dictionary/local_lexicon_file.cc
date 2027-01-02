@@ -28,6 +28,15 @@
 #include <sys/mount.h>
 #include <sys/resource.h>
 #include <vector>
+#elif defined(__linux__) && !defined(__ANDROID__) && !defined(OS_CHROMEOS)
+#include <fcntl.h>
+#include <linux/magic.h>
+#include <sys/auxv.h>
+#include <sys/stat.h>
+#include <sys/vfs.h>
+#include <unistd.h>
+
+#include <cerrno>
 #endif
 
 namespace mozc::dictionary {
@@ -289,15 +298,203 @@ class LexiconHandle final {
  public:
   bool retry() const { return false; }
 };
+#elif defined(__linux__) && !defined(__ANDROID__) && !defined(OS_CHROMEOS)
+// Open exactly one component relative to its verified parent. An O_PATH
+// descriptor does not activate a device or wait for a FIFO writer. Never
+// issue a filesystem stat or descend on an unknown mount.
+class LexiconFd final {
+ public:
+  explicit LexiconFd(int fd = -1) : fd_(fd) {}
+  LexiconFd(const LexiconFd&) = delete;
+  LexiconFd& operator=(const LexiconFd&) = delete;
+  ~LexiconFd() { Reset(-1); }
+  int get() const { return fd_; }
+  void Reset(int fd) {
+    if (fd_ >= 0) ::close(fd_);
+    fd_ = fd;
+  }
+ private:
+  int fd_;
+};
+
+ssize_t ReadChunk(int fd, char* data, size_t size) {
+  ssize_t n;
+  do {
+    n = ::read(fd, data, size);
+  } while (n < 0 && errno == EINTR);
+  return n;
+}
+
+// Read mount IDs from the kernel's descriptor metadata. fstatfs on a
+// network filesystem could itself issue a remote request. Look up only
+// the type in this thread's mount namespace, while the mount is pinned.
+// Unknown, detached, stacked and userspace filesystems fail closed.
+bool LocalMount(int proc, int fd, std::string& parent_id) {
+  constexpr int flags = O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK;
+  const std::string info_name = "fdinfo/" + std::to_string(fd);
+  LexiconFd info(::openat(proc, info_name.c_str(), flags));
+  if (info.get() < 0) return false;
+  char block[4096];
+  const ssize_t n = ReadChunk(info.get(), block, sizeof(block));
+  if (n <= 0) return false;
+  std::string_view fields(block, static_cast<size_t>(n));
+  constexpr std::string_view tag = "\nmnt_id:\t";
+  const size_t pos = fields.find(tag);
+  if (pos == fields.npos) return false;
+  fields.remove_prefix(pos + tag.size());
+  const size_t end = fields.find('\n');
+  if (end == fields.npos || !end || end > 20) return false;
+  // Keep a copy before reusing block for mountinfo.
+  const std::string id(fields.substr(0, end));
+  if (id.find_first_not_of("0123456789") != id.npos) return false;
+  if (id == parent_id) return true;
+
+  LexiconFd mounts(::openat(proc, "mountinfo", flags));
+  if (mounts.get() < 0) return false;
+  std::string chunk;
+  constexpr size_t kLimit = 4 * 1024 * 1024;
+  for (size_t total = 0; total < kLimit;) {
+    const ssize_t count = ReadChunk(mounts.get(), block, sizeof(block));
+    if (count <= 0) return false;
+    total += static_cast<size_t>(count);
+    chunk.append(block, static_cast<size_t>(count));
+    std::string_view rows(chunk);
+    for (;;) {
+      const size_t next = rows.find('\n');
+      if (next == rows.npos) break;
+      std::string_view row = rows.substr(0, next);
+      rows.remove_prefix(next + 1);
+      if (row.substr(0, row.find(' ')) != id) continue;
+      const size_t separator = row.find(" - ");
+      if (separator == row.npos) return false;
+      row.remove_prefix(separator + 3);
+      const std::string_view type = row.substr(0, row.find(' '));
+      if (type != "ext4" && type != "ext3" && type != "ext2" &&
+          type != "btrfs" && type != "xfs" && type != "f2fs" &&
+          type != "tmpfs" && type != "ramfs" && type != "zfs" &&
+          type != "bcachefs") return false;
+      parent_id.assign(id);
+      return true;
+    }
+    chunk.erase(0, chunk.size() - rows.size());
+  }
+  return false;
+}
+
+bool SafeLexiconDirectory(const struct stat& st, bool direct_parent) {
+  if (!S_ISDIR(st.st_mode)) return false;
+  if (direct_parent) {
+    return st.st_uid == ::geteuid() && !(st.st_mode & 0022);
+  }
+  // A trusted sticky ancestor such as /tmp cannot have an existing
+  // user-owned child exchanged by a different unprivileged user.
+  return (st.st_uid == 0 || st.st_uid == ::geteuid()) &&
+         (!(st.st_mode & 0022) || (st.st_mode & S_ISVTX));
+}
+
+bool SafeLexiconFile(const struct stat& st) {
+  return S_ISREG(st.st_mode) && st.st_nlink == 1 &&
+         st.st_uid == ::geteuid() && (st.st_mode & S_IRUSR) &&
+         !(st.st_mode & (0022 | S_ISUID | S_ISGID)) && st.st_size >= 0;
+}
+
+class LexiconHandle final {
+ public:
+  bool Open(const std::string& profile, const std::string& leaf) {
+    if (::geteuid() == 0 || ::getuid() != ::geteuid() ||
+        ::getgid() != ::getegid() || ::getauxval(AT_SECURE) ||
+        !profile.starts_with('/') || profile.size() + 1 + leaf.size() > 4096 ||
+        std::any_of(profile.begin(), profile.end(), [](unsigned char c) {
+          return c < 0x20 || c == 0x7f;
+        })) return false;
+
+    // The only kernel links followed are fixed /proc/thread-self and
+    // fd/<our pinned descriptor>. No caller-controlled path is resolved
+    // through procfs. No fallback to a pathname open.
+    LexiconFd proc(::open("/proc/thread-self", O_PATH | O_CLOEXEC | O_DIRECTORY));
+    struct statfs fs{};
+    if (proc.get() < 0 || ::fstatfs(proc.get(), &fs) ||
+        fs.f_type != PROC_SUPER_MAGIC) return false;
+    constexpr int flags = O_PATH | O_CLOEXEC | O_NOFOLLOW;
+    LexiconFd entry(::open("/", flags | O_DIRECTORY));
+    std::string mount;
+    struct stat st{};
+    if (entry.get() < 0 || !LocalMount(proc.get(), entry.get(), mount) ||
+        ::fstat(entry.get(), &st) || !SafeLexiconDirectory(st, false))
+      return false;
+
+    const std::string path = profile + "/" + leaf;
+    size_t start = 1;
+    for (;;) {
+      const size_t end = path.find('/', start);
+      const std::string component = path.substr(start, end - start);
+      if (component.empty() || component == "." || component == "..")
+        return false;
+      entry.Reset(::openat(entry.get(), component.c_str(),
+                           flags | (end == path.npos ? 0 : O_DIRECTORY)));
+      if (entry.get() < 0 || !LocalMount(proc.get(), entry.get(), mount) ||
+          ::fstat(entry.get(), &st)) return false;
+      if (end == path.npos) break;
+      if (!SafeLexiconDirectory(st, end == profile.size())) return false;
+      start = end + 1;
+    }
+    if (!SafeLexiconFile(st)) return false;
+    const std::string name = "fd/" + std::to_string(entry.get());
+    file_.Reset(::openat(proc.get(), name.c_str(),
+                         O_RDONLY | O_CLOEXEC | O_NONBLOCK | O_NOCTTY));
+    struct stat opened{};
+    return file_.get() >= 0 && ::fstat(file_.get(), &opened) == 0 &&
+           opened.st_dev == st.st_dev && opened.st_ino == st.st_ino &&
+           SafeLexiconFile(opened);
+  }
+
+  bool Inspect(File::Stamp& stamp) const {
+    struct stat st{};
+    if (::fstat(file_.get(), &st) || !SafeLexiconFile(st)) return false;
+    stamp = {static_cast<uint64_t>(st.st_size),
+             static_cast<uint64_t>(st.st_dev),
+             static_cast<uint64_t>(st.st_ino),
+             static_cast<uint64_t>(st.st_mtim.tv_sec),
+             static_cast<uint64_t>(st.st_mtim.tv_nsec),
+             static_cast<uint64_t>(st.st_ctim.tv_sec) * 1000000000ULL +
+                 static_cast<uint64_t>(st.st_ctim.tv_nsec)};
+    return true;
+  }
+
+  bool Read(std::string& data) const {
+    size_t done = 0;
+    while (done < data.size()) {
+      const ssize_t n = ReadChunk(file_.get(), data.data() + done, data.size() - done);
+      if (n <= 0) return false;
+      done += static_cast<size_t>(n);
+    }
+    char extra;
+    return ReadChunk(file_.get(), &extra, 1) == 0;
+  }
+
+  bool retry() const { return false; }
+
+ private:
+  LexiconFd file_;
+};
 #endif
 }  // namespace
 
 static LocalLexiconFile ReadChecked(const std::string& profile,
                                      const std::string& leaf,
                                      const LocalLexiconFile::Stamp* previous,
-                                     size_t max_bytes = LexiconTsv::kMaxBytes,
-                                     bool inspect_only = false) {
-#if defined(_WIN32) || defined(__APPLE__)
+                                     DictionaryFileUse use = DictionaryFileUse::kLink) {
+#if defined(_WIN32) || defined(__APPLE__) || \
+    (defined(__linux__) && !defined(__ANDROID__) && !defined(OS_CHROMEOS))
+  const bool inspect_only = use == DictionaryFileUse::kCandidateProbe ||
+                            use == DictionaryFileUse::kEnglishProbe;
+  const bool english = use == DictionaryFileUse::kEnglishProbe ||
+                       use == DictionaryFileUse::kEnglish;
+  size_t max_bytes = LexiconTsv::kMaxBytes;
+  if (use == DictionaryFileUse::kImport) max_bytes = kMaxRestoreBytes;
+  if (use == DictionaryFileUse::kCandidate ||
+      use == DictionaryFileUse::kCandidateProbe) max_bytes = kMaxCandidateBytes;
+  if (english) max_bytes = kMaxEnglishFileBytes;
   if (profile.empty() || leaf.empty() || profile.size() > 4096 ||
       profile.find('\0') != profile.npos) return {};
 #ifdef __APPLE__
@@ -360,12 +557,15 @@ LocalLexiconFile ReadLocalLexicon(const std::string& profile,
 LocalLexiconFile ReadDictionaryFile(const std::string& source,
                                     const LocalLexiconFile::Stamp* previous,
                                     DictionaryFileUse use) {
-  const bool inspect = use == DictionaryFileUse::kCandidateProbe;
-  const bool candidate = inspect || use == DictionaryFileUse::kCandidate;
 #ifdef _WIN32
-  // Existing candidate registrations made via Qt use forward slashes.
+  // Registrations made via Qt use forward slashes.
+  const bool qt_path = use == DictionaryFileUse::kCandidateProbe ||
+                       use == DictionaryFileUse::kCandidate ||
+                       use == DictionaryFileUse::kEnglishProbe ||
+                       use == DictionaryFileUse::kEnglish;
   std::string native;
-  if (candidate && source.size() <= 4096 && source.find('/') != source.npos) {
+  if (qt_path && source.size() <= 4096 &&
+      source.find('/') != source.npos) {
     native = source;
     std::replace(native.begin(), native.end(), '/', '\\');
   }
@@ -390,10 +590,7 @@ LocalLexiconFile ReadDictionaryFile(const std::string& source,
   const auto name = path.substr(sep + 1);
   if (name.empty() || name == "." || name == ".." ||
       name.find_first_of("*?\"<>|") != name.npos) return {};
-  size_t limit = LexiconTsv::kMaxBytes;
-  if (use == DictionaryFileUse::kImport) limit = kMaxRestoreBytes;
-  if (candidate) limit = kMaxCandidateBytes;
-  return ReadChecked(folder, name, previous, limit, inspect);
+  return ReadChecked(folder, name, previous, use);
 }
 
 }  // namespace mozc::dictionary

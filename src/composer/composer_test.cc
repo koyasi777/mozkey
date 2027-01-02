@@ -421,6 +421,41 @@ TEST_F(ComposerTest, GetTransliterations) {
   EXPECT_EQ(transliterations[transliteration::FULL_ASCII], "’”｀");
 }
 
+TEST_F(ComposerTest, SegmentTransliterationsAgreeWithEveryIndividualSlice) {
+  table_->AddRule("ka", "か", "");
+  table_->AddRule("gi", "ぎ", "");
+  table_->AddRule("kya", "きゃ", "");
+  table_->AddRule("tt", "っ", "t");
+  table_->AddRule("ta", "た", "");
+  table_->AddRule("n", "ん", "");
+  table_->AddRule("na", "な", "");
+  const auto check = [this]() {
+    const auto snapshot = composer_->CreateComposerData();
+    EXPECT_TRUE(snapshot.GetSegmentTransliterations({}).empty());
+    for (size_t split = 0; split <= snapshot.GetLength() + 1; ++split) {
+      const std::vector<size_t> lengths = {0, split, 1, 0, 2, 999, 1};
+      const auto rows = snapshot.GetSegmentTransliterations(lengths);
+      ASSERT_EQ(rows.size(), lengths.size());
+      size_t start = 0;
+      for (size_t i = 0; i < lengths.size(); ++i) {
+        transliteration::Transliterations expected;
+        snapshot.GetSubTransliterations(start, lengths[i], &expected);
+        EXPECT_EQ(rows[i], expected) << "split " << split << " row " << i;
+        start += lengths[i];
+      }
+    }
+  };
+  check();
+  composer_->InsertCharacter("kagikyattan");
+  check();
+  composer_->Reset();
+  composer_->InsertCharacter("abCdEFT");
+  check();
+  composer_->Reset();
+  ASSERT_TRUE(composer_->InsertCharacterPreedit("がぱっきゃＡb𠮷が"));
+  check();
+}
+
 TEST_F(ComposerTest, GetSubTransliterations) {
   table_->AddRule("ka", "か", "");
   table_->AddRule("n", "ん", "");
@@ -2980,6 +3015,19 @@ TEST_F(ComposerTest, 12KeysAsciiGetQueryForPrediction) {
   EXPECT_EQ(composer_->GetStringForPreedit(), "a");
   EXPECT_EQ(composer_->GetQueryForConversion(), "a");
   EXPECT_EQ(composer_->GetQueryForPrediction(), "a");
+}
+
+TEST_F(ComposerTest, IncompletePreeditInsertionIsReported) {
+  composer_->set_max_length(2);
+  ASSERT_TRUE(composer_->InsertCharacterPreedit("あ𠮷"));
+  EXPECT_FALSE(composer_->InsertCharacterPreedit("い"));
+  EXPECT_EQ(composer_->GetLength(), 2);
+  composer_->Reset();
+  EXPECT_FALSE(composer_->InsertCharacterPreedit("あ𠮷い"));
+  EXPECT_EQ(composer_->GetLength(), 2);
+  composer_->Reset();
+  EXPECT_FALSE(composer_->InsertCharacterPreedit("あ\x80"));
+  EXPECT_TRUE(composer_->Empty());
 }
 
 TEST_F(ComposerTest, InsertCharacterPreedit) {

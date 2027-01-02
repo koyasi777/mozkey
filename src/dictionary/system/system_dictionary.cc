@@ -52,6 +52,7 @@
 #include <iterator>
 #include <map>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <queue>
 #include <string>
@@ -79,6 +80,7 @@
 #include "dictionary/file/dictionary_file.h"
 #include "dictionary/system/codec.h"
 #include "dictionary/system/key_expansion_table.h"
+#include "dictionary/system/reverse_token.h"
 #include "dictionary/system/token_decode_iterator.h"
 #include "dictionary/system/words_info.h"
 #include "storage/louds/bit_vector_based_array.h"
@@ -154,96 +156,33 @@ inline const uint8_t* GetTokenArrayPtr(const BitVectorBasedArray& token_array,
   return reinterpret_cast<const uint8_t*>(token_array.Get(key_id, &length));
 }
 
-// Iterator for scanning token array.
-// This iterator does not return actual token info but returns
-// id data and the position only.
-// This will be used only for reverse lookup.
-// Forward lookup does not need such iterator because it can access
-// a token directly without linear scan.
-//
-//  Usage:
-//    for (TokenScanIterator iter(codec_, token_array_);
-//         !iter.Done(); iter.Next()) {
-//      const TokenScanIterator::Result &result = iter.Get();
-//      // Do something with |result|.
-//    }
-class TokenScanIterator {
- public:
-  struct Result {
-    // Value id for the current token
-    int value_id;
-    // Index (= key id) for the current token
-    int index;
-    // Offset from the tokens section beginning.
-    // (token_array_->Get(id_in_key_trie) ==
-    //  token_array_->Get(0) + tokens_offset)
-    int tokens_offset;
-  };
-
-  TokenScanIterator(const TokenScanIterator&) = delete;
-  TokenScanIterator& operator=(const TokenScanIterator&) = delete;
-  TokenScanIterator(const SystemDictionaryCodec& codec,
-                    const BitVectorBasedArray& token_array)
-      : codec_(codec),
-        termination_flag_(codec.GetTokensTerminationFlag()),
-        state_(HAS_NEXT),
-        offset_(0),
-        tokens_offset_(0),
-        index_(0) {
-    encoded_tokens_ptr_ = GetTokenArrayPtr(token_array, 0);
-    NextInternal();
+// Visit encoded values in dictionary order, without decoding the keys,
+// costs, or word surfaces. The padded unit is a key's entire token list,
+// not an individual token. A visitor can decline to finish an index.
+template <typename Visitor>
+bool VisitReverseTokens(const SystemDictionaryCodec& codec,
+                        const BitVectorBasedArray& tokens, Visitor visit) {
+  const uint8_t* const base = GetTokenArrayPtr(tokens, 0);
+  const uint8_t end = codec.GetTokensTerminationFlag();
+  const uint8_t* list = base;
+  for (int key = 0; *list != end; ++key) {
+    const uint8_t* token = list;
+    bool more;
+    do {
+      int value, bytes;
+#ifdef GOOGLE_JAPANESE_INPUT_BUILD
+      more = codec.ReadTokenForReverseLookup(token, &value, &bytes);
+#else
+      // The OSS builder always constructs the concrete system codec.
+      more = internal::ReadReverseToken(token, &value, &bytes);
+#endif
+      if (value != -1 && !visit(value, key, list - base)) return false;
+      token += bytes;
+    } while (more);
+    list = std::max(token, list + kMinTokenArrayBlobSize);
   }
-
-  ~TokenScanIterator() = default;
-
-  const Result& Get() const { return result_; }
-
-  bool Done() const { return state_ == DONE; }
-
-  void Next() {
-    DCHECK_NE(state_, DONE);
-    NextInternal();
-  }
-
- private:
-  enum State {
-    HAS_NEXT,
-    DONE,
-  };
-
-  void NextInternal() {
-    if (encoded_tokens_ptr_[offset_] == termination_flag_) {
-      state_ = DONE;
-      return;
-    }
-    int read_bytes;
-    result_.value_id = -1;
-    result_.index = index_;
-    result_.tokens_offset = tokens_offset_;
-    const bool is_last_token = !(codec_.ReadTokenForReverseLookup(
-        encoded_tokens_ptr_ + offset_, &result_.value_id, &read_bytes));
-    if (is_last_token) {
-      int tokens_size = offset_ + read_bytes - tokens_offset_;
-      if (tokens_size < kMinTokenArrayBlobSize) {
-        tokens_size = kMinTokenArrayBlobSize;
-      }
-      tokens_offset_ += tokens_size;
-      ++index_;
-      offset_ = tokens_offset_;
-    } else {
-      offset_ += read_bytes;
-    }
-  }
-
-  const SystemDictionaryCodec& codec_;
-  const uint8_t* encoded_tokens_ptr_;
-  const uint8_t termination_flag_;
-  State state_;
-  Result result_;
-  int offset_;
-  int tokens_offset_;
-  int index_;
-};
+  return true;
+}
 
 struct ReverseLookupResult {
   ReverseLookupResult() : tokens_offset(-1), id_in_key_trie(-1) {}
@@ -272,95 +211,88 @@ class SystemDictionary::ReverseLookupCache {
   absl::btree_multimap<int, ReverseLookupResult> results;
 };
 
+// Immutable dictionary data only. A single pass over encoded tokens records
+// one key per value inline, allocating links only for additional readings.
+// Neither the lookup text nor the set of requested IDs enters the index.
 class SystemDictionary::ReverseLookupIndex {
  public:
-  ReverseLookupIndex(const ReverseLookupIndex&) = delete;
-  ReverseLookupIndex& operator=(const ReverseLookupIndex&) = delete;
   ReverseLookupIndex(const SystemDictionaryCodec& codec,
-                     const BitVectorBasedArray& token_array) {
-    // Gets id size.
-    int value_id_max = -1;
-    for (TokenScanIterator iter(codec, token_array); !iter.Done();
-         iter.Next()) {
-      const TokenScanIterator::Result& result = iter.Get();
-      value_id_max = std::max(value_id_max, result.value_id);
-    }
+                     const BitVectorBasedArray& tokens, int keys, int values)
+      : codec_(codec), tokens_(tokens), keys_(keys), values_(values) {}
 
-    CHECK_GE(value_id_max, 0);
-    index_size_ = value_id_max + 1;
-    index_ = std::make_unique<ReverseLookupResultArray[]>(index_size_);
-
-    // Gets result size for each ids.
-    for (TokenScanIterator iter(codec, token_array); !iter.Done();
-         iter.Next()) {
-      const TokenScanIterator::Result& result = iter.Get();
-      if (result.value_id != -1) {
-        DCHECK_LT(result.value_id, index_size_);
-        ++(index_[result.value_id].size);
+  bool Prepare() {
+    std::call_once(once_, [this] {
+      if (!Build()) {
+        // Oversized dictionaries still support the normal scan path.
+        heads_ = nullptr;
+        std::vector<Link>().swap(links_);
       }
-    }
-
-    for (size_t i = 0; i < index_size_; ++i) {
-      index_[i].results =
-          std::make_unique<ReverseLookupResult[]>(index_[i].size);
-    }
-
-    // Builds index.
-    for (TokenScanIterator iter(codec, token_array); !iter.Done();
-         iter.Next()) {
-      const TokenScanIterator::Result& result = iter.Get();
-      if (result.value_id == -1) {
-        continue;
-      }
-
-      DCHECK_LT(result.value_id, index_size_);
-      ReverseLookupResultArray* result_array = &index_[result.value_id];
-
-      // Finds uninitialized result.
-      size_t result_index = 0;
-      for (result_index = 0; result_index < result_array->size;
-           ++result_index) {
-        const ReverseLookupResult& lookup_result =
-            result_array->results[result_index];
-        if (lookup_result.tokens_offset == -1 &&
-            lookup_result.id_in_key_trie == -1) {
-          result_array->results[result_index].tokens_offset =
-              result.tokens_offset;
-          result_array->results[result_index].id_in_key_trie = result.index;
-          break;
-        }
-      }
-    }
-
-    CHECK(index_ != nullptr);
+    });
+    return heads_ != nullptr;
   }
-
-  ~ReverseLookupIndex() = default;
 
   void FillResultMap(
       const absl::btree_set<int>& id_set,
       absl::btree_multimap<int, ReverseLookupResult>* result_map) const {
+    const uint8_t* base = GetTokenArrayPtr(tokens_, 0);
+    std::vector<int> keys;
     for (const int id : id_set) {
-      const ReverseLookupResultArray& result_array = index_[id];
-      for (size_t i = 0; i < result_array.size; ++i) {
-        result_map->emplace(id, result_array.results[i]);
+      if (id < 0 || id >= values_) continue;
+      keys.clear();
+      int head = heads_[id];
+      while (head < 0) {
+        const Link& link = links_[-head - 1];
+        keys.push_back(link.key);
+        head = link.previous;
+      }
+      if (head > 0) keys.push_back(head - 1);
+      // The chain is newest first. Preserve scan order and multiplicity,
+      // including repeated values in disjoint runs of a single key.
+      for (auto it = keys.rbegin(); it != keys.rend(); ++it) {
+        ReverseLookupResult result;
+        result.id_in_key_trie = *it;
+        result.tokens_offset = GetTokenArrayPtr(tokens_, *it) - base;
+        result_map->emplace(id, result);
       }
     }
   }
 
  private:
-  struct ReverseLookupResultArray {
-    ReverseLookupResultArray() : size(0) {}
-    // Use std::unique_ptr for reducing memory consumption as possible.
-    // Using vector requires 90 MB even when we call resize explicitly.
-    // On the other hand, std::unique_ptr requires 57 MB.
-    std::unique_ptr<ReverseLookupResult[]> results;
-    size_t size;
+  struct Link {
+    int key;
+    int previous;
   };
 
-  // Use scoped array for reducing memory consumption as possible.
-  std::unique_ptr<ReverseLookupResultArray[]> index_;
-  size_t index_size_;
+  bool Build() {
+    // Bound both arrays independently of encoded IDs. Zero is empty,
+    // positive is key + 1 and negative is -(link index + 1).
+    constexpr int kMaxValues = 4 * 1024 * 1024;
+    constexpr size_t kMaxLinks = 1024 * 1024;
+    if (values_ <= 0 || values_ > kMaxValues) return false;
+    heads_ = std::make_unique<int[]>(values_);
+    return VisitReverseTokens(codec_, tokens_, [&](int value, int key, int) {
+      if (value < 0 || value >= values_ || key < 0 || key >= keys_) {
+        return false;
+      }
+      int& head = heads_[value];
+      if (head == 0) {
+        head = key + 1;
+      } else {
+        if (links_.size() >= kMaxLinks) return false;
+        links_.push_back({key, head});
+        head = -static_cast<int>(links_.size());
+      }
+      return true;
+    });
+  }
+
+  const SystemDictionaryCodec& codec_;
+  const BitVectorBasedArray& tokens_;
+  const int keys_;
+  const int values_;
+  std::once_flag once_;
+  std::unique_ptr<int[]> heads_;
+  std::vector<Link> links_;
 };
 
 struct SystemDictionary::PredictiveLookupSearchState {
@@ -421,8 +353,7 @@ SystemDictionary::Builder::Build() {
       return absl::InvalidArgumentError("Invalid spec type");
   }
 
-  if (!instance->OpenDictionaryFile(
-          (spec_->options & ENABLE_REVERSE_LOOKUP_INDEX) != 0)) {
+  if (!instance->OpenDictionaryFile(spec_->options)) {
     return absl::UnknownError("Failed to create system dictionary");
   }
 
@@ -438,7 +369,7 @@ SystemDictionary::SystemDictionary(
 
 SystemDictionary::~SystemDictionary() = default;
 
-bool SystemDictionary::OpenDictionaryFile(bool enable_reverse_lookup_index) {
+bool SystemDictionary::OpenDictionaryFile(Options options) {
   std::optional<absl::string_view> key_image =
       dictionary_file_->GetSection(codec_->GetSectionNameForKey());
   std::optional<absl::string_view> value_image =
@@ -473,19 +404,12 @@ bool SystemDictionary::OpenDictionaryFile(bool enable_reverse_lookup_index) {
   token_array_.Open(reinterpret_cast<const uint8_t*>(token_image->data()));
   frequent_pos_ = MakeAlignedConstSpan<uint32_t>(frequent_pos_image.value());
 
-  if (enable_reverse_lookup_index) {
-    InitReverseLookupIndex();
+  if (options & (ENABLE_REVERSE_LOOKUP_INDEX | LAZY_REVERSE_LOOKUP_INDEX)) {
+    reverse_lookup_index_ = std::make_unique<ReverseLookupIndex>(
+        *codec_, token_array_, key_trie_.num_keys(), value_trie_.num_keys());
+    if (options & ENABLE_REVERSE_LOOKUP_INDEX) reverse_lookup_index_->Prepare();
   }
-
   return true;
-}
-
-void SystemDictionary::InitReverseLookupIndex() {
-  if (reverse_lookup_index_ != nullptr) {
-    return;
-  }
-  reverse_lookup_index_ =
-      std::make_unique<ReverseLookupIndex>(*codec_, token_array_);
 }
 
 bool SystemDictionary::HasKey(absl::string_view key) const {
@@ -977,9 +901,8 @@ inline void AddKeyIdsOfAllPrefixes(const LoudsTrie& trie, absl::string_view key,
 }  // namespace
 
 void SystemDictionary::PopulateReverseLookupCache(absl::string_view str) const {
-  if (reverse_lookup_index_ != nullptr) {
-    // We don't need to prepare cache for the current reverse conversion,
-    // as we have already built the index for reverse lookup.
+  if (reverse_lookup_index_ != nullptr && reverse_lookup_index_->Prepare()) {
+    // No per-request cache is needed when the dictionary is indexed.
     return;
   }
 
@@ -1042,7 +965,8 @@ void SystemDictionary::RegisterReverseLookupTokensForValue(
   const ReverseLookupCache* results = nullptr;
   ReverseLookupCache non_cached_results;
   std::shared_ptr<ReverseLookupCache> cached_results;
-  if (reverse_lookup_index_ != nullptr) {
+  if (id_set.empty()) return;
+  if (reverse_lookup_index_ != nullptr && reverse_lookup_index_->Prepare()) {
     reverse_lookup_index_->FillResultMap(id_set, &non_cached_results.results);
     results = &non_cached_results;
   } else if (cached_results = reverse_lookup_cache_.load();
@@ -1060,16 +984,16 @@ void SystemDictionary::RegisterReverseLookupTokensForValue(
 
 void SystemDictionary::ScanTokens(const absl::btree_set<int>& id_set,
                                   ReverseLookupCache* cache) const {
-  for (TokenScanIterator iter(*codec_, token_array_); !iter.Done();
-       iter.Next()) {
-    const TokenScanIterator::Result& result = iter.Get();
-    if (result.value_id != -1 && id_set.contains(result.value_id)) {
-      ReverseLookupResult lookup_result;
-      lookup_result.tokens_offset = result.tokens_offset;
-      lookup_result.id_in_key_trie = result.index;
-      cache->results.emplace(result.value_id, lookup_result);
+  if (id_set.empty()) return;
+  VisitReverseTokens(*codec_, token_array_, [&](int value, int key, int offset) {
+    if (id_set.contains(value)) {
+      ReverseLookupResult result;
+      result.tokens_offset = offset;
+      result.id_in_key_trie = key;
+      cache->results.emplace(value, result);
     }
-  }
+    return true;
+  });
 }
 
 void SystemDictionary::RegisterReverseLookupResults(

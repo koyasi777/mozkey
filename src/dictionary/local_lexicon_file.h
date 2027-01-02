@@ -24,7 +24,15 @@ struct LocalLexiconFile {
 // A path is never accepted in the profile ID slot. Explicit references
 // use the same handle walk, identity checks and bounded read as ID files.
 inline constexpr size_t kMaxCandidateBytes = 16 * 1024 * 1024;
-enum class DictionaryFileUse { kLink, kImport, kCandidate, kCandidateProbe };
+inline constexpr size_t kMaxEnglishFileBytes = 2 * 1024 * 1024;
+enum class DictionaryFileUse {
+  kLink,
+  kImport,
+  kCandidate,
+  kCandidateProbe,
+  kEnglish,
+  kEnglishProbe,
+};
 LocalLexiconFile ReadDictionaryFile(const std::string& path,
                                     const LocalLexiconFile::Stamp* previous = nullptr,
                                     DictionaryFileUse use = DictionaryFileUse::kLink);

@@ -45,6 +45,11 @@ import argparse
 import sys
 
 
+def ReadLines(path):
+  with open(path, encoding='utf-8') as src:
+    yield from src
+
+
 class Entry:
   """Class for an entry in the dictionary."""
 
@@ -64,28 +69,21 @@ class Entry:
     return Entry(key, value, lid, rid, int(cost))
 
 
-class EntryList:
-  """Class for a list of entries."""
-
-  def __init__(self):
-    self.entries = []
-    self.sorted = False
-
-  def Add(self, entry: Entry) -> None:
-    self.entries.append(entry)
-    self.sorted = False
-
-  def Sort(self) -> None:
-    if self.sorted:
-      return
-    self.entries.sort(key=lambda entry: entry.cost)
-    self.sorted = True
-
-  def AtRatio(self, ratio: float) -> Entry:
-    self.Sort()
-    ratio = max(0, min(ratio, 1.0))
-    index = int(max(len(self.entries) - 1, 0) * ratio)
-    return self.entries[index]
+def LookupPairs(aux_tsv, words_tsv):
+  """Index only pairs queried as a base or checked for an existing entry."""
+  pairs = set()
+  for path in [aux_tsv, *words_tsv]:
+    with open(path, encoding='utf-8') as src:
+      for line in src:
+        if line.startswith('#'):
+          continue
+        fields = line.rstrip().split('\t')
+        # Leave validation and diagnostics to the readers below.
+        if len(fields) >= 2:
+          pairs.add((fields[0], fields[1]))
+        if len(fields) == 5:
+          pairs.add((fields[2], fields[3]))
+  return pairs
 
 
 class PosIds:
@@ -116,7 +114,7 @@ class PosIds:
     }
 
   def ParseFile(self, id_def: str):
-    for line in open(id_def, encoding='utf-8'):
+    for line in ReadLines(id_def):
       pos_id, name = line.rstrip().split(' ')
       self.ids[name] = pos_id
 
@@ -131,44 +129,39 @@ class PosIds:
 class Dictionary:
   """Class for dictionary0*.txt."""
 
-  def __init__(self):
+  def __init__(self, lookup_pairs=None):
+    self.lookup_pairs = lookup_pairs
     self.entry_set = set()
-    self.data = {}  # "<key>\t<value>" -> [entry1, entry2, ...]
-    self.pos_entry_map = {}  # "<lid>\t<rid>" -> EntryList
+    self.data = {}
+    self.costs = {}
 
   def Parse(self, dictionary_txts):
-    for file in dictionary_txts:
-      self._ParseFile(file)
-
-  def _ParseFile(self, file):
-    """Parses the file and set values to data and entry_set."""
-    for line in open(file, encoding='utf-8'):
-      entry = Entry.Parse(line)
-
-      # Update data
-      data_key = '\t'.join([entry.key, entry.value])
-      self.data.setdefault(data_key, []).append(entry)
-
-      # Update entry_set
-      self.entry_set.add(entry.EntryKey())
-
-      # Update pos_map
-      pos_key = '\t'.join([entry.lid, entry.rid])
-      if pos_key not in self.pos_entry_map:
-        self.pos_entry_map[pos_key] = EntryList()
-      self.pos_entry_map[pos_key].Add(entry)
+    for path in dictionary_txts:
+      with open(path, encoding='utf-8') as src:
+        for line in src:
+          entry = Entry.Parse(line)
+          # A manual word asks for the cost distribution of (pos, pos).
+          # Count every occurrence, including duplicates and unqueried pairs.
+          if entry.lid == entry.rid:
+            self.costs.setdefault(entry.lid, []).append(entry.cost)
+          pair = (entry.key, entry.value)
+          if self.lookup_pairs is None or pair in self.lookup_pairs:
+            self.data.setdefault(pair, []).append(entry)
+            self.entry_set.add(entry.EntryKey())
+    for costs in self.costs.values():
+      costs.sort()
 
   def Exists(self, key, value, lid, rid):
     entry_key = '\t'.join([lid, rid, key, value])
     return entry_key in self.entry_set
 
   def GetDataList(self, key, value):
-    data_key = '\t'.join([key, value])
-    return self.data.get(data_key)
+    return self.data.get((key, value))
 
   def GetCost(self, pos_id: str, ratio: float) -> int:
-    pos_key = '\t'.join([pos_id, pos_id])
-    return self.pos_entry_map[pos_key].AtRatio(ratio).cost
+    costs = self.costs[pos_id]
+    ratio = max(0, min(ratio, 1.0))
+    return costs[int((len(costs) - 1) * ratio)]
 
 
 class AuxDictionary:
@@ -181,7 +174,7 @@ class AuxDictionary:
 
   def Parse(self, aux_tsv, strict=False):
     """Parses the file and update aux_list."""
-    for line in open(aux_tsv, encoding='utf-8'):
+    for line in ReadLines(aux_tsv):
       if line.startswith('#'):
         continue
       key, value, base_key, base_value, cost_offset = line.rstrip().split('\t')
@@ -226,7 +219,7 @@ class WordsDictionary:
     pos_ids = PosIds()
     pos_ids.ParseFile(id_def)
 
-    for line in open(words_tsv, encoding='utf-8'):
+    for line in ReadLines(words_tsv):
       if line.startswith('#') or not line.rstrip():
         continue
 
@@ -269,18 +262,18 @@ def main():
   parser.add_argument('--strict', action='store_true')
   args = parser.parse_args()
 
-  dictionary = Dictionary()
+  word_files = args.words_tsv if args.words_tsv and args.id_def else []
+  dictionary = Dictionary(LookupPairs(args.aux_tsv, word_files))
   dictionary.Parse(args.dictionary_txts)
 
   aux = AuxDictionary(dictionary)
   aux.Parse(args.aux_tsv, strict=args.strict)
   aux.WriteFile(args.output)
 
-  if args.words_tsv and args.id_def:
-    for words_tsv in args.words_tsv:
-      words = WordsDictionary(dictionary, aux)
-      words.Parse(words_tsv, args.id_def)
-      words.WriteFile(args.output)
+  for words_tsv in word_files:
+    words = WordsDictionary(dictionary, aux)
+    words.Parse(words_tsv, args.id_def)
+    words.WriteFile(args.output)
 
 
 if __name__ == '__main__':

@@ -43,6 +43,7 @@ mozc_cc_library(
     srcs = ["codec.cc"],
     hdrs = [
         "codec.h",
+        "reverse_token.h",
     ],
     deps = [
         ":words_info",

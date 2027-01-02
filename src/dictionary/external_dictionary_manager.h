@@ -6,12 +6,14 @@
 #include <condition_variable>
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <mutex>
 #include <optional>
 #include <string>
 #include <thread>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 #include "absl/status/status.h"
@@ -46,12 +48,28 @@ class ExternalDictionaryManager final {
       const std::vector<SourceSpec>& expected) const;
 
   struct Snapshot {
+    using Entries = std::unordered_map<std::string, std::vector<std::string>>;
     struct PrefixEntry {
-      std::string key;
-      // Indices into entries[key], in prefix-enabled source order.
+      // The index and the finished, immutable table share a lifetime.
+      std::reference_wrapper<const Entries::value_type> row;
+      const std::string& key() const { return row.get().first; }
+      const std::vector<std::string>& values() const { return row.get().second; }
+      // Positions in values(), in prefix-enabled source order.
       std::vector<size_t> value_indices;
     };
-    std::unordered_map<std::string, std::vector<std::string>> entries;
+
+    Snapshot() : Snapshot(std::make_shared<const Entries>()) {}
+    explicit Snapshot(std::shared_ptr<const Entries> table)
+        : table_(std::move(table)) {}
+    const Entries& entries() const { return *table_; }
+
+   private:
+    friend class ExternalDictionaryManager;
+    // A single dictionary needs only one exact table, regardless of whether
+    // a particular published view authorizes completion.
+    const std::shared_ptr<const Entries> table_;
+
+   public:
     size_t entry_count = 0;
     // Sorted by UTF-8 byte order. Only admitted pairs from prefix-enabled
     // sources are indexed; values are not copied into a second dictionary.
@@ -112,7 +130,9 @@ class ExternalDictionaryManager final {
 
   void WorkerLoop();
   absl::Status PollOnce(bool force_read);
+  std::shared_ptr<const Snapshot> MergeExactLocked() const;
   void RebuildSnapshotLocked();
+  void PublishLocked(std::shared_ptr<const Snapshot> next);
   void ReclaimRetiredSnapshotsLocked();
   void RefreshStatusLocked();
   static absl::StatusOr<std::shared_ptr<const Snapshot>> ParseTsv(

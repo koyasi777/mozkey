@@ -42,6 +42,7 @@
 #include "absl/log/check.h"
 #include "absl/strings/str_format.h"
 #include "absl/strings/str_join.h"
+#include "absl/types/span.h"
 #include "composer/char_chunk.h"
 #include "composer/composition_input.h"
 #include "composer/table.h"
@@ -121,6 +122,11 @@ class Composition final {
   size_t ConvertPosition(
       size_t position_from, Transliterators::Transliterator transliterator_from,
       Transliterators::Transliterator transliterator_to) const;
+
+  // Map nondecreasing character offsets in place, walking the chunks once.
+  void ConvertPositions(absl::Span<size_t> positions,
+                        Transliterators::Transliterator from,
+                        Transliterators::Transliterator to) const;
 
   // TODO(komatsu): To be deleted.
   size_t SetDisplayMode(size_t position,

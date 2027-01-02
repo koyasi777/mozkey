@@ -45,6 +45,7 @@
 #include "absl/strings/str_format.h"
 #include "absl/strings/string_view.h"
 #include "base/config_file_stream.h"
+#include "base/file/private_output.h"
 #include "base/file_stream.h"
 #include "base/file_util.h"
 #include "base/process_mutex.h"
@@ -157,9 +158,19 @@ absl::Status UserDictionaryStorage::Save() const {
         "Must be locked before saving the dictionary (SYNC_FAILURE)");
   }
 
-  const std::string tmp_filename = absl::StrCat(filename_, ".tmp");
   std::string size_error_msg;
   bool too_big_file_bytes = false;
+#if defined(__linux__) && !defined(__ANDROID__) && !defined(OS_CHROMEOS)
+  const auto saved = WritePrivateProfileFile(
+      filename_, [this](int fd) { return proto_.SerializeToFileDescriptor(fd); });
+  if (!saved.ok()) {
+    return absl::PermissionDeniedError(
+        "Cannot save dictionary file (SYNC_FAILURE)");
+  }
+  const size_t file_size = *saved;
+#else
+  const std::string tmp_filename = absl::StrCat(filename_, ".tmp");
+  size_t file_size;
   {
     OutputFileStream ofs(tmp_filename,
                          std::ios::out | std::ios::binary | std::ios::trunc);
@@ -173,23 +184,25 @@ absl::Status UserDictionaryStorage::Save() const {
           "SerializeToOstream failed (SYNC_FAILURE); path = %s", tmp_filename));
     }
 
-    const size_t file_size = ofs.tellp();
+    file_size = ofs.tellp();
 
     ofs.close();
     if (ofs.fail()) {
       return absl::PermissionDeniedError(
           absl::StrFormat("Failed to close %s (SYNC_FAILURE)", tmp_filename));
     }
+  }
+#endif
 
-    if (file_size >= kDefaultWarningTotalBytesLimit) {
-      size_error_msg = absl::StrFormat(
-          "The file size exceeds the limit: size = %d, limit = %d", file_size,
-          kDefaultWarningTotalBytesLimit);
-      // Perform "AtomicRename" even if the size exceeded.
-      too_big_file_bytes = true;
-    }
+  if (file_size >= kDefaultWarningTotalBytesLimit) {
+    size_error_msg = absl::StrFormat(
+        "The file size exceeds the limit: size = %d, limit = %d", file_size,
+        kDefaultWarningTotalBytesLimit);
+    // The size limit is a warning. Save the dictionary even if exceeded.
+    too_big_file_bytes = true;
   }
 
+#if !defined(__linux__) || defined(__ANDROID__) || defined(OS_CHROMEOS)
   if (absl::Status s = FileUtil::AtomicRename(tmp_filename, filename_);
       !s.ok()) {
     std::string msg =
@@ -200,6 +213,7 @@ absl::Status UserDictionaryStorage::Save() const {
     }
     return absl::PermissionDeniedError(msg);
   }
+#endif
 
   if (too_big_file_bytes) {
     return absl::ResourceExhaustedError(absl::StrFormat(

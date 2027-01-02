@@ -5,6 +5,11 @@
 #include <atomic>
 #include <chrono>
 #include <cstdio>
+#if defined(__linux__) && !defined(__ANDROID__) && !defined(OS_CHROMEOS)
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <unistd.h>
+#endif
 #if defined(__linux__)
 #include <filesystem>
 #include <system_error>
@@ -100,7 +105,8 @@ TEST_F(ExternalDictionaryManagerTest, WindowsReaderPrivilegeBoundary) {
 }
 #endif
 
-#if defined(_WIN32) || defined(__APPLE__)
+#if defined(_WIN32) || defined(__APPLE__) || \
+    (defined(__linux__) && !defined(__ANDROID__) && !defined(OS_CHROMEOS))
 TEST_F(ExternalDictionaryManagerTest, Phase17CandidateLocalOnly) {
   using FileState = LocalLexiconFile;
   const auto path = File("local.tsv");
@@ -118,6 +124,135 @@ TEST_F(ExternalDictionaryManagerTest, Phase17CandidateLocalOnly) {
     EXPECT_EQ(ReadDictionaryFile(blocked, nullptr, DictionaryFileUse::kCandidateProbe).state,
               FileState::kRevoked);
   }
+}
+#endif
+
+#if defined(__linux__) && !defined(__ANDROID__) && !defined(OS_CHROMEOS)
+TEST_F(ExternalDictionaryManagerTest, LinuxLexiconChecksEachComponent) {
+  using F = LocalLexiconFile;
+  ASSERT_NE(::geteuid(), 0u);
+  const auto parent = File("parent");
+  const auto dir = parent + "/profile";
+  ASSERT_EQ(::mkdir(parent.c_str(), 0700), 0);
+  ASSERT_EQ(::mkdir(dir.c_str(), 0700), 0);
+  const auto path = dir + "/lexicon-a.tsv";
+  Write(path, "はし\t橋\n");
+  ASSERT_EQ(::chmod(path.c_str(), 0644), 0);
+  ASSERT_EQ(ReadLocalLexicon(dir, "a", nullptr).state, F::kRead);
+  ASSERT_EQ(ReadDictionaryFile(path, nullptr, DictionaryFileUse::kImport).state,
+            F::kRead);
+
+  auto refused = [](const std::string& name) {
+    for (auto use : {DictionaryFileUse::kLink, DictionaryFileUse::kImport}) {
+      const auto result = ReadDictionaryFile(name, nullptr, use);
+      EXPECT_EQ(result.state, F::kRevoked);
+      EXPECT_TRUE(result.bytes.empty());
+    }
+  };
+  refused(dir + "//lexicon-a.tsv");
+  refused(dir + "/./lexicon-a.tsv");
+  refused(dir + "/../profile/lexicon-a.tsv");
+  refused(path + '\0' + ".safe");
+  refused(path + "\n");
+  refused("/proc/self/status");
+  const auto alias = File("alias");
+  ASSERT_EQ(::symlink(dir.c_str(), alias.c_str()), 0);
+  refused(alias + "/lexicon-a.tsv");
+  EXPECT_EQ(ReadLocalLexicon(alias, "a", nullptr).state, F::kRevoked);
+  ASSERT_EQ(::symlink(path.c_str(), File("link").c_str()), 0);
+  refused(File("link"));
+  ASSERT_EQ(::mkfifo(File("fifo").c_str(), 0600), 0);
+  refused(File("fifo"));
+  refused(dir);
+
+  ASSERT_EQ(::link(path.c_str(), File("hard").c_str()), 0);
+  refused(path);
+  refused(File("hard"));
+  ASSERT_EQ(::unlink(File("hard").c_str()), 0);
+  for (mode_t mode : {0620, 0602, 0200, 04600}) {
+    ASSERT_EQ(::chmod(path.c_str(), mode), 0);
+    refused(path);
+  }
+  ASSERT_EQ(::chmod(path.c_str(), 0600), 0);
+  ASSERT_EQ(::chmod(dir.c_str(), 0770), 0);
+  refused(path);
+  ASSERT_EQ(::chmod(dir.c_str(), 0700), 0);
+  ASSERT_EQ(::chmod(parent.c_str(), 0777), 0);
+  refused(path);
+  ASSERT_EQ(::chmod(parent.c_str(), 0700), 0);
+  EXPECT_EQ(ReadDictionaryFile(path).state, F::kRead);
+}
+
+TEST_F(ExternalDictionaryManagerTest, LinuxLexiconSizeAndIdentity) {
+  using F = LocalLexiconFile;
+  const auto path = File("lexicon-a.tsv");
+  const auto next = File("next");
+  Write(path, "before");
+  auto first = ReadDictionaryFile(path);
+  ASSERT_EQ(first.state, F::kRead);
+  EXPECT_EQ(first.bytes, "before");
+  EXPECT_EQ(ReadLocalLexicon(directory_.path(), "a", &first.stamp).state,
+            F::kUnchanged);
+  Write(next, "after!");
+  struct stat st{};
+  ASSERT_EQ(::stat(path.c_str(), &st), 0);
+  const struct timespec times[] = {st.st_atim, st.st_mtim};
+  ASSERT_EQ(::utimensat(AT_FDCWD, next.c_str(), times, 0), 0);
+  ASSERT_TRUE(FileUtil::AtomicRename(next, path).ok());
+  const auto second = ReadDictionaryFile(path, &first.stamp);
+  ASSERT_EQ(second.state, F::kRead);
+  EXPECT_EQ(second.bytes, "after!");
+  EXPECT_EQ(first.stamp[0], second.stamp[0]);
+  EXPECT_EQ(first.stamp[3], second.stamp[3]);
+  EXPECT_EQ(first.stamp[4], second.stamp[4]);
+  EXPECT_NE(first.stamp[2], second.stamp[2]);
+
+  ASSERT_EQ(::truncate(path.c_str(), 8 * 1024 * 1024 + 1), 0);
+  const auto large = ReadLocalLexicon(directory_.path(), "a", nullptr);
+  EXPECT_EQ(large.state, F::kTooLarge);
+  EXPECT_TRUE(large.bytes.empty());
+  const auto probe = ReadDictionaryFile(path, nullptr, DictionaryFileUse::kCandidateProbe);
+  EXPECT_EQ(probe.state, F::kUnchanged);
+  EXPECT_TRUE(probe.bytes.empty());
+  ASSERT_EQ(::truncate(path.c_str(), 64 * 1024 * 1024 + 1), 0);
+  EXPECT_EQ(ReadDictionaryFile(path, nullptr, DictionaryFileUse::kImport).state,
+            F::kTooLarge);
+}
+
+// Repeated atomic swaps. The protected content must never come through a
+// symlink. This exercises races; it cannot prove all schedules.
+TEST_F(ExternalDictionaryManagerTest, LinuxLexiconNeverReadsSwappedLink) {
+  using F = LocalLexiconFile;
+  const auto path = File("lexicon-race.tsv");
+  const auto other = File("other");
+  const auto next = File("next");
+  Write(path, "approved");
+  Write(other, "not-selected");
+  ASSERT_EQ(ReadDictionaryFile(path).state, F::kRead);
+  std::atomic<bool> started(false);
+  std::thread writer([&] {
+    while (!started.load()) std::this_thread::yield();
+    for (int i = 0; i < 128; ++i) {
+      if (i % 2 == 0) {
+        ASSERT_EQ(::symlink(other.c_str(), next.c_str()), 0);
+      } else {
+        ASSERT_TRUE(FileUtil::SetContents(next, "approved").ok());
+      }
+      ASSERT_EQ(::rename(next.c_str(), path.c_str()), 0);
+    }
+  });
+  started.store(true);
+  for (int i = 0; i < 128; ++i) {
+    const auto read = ReadDictionaryFile(path);
+    if (read.state == F::kRead) {
+      EXPECT_EQ(read.bytes, "approved");
+    } else {
+      EXPECT_TRUE(read.state == F::kRevoked || read.state == F::kRetry);
+      EXPECT_TRUE(read.bytes.empty());
+    }
+  }
+  writer.join();
+  EXPECT_EQ(ReadDictionaryFile(path).bytes, "approved");
 }
 #endif
 
@@ -300,7 +435,7 @@ TEST_F(ExternalDictionaryManagerTest, ReloadKeepsOldImmutableSnapshotAlive) {
   manager.SetPath(path);
   ASSERT_TRUE(manager.PollOnceForTesting().ok());
   const auto old_snapshot = manager.GetSnapshot();
-  EXPECT_EQ(old_snapshot->entries.at("100").at(0), "Original");
+  EXPECT_EQ(old_snapshot->entries().at("100").at(0), "Original");
 
   const std::string replacement = File("atomic.next.tsv");
   Write(replacement, "100\tUpdated\n101\tNew\n");
@@ -309,7 +444,7 @@ TEST_F(ExternalDictionaryManagerTest, ReloadKeepsOldImmutableSnapshotAlive) {
   EXPECT_EQ(manager.LookupExact("100"),
             std::vector<std::string>{"Updated"});
   EXPECT_EQ(manager.LookupExact("101"), std::vector<std::string>{"New"});
-  EXPECT_EQ(old_snapshot->entries.at("100").at(0), "Original");
+  EXPECT_EQ(old_snapshot->entries().at("100").at(0), "Original");
   EXPECT_EQ(manager.GetStatus().revision, 2);
 }
 
@@ -424,6 +559,83 @@ TEST_F(ExternalDictionaryManagerTest, WorkerPicksUpChangesWithoutRestart) {
 }
 
 #if defined(__linux__)
+#if !defined(__ANDROID__) && !defined(OS_CHROMEOS)
+TEST_F(ExternalDictionaryManagerTest, CandidateProbeAndReloadAgreeOnReplacement) {
+  using Manager = ExternalDictionaryManager;
+  const auto a = File("first.tsv");
+  const auto b = File("second.tsv");
+  const auto next = File("next.tsv");
+  const auto other = File("other.tsv");
+  Write(a, "にほんご\t国語\n");
+  Write(b, "にほんご\t日本語\n");
+  Write(other, "にほんご\t別名\n");
+  const std::vector<Manager::SourceSpec> specs = {{a, true}, {b, false}};
+  Manager manager(std::chrono::seconds(3), false);
+  manager.SetSources(specs);
+  ASSERT_TRUE(manager.PollOnceForTesting().ok());
+  const auto prior = manager.GetSnapshot();
+
+  ASSERT_EQ(::symlink(other.c_str(), next.c_str()), 0);
+  ASSERT_TRUE(FileUtil::AtomicRename(next, a).ok());
+  Write(next, "にほんご\t日本語学\n");
+  ASSERT_TRUE(FileUtil::AtomicRename(next, b).ok());
+  EXPECT_EQ(ReadDictionaryFile(a, nullptr, DictionaryFileUse::kCandidateProbe)
+                .state, LocalLexiconFile::kRevoked);
+  EXPECT_FALSE(manager.PollOnceForTesting().ok());
+  EXPECT_TRUE(manager.GetStatus().serving_stale_data);
+  const auto reports = manager.GetSourceReports(specs);
+  ASSERT_EQ(reports.size(), 2);
+  EXPECT_EQ(reports[0].problem, Manager::Problem::kFile);
+  EXPECT_EQ(reports[1].problem, Manager::Problem::kNone);
+  EXPECT_EQ(manager.LookupExact("にほんご"),
+            (std::vector<std::string>{"国語", "日本語学"}));
+  EXPECT_EQ(manager.GetSnapshot()->LookupPrefix("にほん"),
+            (std::vector<std::string>{"国語"}));
+  EXPECT_EQ(prior->entries().at("にほんご"),
+            (std::vector<std::string>{"国語", "日本語"}));
+
+  Write(next, "にほんご\t日本語教育\n");
+  ASSERT_TRUE(FileUtil::AtomicRename(next, a).ok());
+  ASSERT_TRUE(manager.PollOnceForTesting().ok());
+  EXPECT_FALSE(manager.GetStatus().serving_stale_data);
+  EXPECT_EQ(manager.LookupExact("にほんご"),
+            (std::vector<std::string>{"日本語教育", "日本語学"}));
+  EXPECT_EQ(manager.GetSnapshot()->LookupPrefix("にほん"),
+            (std::vector<std::string>{"日本語教育"}));
+}
+
+TEST_F(ExternalDictionaryManagerTest, BackgroundReaderPublishesBothFiles) {
+  const auto a = File("a.tsv");
+  const auto b = File("b.tsv");
+  const auto left = File("a.next");
+  const auto right = File("b.next");
+  Write(a, "777\tA\n");
+  Write(b, "777\tB\n");
+  ExternalDictionaryManager manager(std::chrono::milliseconds(10));
+  manager.SetPaths({a, b});
+  auto await = [&](const std::vector<std::string>& expected) {
+    const auto end = std::chrono::steady_clock::now() + std::chrono::seconds(3);
+    do {
+      if (manager.LookupExact("777") == expected) return true;
+      std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    } while (std::chrono::steady_clock::now() < end);
+    return false;
+  };
+  ASSERT_TRUE(await({"A", "B"}));
+  for (int i = 0; i < 8; ++i) {
+    const std::string first = "A" + std::to_string(i);
+    const std::string second = "B" + std::to_string(i);
+    Write(left, "777\t" + first + "\n");
+    Write(right, "777\t" + second + "\n");
+    ASSERT_TRUE(FileUtil::AtomicRename(left, a).ok());
+    ASSERT_TRUE(FileUtil::AtomicRename(right, b).ok());
+    ASSERT_TRUE(await({first, second}));
+  }
+  manager.SetPaths({b});
+  EXPECT_TRUE(await({"B7"}));
+}
+#endif
+
 TEST_F(ExternalDictionaryManagerTest, WorkerReloadsSameMtimeAndSizeReplacement) {
   namespace fs = std::filesystem;
   const auto path = File("same.tsv");
@@ -515,7 +727,7 @@ TEST_F(ExternalDictionaryManagerTest, FailureInOneFilePreservesOthers) {
   EXPECT_FALSE(manager.PollOnceForTesting().ok());
   EXPECT_EQ(manager.LookupExact("あ"), (std::vector<std::string>{"NewA"}));
   EXPECT_EQ(manager.LookupExact("い"), (std::vector<std::string>{"B"}));
-  EXPECT_EQ(old->entries.at("あ").at(0), "A");
+  EXPECT_EQ(old->entries().at("あ").at(0), "A");
   EXPECT_TRUE(manager.GetStatus().serving_stale_data);
   EXPECT_EQ(manager.GetStatus().state,
             ExternalDictionaryManager::State::kError);
@@ -717,12 +929,12 @@ TEST_F(ExternalDictionaryManagerTest, ExactAndPrefixStayCoherentDuringPublicatio
   std::thread reader([&] {
     while (!done.load()) {
       const auto snapshot = manager.GetSnapshot();
-      const auto first = snapshot->entries.find("abc0");
-      const auto second = snapshot->entries.find("abc1");
+      const auto first = snapshot->entries().find("abc0");
+      const auto second = snapshot->entries().find("abc1");
       const auto prefix = snapshot->LookupPrefix("abc");
-      if (snapshot->entry_count != 2 || snapshot->entries.size() != 2 ||
-          first == snapshot->entries.end() ||
-          second == snapshot->entries.end() || first->second.size() != 1 ||
+      if (snapshot->entry_count != 2 || snapshot->entries().size() != 2 ||
+          first == snapshot->entries().end() ||
+          second == snapshot->entries().end() || first->second.size() != 1 ||
           first->second != second->second ||
           (first->second[0] != "A" && first->second[0] != "B") ||
           (!prefix.empty() && prefix != first->second)) {
@@ -747,7 +959,7 @@ TEST_F(ExternalDictionaryManagerTest, ExactAndPrefixStayCoherentDuringPublicatio
   reader.join();
   EXPECT_FALSE(invalid.load());
   manager.SetSources({});
-  EXPECT_TRUE(manager.GetSnapshot()->entries.empty());
+  EXPECT_TRUE(manager.GetSnapshot()->entries().empty());
   EXPECT_EQ(manager.GetStatus().entry_count, 0u);
   EXPECT_EQ(original->LookupPrefix("abc"), std::vector<std::string>{"A"});
 }
@@ -774,6 +986,132 @@ TEST_F(ExternalDictionaryManagerTest, RetiredSnapshotReclaimedOnWriterPoll) {
   EXPECT_TRUE(observer.expired());
 }
 
+TEST_F(ExternalDictionaryManagerTest, PrefixSharesTableButNotPermission) {
+  const auto path = File("shared.tsv");
+  Write(path, "にほんご\t日本語\nにほんご\tにほんご\n");
+  ExternalDictionaryManager manager(std::chrono::seconds(1), false);
+  manager.SetPath(path);
+  ASSERT_TRUE(manager.PollOnceForTesting().ok());
+  const auto exact = manager.GetSnapshot();
+  manager.SetSources({{path, true}});
+  const auto prefix = manager.GetSnapshot();
+  EXPECT_EQ(&prefix->entries(), &exact->entries());
+  EXPECT_TRUE(exact->LookupPrefix("にほん").empty());
+  ASSERT_EQ(prefix->prefix_entries.size(), 1);
+  EXPECT_EQ(&prefix->prefix_entries.front().values(),
+            &exact->entries().at("にほんご"));
+
+  Write(path, "にほんご\t新しい候補\n");
+  ASSERT_TRUE(manager.PollOnceForTesting().ok());
+  EXPECT_NE(&manager.GetSnapshot()->entries(), &prefix->entries());
+  EXPECT_EQ(manager.GetSnapshot()->LookupPrefix("にほん"),
+            std::vector<std::string>{"新しい候補"});
+  manager.SetSources({});
+  EXPECT_TRUE(manager.GetSnapshot()->entries().empty());
+  EXPECT_EQ(prefix->LookupPrefix("にほん"),
+            (std::vector<std::string>{"日本語", "にほんご"}));
+  EXPECT_TRUE(exact->LookupPrefix("にほん").empty());
+}
+
+TEST_F(ExternalDictionaryManagerTest, SubsetSharesExactWithoutSharingPermissions) {
+  const auto a = File("master.tsv");
+  const auto b = File("subset.tsv");
+  const auto c = File("additional.tsv");
+  Write(a, "abc0\tA\nabc0\tB\nabc0\tC\nabc1\tD\n");
+  Write(b, "abc0\tB\nabc0\tA\n");
+  Write(c, "abc0\tA\nabc1\tD\n");
+  ExternalDictionaryManager manager(std::chrono::seconds(1), false);
+  manager.SetPath(a);
+  ASSERT_TRUE(manager.PollOnceForTesting().ok());
+  const auto original = manager.GetSnapshot();
+  manager.SetSources({{a, false}, {b, true}, {c, true}});
+  // Sources not yet loaded must not trigger a copy either.
+  EXPECT_EQ(&manager.GetSnapshot()->entries(), &original->entries());
+  ASSERT_TRUE(manager.PollOnceForTesting().ok());
+  const auto subset = manager.GetSnapshot();
+  EXPECT_EQ(&subset->entries(), &original->entries());
+  EXPECT_EQ(subset->entry_count, 4u);
+  EXPECT_EQ(subset->LookupPrefix("abc"),
+            (std::vector<std::string>{"B", "A", "D"}));
+  EXPECT_TRUE(original->LookupPrefix("abc").empty());
+  manager.SetSources({{a, true}, {b, true}, {c, true}});
+  const auto all = manager.GetSnapshot();
+  EXPECT_EQ(&all->entries(), &original->entries());
+  EXPECT_EQ(all->LookupPrefix("abc"),
+            (std::vector<std::string>{"A", "B", "C", "D"}));
+  manager.SetPaths({a, b, c});
+  EXPECT_EQ(manager.GetSnapshot(), original);
+  EXPECT_TRUE(manager.GetSnapshot()->LookupPrefix("abc").empty());
+
+  // One new pair must detach from the base without invalidating old readers.
+  Write(c, "abc0\tC\nabc0\tE\n");
+  ASSERT_TRUE(manager.PollOnceForTesting().ok());
+  const auto extended = manager.GetSnapshot();
+  EXPECT_NE(&extended->entries(), &original->entries());
+  EXPECT_EQ(extended->entry_count, 5u);
+  EXPECT_EQ(extended->entries().at("abc0"),
+            (std::vector<std::string>{"A", "B", "C", "E"}));
+  EXPECT_TRUE(extended->LookupPrefix("abc").empty());
+  manager.SetSources({});
+  EXPECT_EQ(subset->LookupPrefix("abc"),
+            (std::vector<std::string>{"B", "A", "D"}));
+  EXPECT_EQ(original->entries().at("abc0"),
+            (std::vector<std::string>{"A", "B", "C"}));
+}
+
+TEST_F(ExternalDictionaryManagerTest, RejectedPairsDoNotForceCopiesOrGrants) {
+  const auto a = File("full-row.tsv");
+  const auto b = File("subset-and-overflow.tsv");
+  std::string contents;
+  for (int i = 0; i < 64; ++i) {
+    contents += "abc0\tV" + std::to_string(i) + "\n";
+  }
+  Write(a, contents);
+  Write(b, "abc0\tRejected\nabc0\tV63\nabc0\tV0\n");
+  ExternalDictionaryManager manager(std::chrono::seconds(1), false);
+  manager.SetPath(a);
+  ASSERT_TRUE(manager.PollOnceForTesting().ok());
+  const auto full = manager.GetSnapshot();
+  manager.SetSources({{a, false}, {b, true}});
+  ASSERT_TRUE(manager.PollOnceForTesting().ok());
+  const auto subset = manager.GetSnapshot();
+  EXPECT_EQ(&subset->entries(), &full->entries());
+  EXPECT_EQ(subset->LookupPrefix("abc"),
+            (std::vector<std::string>{"V63", "V0"}));
+
+  // After removing the earlier source, its limit must no longer apply.
+  manager.SetSources({{b, true}});
+  EXPECT_EQ(manager.GetSnapshot()->LookupPrefix("abc"),
+            (std::vector<std::string>{"Rejected", "V63", "V0"}));
+  EXPECT_EQ(subset->LookupPrefix("abc"),
+            (std::vector<std::string>{"V63", "V0"}));
+}
+
+TEST_F(ExternalDictionaryManagerTest, RepublishedExactSourceRetiresOnlyOnce) {
+  const auto path = File("reuse.tsv");
+  Write(path, "abc0\t候補\nabc0\t候補\n");
+  ExternalDictionaryManager manager(std::chrono::seconds(1), false);
+  manager.SetPath(path);
+  ASSERT_TRUE(manager.PollOnceForTesting().ok());
+  auto exact = manager.GetSnapshot();
+  ASSERT_EQ(exact->entry_count, 1);
+  const std::weak_ptr<const ExternalDictionaryManager::Snapshot> held(exact);
+  for (int i = 0; i < 3; ++i) {
+    manager.SetSources({{path, true}});
+    EXPECT_EQ(manager.GetSnapshot()->LookupPrefix("abc"),
+              std::vector<std::string>{"候補"});
+    EXPECT_TRUE(exact->LookupPrefix("abc").empty());
+    manager.SetPath(path);
+    EXPECT_EQ(manager.GetSnapshot(), exact);
+  }
+  manager.SetSources({});
+  EXPECT_TRUE(manager.GetSnapshot()->entries().empty());
+  EXPECT_EQ(exact->entries().at("abc0"), std::vector<std::string>{"候補"});
+  exact.reset();
+  ASSERT_TRUE(manager.PollOnceForTesting().ok());
+  EXPECT_TRUE(held.expired());
+}
+
 TEST_F(ExternalDictionaryManagerTest, RetiredSnapshotReclaimedAfterDisable) {
   const std::string path = File("retired_disabled.tsv");
   Write(path, "abc0\tA\n");
@@ -784,7 +1122,7 @@ TEST_F(ExternalDictionaryManagerTest, RetiredSnapshotReclaimedAfterDisable) {
   ASSERT_EQ(old->LookupPrefix("abc"), std::vector<std::string>{"A"});
   const std::weak_ptr<const ExternalDictionaryManager::Snapshot> observer(old);
   manager.SetSources({});
-  EXPECT_TRUE(manager.GetSnapshot()->entries.empty());
+  EXPECT_TRUE(manager.GetSnapshot()->entries().empty());
   EXPECT_EQ(old->LookupPrefix("abc"), std::vector<std::string>{"A"});
   old.reset();
   // No manual poll or further publication: the worker must reclaim even
@@ -796,7 +1134,7 @@ TEST_F(ExternalDictionaryManagerTest, RetiredSnapshotReclaimedAfterDisable) {
     std::this_thread::sleep_for(std::chrono::milliseconds(10));
   }
   EXPECT_TRUE(observer.expired());
-  EXPECT_TRUE(manager.GetSnapshot()->entries.empty());
+  EXPECT_TRUE(manager.GetSnapshot()->entries().empty());
 }
 
 }  // namespace
