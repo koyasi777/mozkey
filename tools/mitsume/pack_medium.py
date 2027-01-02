@@ -128,22 +128,28 @@ def add_loader(crate: Path, model: Path):
     src = cpp / "direct_charlm_sme2.hpp"
     text = src.read_text(encoding="utf-8")
     includes = "/// Direct CPU CharLM executor:"
-    load = "            if (!load_charlm_layer_f32("
+    load = "        blocks.resize(L);\n        for (int32_t l = 0; l < L; ++l) {"
     if text.count(includes) != 1 or text.count(load) != 1:
         raise ValueError("Review Medium loader against this engine revision")
     text = text.replace(includes, '#include "direct_q8.h"\n\n' + includes)
-    text = text.replace(load, """            // Modified by Mozkey contributors. Direct CPU Q8 Medium only.
-            if (cfg.quant_mode == MG_QUANT_Q8_0) {
+    text = text.replace(load, """        blocks.resize(L);
+        // Modified by Mozkey contributors. Direct CPU Q8 Medium only.
+        if (cfg.quant_mode == MG_QUANT_Q8_0) {
+            MozkeyQ8Batch batch;
+            for (int32_t l = 0; l < L; ++l) {
                 if (is_swiglu || use_rmsnorm ||
-                    !LoadMozkeyQ8(tmap, l, D, qkv_out, F, use_sme2, blk)) {
+                    !LoadMozkeyQ8(tmap, l, D, qkv_out, F_default, use_sme2, blocks[l], batch)) {
                     err = "invalid Mozkey Medium layer";
                     return false;
                 }
-                blk.ffn_dim = F;
-                max_ffn = std::max(max_ffn, F);
-                continue;
+                blocks[l].ffn_dim = F_default;
             }
-""" + load)
+            if (!batch.Pack()) {
+                err = "invalid Mozkey Medium panels";
+                return false;
+            }
+            max_ffn = F_default;
+        } else for (int32_t l = 0; l < L; ++l) {""")
     (cpp / "direct_q8.h").write_bytes(Path(__file__).with_name("direct_q8.h").read_bytes())
     src.write_text(text, encoding="utf-8", newline="\n")
     add_ggml_loader(cpp / "ggml_charlm.cpp")

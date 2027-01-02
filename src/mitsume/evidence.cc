@@ -32,6 +32,12 @@ bool ValidReading(std::string_view text) {
   return true;
 }
 
+bool ValidLeftContext(std::string_view text) {
+  return text.size() <= kMaxLeftContext * 4 && Util::IsValidUtf8(text) &&
+         Util::CharsLen(text) <= kMaxLeftContext &&
+         text.find('\0') == std::string_view::npos;
+}
+
 bool ValidSurfaces(const std::vector<std::string>& surfaces) {
   if (surfaces.size() < 2 || surfaces.size() > kMaxPaths) return false;
   for (auto it = surfaces.begin(); it != surfaces.end(); ++it) {

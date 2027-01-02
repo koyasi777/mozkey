@@ -98,7 +98,11 @@ mozc_cc_library(
     name = "nano_process",
     srcs = ["nano_process.cc"],
     hdrs = ["nano_process.h"],
-    target_compatible_with = ["@platforms//os:macos"],
+    target_compatible_with = select({
+        "@platforms//os:linux": [],
+        "@platforms//os:macos": [],
+        "//conditions:default": ["@platforms//:incompatible"],
+    }),
     visibility = ["//visibility:private"],
     deps = [
         ":protocol",
@@ -123,10 +127,53 @@ mozc_cc_test(
     name = "nano_process_test",
     size = "small",
     srcs = ["nano_process_test.cc"],
-    target_compatible_with = ["@platforms//os:macos"],
+    linkstatic = True,
+    target_compatible_with = select({
+        "@platforms//os:linux": [],
+        "@platforms//os:macos": [],
+        "//conditions:default": ["@platforms//:incompatible"],
+    }),
     deps = [
-        ":mac_runtime",
         ":nano_process",
         ":worker",
+    ] + select({
+        "@platforms//os:linux": [":linux_runtime"],
+        "//conditions:default": [":mac_runtime"],
+    }),
+)
+
+config_setting(
+    name = "linux_with_mitsume",
+    constraint_values = ["@platforms//os:linux"],
+    define_values = {"mozkey_mitsume_nano": "1"},
+)
+
+mozc_cc_library(
+    name = "linux_runtime",
+    srcs = ["linux_runtime.cc"],
+    hdrs = ["linux_runtime.h"],
+    linkopts = select({
+        ":linux_with_mitsume": ["-lcrypto"],
+        "//conditions:default": [],
+    }),
+    local_defines = select({
+        ":linux_with_mitsume": ["MOZKEY_LINUX_MITSUME"],
+        "//conditions:default": [],
+    }),
+    target_compatible_with = ["@platforms//os:linux"],
+    visibility = ["//gui/config_dialog:__pkg__"],
+    deps = ["//base:system_util"],
+)
+
+mozc_cc_library(
+    name = "nano_linux",
+    srcs = ["nano_linux.cc"],
+    hdrs = ["nano_linux.h"],
+    target_compatible_with = ["@platforms//os:linux"],
+    deps = [
+        ":linux_runtime",
+        ":nano_process",
+        ":worker",
+        "//base:system_util",
     ],
 )

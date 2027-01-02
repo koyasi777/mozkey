@@ -101,6 +101,20 @@ def prepare_source(engine, root, *, packed):
     shutil.copyfile(TOOLS / f"{WORKER}.rs", crate / "bin" / f"{WORKER}.rs")
 
 
+def linux_source_paths(root, env):
+    """Map Rust source locations (including panic sites) in release workers."""
+    cargo = Path(env.get("CARGO_HOME") or Path.home() / ".cargo")
+    flags = []
+    # Rust applies the last match. Keep exported sources independent of
+    # whether cargo's cache happens to be placed inside the build directory.
+    for path, name in ((cargo, "cargo"), (root, "mitsume")):
+        source = str(path.resolve())
+        if "\x1f" in source:
+            raise ValueError("Invalid separator in Linux build path")
+        flags.append(f"--remap-path-prefix={source}=/mozkey/{name}")
+    return flags
+
+
 def build(root, *, target=None, sysroot=None, json_messages=False, cargo_cwd=None):
     """Build an exported worker tree. Only run tests on the matching host."""
     env = os.environ.copy()
@@ -147,16 +161,21 @@ def build(root, *, target=None, sysroot=None, json_messages=False, cargo_cwd=Non
         worker_target.macos_blas(root / "src")
     if triple == worker_target.MAC_ARM:
         worker_target.macos_arm64(root / "src")
-    if macos or triple == worker_target.WIN_ARM:
+    linux = triple in worker_target.LINUX
+    if linux:
+        env.pop("CARGO_BUILD_RUSTFLAGS", None)
+        rustflags.extend(linux_source_paths(root, env))
+        env.pop("CARGO_TARGET_" + triple.upper().replace("-", "_") + "_RUSTFLAGS", None)
+    if linux or macos or triple == worker_target.WIN_ARM:
         # Do not pass host CPU options to the portable CMake targets.
         for key in ("CC", "CXX", "CFLAGS", "CXXFLAGS", "CPPFLAGS", "ARCHFLAGS",
                     "CL", "_CL_", "LDFLAGS", "CMAKE_TOOLCHAIN_FILE", "CMAKE_GENERATOR",
                     "CMAKE_GENERATOR_PLATFORM", "CMAKE_GENERATOR_TOOLSET"):
             env.pop(key, None)
-    if triple in (worker_target.WIN_ARM, worker_target.MAC_INTEL):
+    if linux or triple in (worker_target.WIN_ARM, worker_target.MAC_INTEL):
         worker_target.build_bridge(root, host, triple, env, rustflags)
     # An explicit empty list also overrides target-cpu=native in Cargo config.
-    if macos or rustflags:
+    if linux or macos or rustflags:
         env["CARGO_ENCODED_RUSTFLAGS"] = "\x1f".join(rustflags)
 
     def run(*args):

@@ -69,10 +69,7 @@ bool ParseReady(std::string_view frame, Model model) {
 // bounded list of distinct, complete surfaces cross the private pipe.
 std::string MakeRequest(uint32_t id, const Query& query) {
   if (!id || !ValidReading(query.reading) || !ValidSurfaces(query.surfaces) ||
-      query.left.size() > kMaxLeftContext * 4 ||
-      !Util::IsValidUtf8(query.left) ||
-      Util::CharsLen(query.left) > kMaxLeftContext ||
-      query.left.find('\0') != std::string::npos)
+      !ValidLeftContext(query.left))
     return {};
   Struct request;
   auto& fields = *request.mutable_fields();

@@ -7,6 +7,7 @@
 #include <sys/types.h>
 
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <string>
 
@@ -24,10 +25,14 @@ class NanoProcess final {
   ~NanoProcess() { Stop(); }
 
   bool Start(const std::string& executable, const std::string& model_directory,
-             Model model = Model::kNano);
+             Model model = Model::kNano,
+             const std::function<bool()>& cancelled = {});
   bool Running();
-  std::shared_ptr<const Evidence> Convert(const Query& query,
-                                          const PublishForward& publish = {});
+  // A transport failure or cancellation invalidates the framing. The
+  // dispatcher must Stop() before starting another operation on failure.
+  std::shared_ptr<const Evidence> Convert(
+      const Query& query, const PublishForward& publish = {},
+      const std::function<bool()>& cancelled = {});
   void Stop();
 
  private:

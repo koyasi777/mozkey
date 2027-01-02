@@ -5,9 +5,24 @@
 // Mozc supplies complete surfaces. Both models share the same forward plan.
 // A reverse pass, when requested, only compares the strongest four surfaces.
 
+// Keep the already verified, read-only mapping. A reverse executor is
+// needed only if the gate opens *and* the caller accepts a second pass.
+// No input, candidate list, score or path is retained by this object.
+#[cfg(target_os = "linux")]
+struct PendingReverse {
+    file: SafetensorsFile,
+    config: CharLmConfigJson,
+    size: i32,
+    threads: i32,
+    device: DeviceMode,
+}
+
 pub struct DirectRuntime {
+    #[cfg(target_os = "linux")]
+    pending_reverse: Option<PendingReverse>,
     vocab: Vocab,
     lm: LmHolder,
+    #[cfg(not(target_os = "linux"))]
     prefix_ids: Vec<i32>,
     rw: f32,
     rc: f32,
@@ -46,6 +61,8 @@ impl DirectRuntime {
         let mut rc = opts.rc;
         // Vocab reserves five special token IDs.
         let size = (chars.len() + 5) as i32;
+        #[cfg(target_os = "linux")]
+        let mut pending_reverse = None;
         let (lm, backend) = match (cfg.model.as_str(), lm.shared, lm.fwd, lm.rev) {
             ("mitsume-v1-nano", Some(s), None, None)
                 if s.vocab_size == size && !s.shared_bidir.unwrap_or(false) =>
@@ -77,7 +94,37 @@ impl DirectRuntime {
                     opts.n_threads,
                 )?;
                 let b = m.backend_name();
-                let rev = GgmlCharLM::from_bundle(
+                // The two halves have disjoint weights. Retire the file pages
+                // consumed by the forward packer before building the reverse
+                // executor. Keep exactly the same open, validated mapping.
+                #[cfg(target_os = "linux")]
+                let st = {
+                    let mut st = st;
+                    if let Some(mapping) = std::sync::Arc::get_mut(&mut st.mmap) {
+                        // SAFETY: this is the read-only file mapping. from_bundle
+                        // has finished packing synchronously and destroyed its
+                        // temporary views. Executors that borrow data hold an
+                        // Arc and therefore cannot enter this exclusive branch.
+                        // A failed residency hint must not affect inference.
+                        let _ = unsafe {
+                            mapping.unchecked_advise(memmap2::UncheckedAdvice::DontNeed)
+                        };
+                    }
+                    st
+                };
+                #[cfg(target_os = "linux")]
+                let rev = {
+                    pending_reverse = Some(PendingReverse {
+                        file: st,
+                        config: r,
+                        size,
+                        threads: opts.n_threads,
+                        device: opts.device,
+                    });
+                    None
+                };
+                #[cfg(not(target_os = "linux"))]
+                let rev = Some(GgmlCharLM::from_bundle(
                     &r,
                     "lm.rev.",
                     &st,
@@ -85,20 +132,17 @@ impl DirectRuntime {
                     QuantMode::Q8_0,
                     opts.device,
                     opts.n_threads,
-                )?;
-                (
-                    LmHolder::Split {
-                        fwd: m,
-                        rev: Some(rev),
-                    },
-                    b,
-                )
+                )?);
+                (LmHolder::Split { fwd: m, rev }, b)
             }
             _ => return Err("unexpected model layout".into()),
         };
         Ok(Self {
+            #[cfg(target_os = "linux")]
+            pending_reverse,
             vocab,
             lm,
+            #[cfg(not(target_os = "linux"))]
             prefix_ids: Vec::new(),
             rw: rw.unwrap_or(tt.rw),
             rc: rc.unwrap_or(tt.rc),
@@ -106,25 +150,69 @@ impl DirectRuntime {
             backend,
         })
     }
+    fn has_reverse(&self) -> bool {
+        #[cfg(target_os = "linux")]
+        if self.pending_reverse.is_some() {
+            return true;
+        }
+        self.lm.has_reverse()
+    }
+
+    #[cfg(target_os = "linux")]
+    fn prepare_reverse(&mut self) -> Result<(), String> {
+        if let Some(pending) = &self.pending_reverse {
+            let LmHolder::Split { rev, .. } = &mut self.lm else {
+                return Err("incompatible reverse model".into());
+            };
+            *rev = Some(GgmlCharLM::from_bundle(
+                &pending.config,
+                "lm.rev.",
+                &pending.file,
+                pending.size,
+                QuantMode::Q8_0,
+                pending.device,
+                pending.threads,
+            )?);
+            self.pending_reverse = None;
+        }
+        Ok(())
+    }
+
+    fn clear_forward_cache(&mut self) {
+        match &mut self.lm {
+            LmHolder::Shared(fwd, _) | LmHolder::Split { fwd, .. } => fwd.clear_cache(),
+            LmHolder::None => unreachable!(),
+        }
+    }
     pub fn forward(&mut self, ctx: &str, texts: &[&str]) -> Result<(Vec<f32>, Vec<usize>), String> {
         if !(2..=16).contains(&texts.len()) {
             return Err("batch".into());
         }
         let plan = ExactForwardPlan::build(&self.vocab, ctx, self.lm.max_context(), texts);
-        // Allow only an exact prefix hit, even on backends that can extend KV.
-        // Exact reverse scoring builds a fresh batch and has no prefix state.
+        // The Linux server shares one worker across unrelated fields. A
+        // cancellation may arrive after forward scoring and before reverse.
+        // Retire input-derived prefixes before publishing scores or errors.
+        // Model weights stay resident. The reverse plan uses its own batch.
+        #[cfg(not(target_os = "linux"))]
         if self.prefix_ids != plan.prefix_ids {
-            match &mut self.lm {
-                LmHolder::Shared(fwd, _) | LmHolder::Split { fwd, .. } => fwd.clear_cache(),
-                LmHolder::None => unreachable!(),
-            }
+            self.clear_forward_cache();
         }
-        let f = self.lm.eval_exact_forward(&plan)?;
-        self.prefix_ids = plan.prefix_ids;
+        let result = self.lm.eval_exact_forward(&plan);
+        #[cfg(target_os = "linux")]
+        if !ctx.is_empty() || result.is_err() {
+            // The only reusable prefix is the fixed BOS, SEP pair of an
+            // empty context. It contains neither input nor candidates.
+            self.clear_forward_cache();
+        }
+        let f = result?;
+        #[cfg(not(target_os = "linux"))]
+        {
+            self.prefix_ids = plan.prefix_ids;
+        }
         if f.len() != texts.len() || !f.iter().all(|v| v.is_finite()) {
             return Err("forward".into());
         }
-        if !self.lm.has_reverse() {
+        if !self.has_reverse() {
             return Ok((f, Vec::new()));
         }
         let mut ids: Vec<_> = (0..texts.len()).collect();
@@ -149,6 +237,9 @@ impl DirectRuntime {
         {
             return Err("invalid shortlist".into());
         }
+        // Resolve the reverse context limits and BOS only after loading.
+        #[cfg(target_os = "linux")]
+        self.prepare_reverse()?;
         let texts: Vec<_> = ids.iter().map(|i| texts[*i]).collect();
         let rp = ExactReversePlan::build(
             &self.vocab,

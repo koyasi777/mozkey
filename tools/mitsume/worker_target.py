@@ -12,7 +12,8 @@ WIN_X64 = "x86_64-pc-windows-msvc"
 WIN_ARM = "aarch64-pc-windows-msvc"
 MAC_ARM = "aarch64-apple-darwin"
 MAC_INTEL = "x86_64-apple-darwin"
-TARGETS = (WIN_X64, WIN_ARM, MAC_ARM, MAC_INTEL)
+LINUX = ("x86_64-unknown-linux-gnu", "aarch64-unknown-linux-gnu")
+TARGETS = (WIN_X64, WIN_ARM, MAC_ARM, MAC_INTEL, *LINUX)
 
 
 def select(host, target):
@@ -100,11 +101,275 @@ def arm64_msvc(env, host, tools, flags):
                 PATH=str(binaries) + os.pathsep + env["PATH"])
 
 
+def linux_cpu_budget(cpp):
+    """Cap each private CPU pool by the worker's inherited affinity."""
+    # The portable bridge and the auxiliary kernels have separate pools.
+    # Cap both and the one-time weight conversion, keeping the original
+    # heuristics as ceilings. Do not forward host environment variables.
+    replace_once(cpp / "cpu_kernels.hpp",
+                 ("#include <thread>", "#include <thread>\n#include <sched.h>"),
+                 ("inline int pool_default_threads() {", """
+// Modified by Mozkey contributors. The worker inherits its CPU mask at spawn.
+inline int cpu_budget() {
+    static const int count = [] {
+        cpu_set_t cpus;
+        CPU_ZERO(&cpus);
+        if (sched_getaffinity(0, sizeof(cpus), &cpus) != 0) return 1;
+        return std::max(1, CPU_COUNT(&cpus));
+    }();
+    return count;
+}
+
+inline int pool_default_threads() {"""),
+                 ("return std::min(req, 32);", "return std::min({req, 32, cpu_budget()});"),
+                 ("return std::min(std::max(hw / 2, 2), 8);",
+                  "return std::min({std::max(hw / 2, 2), 8, cpu_budget()});"))
+    replace_once(cpp / "ggml_common.hpp",
+                 ("const int nt = default_threads(n_threads);",
+                  "const int nt = std::min(default_threads(n_threads), mitsume_cpu::cpu_budget());"),
+                 ("std::min((int)std::thread::hardware_concurrency(), 8)",
+                  "std::min(mitsume_cpu::cpu_budget(), 8)"))
+
+
+def linux_f16_tiles(cpp):
+    """Pack complete weight tiles using the same runtime ISA as inference."""
+    replace_once(cpp / "cpu_kernels.hpp", (
+        "struct PackedF16Mat {",
+        """// Modified by Mozkey contributors. Convert contiguous groups of eight
+// before transposing to [tile, K, 16]. Only the complete tiles use SIMD.
+// The scalar converter has its own subnormal rounding and NaN handling.
+#if defined(__x86_64__)
+#include "direct_tile.h"
+MITSUME_TARGET_AVX2_F16C inline void pack_mozkey_tile(
+        const float *src, int32_t stride, uint16_t *dst) {
+    for (int32_t k = 0; k < stride; k += 8) {
+        for (int half = 0; half < 16; half += 8) {
+            __m128i rows[8];
+            for (int r = 0; r < 8; ++r) {
+                const float *row = src + (size_t)(half + r) * stride + k;
+                const __m256 x = _mm256_loadu_ps(row);
+                // Positive binary32 encodings of 2^-14 and 65504 delimit the
+                // normal binary16 range. Keep zero, overflow and NaNs scalar.
+                const __m256i magnitude = _mm256_and_si256(
+                    _mm256_castps_si256(x), _mm256_set1_epi32(0x7fffffff));
+                const __m256i special = _mm256_or_si256(
+                    _mm256_cmpgt_epi32(_mm256_set1_epi32(0x38800000), magnitude),
+                    _mm256_cmpgt_epi32(magnitude, _mm256_set1_epi32(0x477fe000)));
+                if (_mm256_movemask_epi8(special)) {
+                    alignas(16) uint16_t scalar[8];
+                    for (int j = 0; j < 8; ++j)
+                        scalar[j] = f32_to_ieee_f16_scalar(row[j]);
+                    rows[r] = _mm_load_si128(reinterpret_cast<const __m128i *>(scalar));
+                } else {
+                    rows[r] = _mm256_cvtps_ph(x, _MM_FROUND_TO_NEAREST_INT);
+                }
+            }
+            store_mozkey_f16_tile(rows, dst + (size_t)k * 16 + half);
+        }
+    }
+}
+#endif
+
+struct PackedF16Mat {"""), (
+        """        std::memset(panels.data(), 0, panels.size() * sizeof(uint16_t));
+        for (int32_t t = 0; t < n_tiles; ++t) {""",
+        """        int32_t first_scalar = 0;
+#if defined(__x86_64__)
+        if (K > 0 && K % 8 == 0 && cpu_features().avx2_fma && cpu_features().f16c) {
+            first_scalar = N / 16;
+            // Independent complete tiles only. Reuse the bounded inference
+            // pool, then finish any masked tail on the calling thread.
+            auto * dst = panels.data();
+            parallel_for_range(first_scalar, 128, [&](int32_t begin, int32_t end) {
+                for (int32_t t = begin; t < end; ++t) {
+                    const size_t offset = (size_t)t * K * 16;
+                    pack_mozkey_tile(w_nxk + offset, K, dst + offset);
+                }
+            }, 64);
+        }
+#endif
+        if (first_scalar == n_tiles) return;
+        const size_t start = (size_t)first_scalar * K * 16;
+        std::memset(panels.data() + start, 0, (panels.size() - start) * sizeof(uint16_t));
+        for (int32_t t = first_scalar; t < n_tiles; ++t) {"""))
+    shutil.copyfile(Path(__file__).with_name("direct_tile.h"), cpp / "direct_tile.h")
+
+
+def linux_dense_f16(cpp):
+    """Pack dense Nano matrices once per attention group and once per FFN."""
+    header = "/// Direct CPU CharLM executor:"
+    load = "            if (!load_charlm_layer_f32(tmap, l, D, qkv_out, F_default,"
+    replace_once(cpp / "direct_charlm_sme2.hpp",
+                 ("struct DirectLMBlock {", """struct DirectLMBlock {
+    // Modified by Mozkey contributors. Index, never a pointer into a vector.
+    // -1 denotes the original per-layer path (including Medium).
+    int mozkey_attention_owner = -1;"""),
+                 ("        blocks.resize(L);", """        blocks.resize(L);
+        for (auto & block : blocks) block.mozkey_attention_owner = -1;"""),
+                 ("            const auto & blk = blocks[l];", """            const auto & blk = blocks[l];
+            const auto & attention = blk.mozkey_attention_owner < 0
+                ? blk : blocks[blk.mozkey_attention_owner];"""),
+                 ("blk.qkv.matmul(", "attention.qkv.matmul("),
+                 ("blk.proj.matmul(", "attention.proj.matmul("),
+                 (header, '#include "direct_f16.h"\n\n' + header),
+                 (load, """            // Modified by Mozkey contributors. Avoid temporary F32 matrices.
+            if (cfg.quant_mode == MG_QUANT_F16 && use_rmsnorm && is_swiglu &&
+                !use_sme2 && mitsume_cpu::cpu_features().avx2_fma &&
+                mitsume_cpu::cpu_features().f16c &&
+                LoadMozkeyDenseF16(tmap, cfg, l, qkv_out, blocks)) {
+                max_ffn = std::max(max_ffn, blk.ffn_dim);
+                continue;
+            }
+""" + load))
+    shutil.copyfile(Path(__file__).with_name("direct_f16.h"), cpp / "direct_f16.h")
+
+
+def linux_mapped_embedding(crate):
+    """Borrow the checked Nano F32 mapping. Reuse the Medium output head."""
+    # The bridge is private to the exported worker. Make the lifetime
+    # contract explicit on both sides of the FFI. All other callers and
+    # models continue to materialize their own data.
+    cpp = crate / "cpp"
+    replace_once(crate / "src/config.rs",
+                 ("    pub mmap: Mmap,", "    pub mmap: std::sync::Arc<Mmap>,"),
+                 ("Ok(Self { mmap, data_offset, entries })",
+                  "Ok(Self { mmap: std::sync::Arc::new(mmap), data_offset, entries })"))
+    replace_once(crate / "src/lib.rs", (
+        "    ffn_map: [i32; 64],",
+        "    ffn_map: [i32; 64],\n    borrow_embedding: i32,"), (
+        "    raw: *mut MgCharLM,",
+        """    raw: *mut MgCharLM,
+    // Modified by Mozkey contributors. Drop destroys the native
+    // executor before Rust releases the owner's final mapping reference.
+    _embedding_owner: Option<std::sync::Arc<memmap2::Mmap>>,"""), (
+        "        let c_cfg = MgCharLMConfig {",
+        """        let embedding_owner = (prefix == "lm.shared." &&
+            st.entries.get("lm.shared.emb.weight").is_some_and(|v| v.dtype == 0))
+            .then(|| std::sync::Arc::clone(&st.mmap));
+        let c_cfg = MgCharLMConfig {
+            borrow_embedding: i32::from(embedding_owner.is_some()),"""), (
+        "            max_context: cfg.max_context as usize,\n            rev_max_context:",
+        "            _embedding_owner: embedding_owner,\n"
+        "            max_context: cfg.max_context as usize,\n            rev_max_context:"))
+    replace_once(cpp / "mitsume_ggml.h", (
+        "    int32_t ffn_map[64];",
+        """    int32_t ffn_map[64];
+    // Modified by Mozkey contributors. Set only if emb.weight is kept
+    // mapped and read-only through mg_charlm_destroy().
+    int32_t borrow_embedding;"""))
+    replace_once(cpp / "direct_charlm_sme2.hpp", (
+        "    std::vector<float> emb_f32;",
+        """    const float* embedding = nullptr;
+    std::vector<float> emb_f32;
+    MozkeyMediumEmbedding emb_f16;"""), (
+        "        if (!load_charlm_emb_f32(tmap, D, emb_f32, emb_rows, emb_dim, err)) return false;",
+        """        // Modified by Mozkey contributors. The packed output head
+        // still uses the original converter. Avoid copying the full F32
+        // input embedding just to read selected token rows.
+        if (cfg.borrow_embedding) {
+            const auto* v = get_req("emb.weight");
+            if (!v || !v->data || v->dtype != 0 || v->ndim != 2 ||
+                cfg.vocab_size <= 0 || D <= 0 ||
+                v->shape[0] != cfg.vocab_size || v->shape[1] != D ||
+                v->nbytes != sizeof(float) * cfg.vocab_size * D ||
+                reinterpret_cast<uintptr_t>(v->data) % alignof(float)) {
+                err = "invalid mapped Nano embedding";
+                return false;
+            }
+            emb_rows = cfg.vocab_size;
+            emb_dim = D;
+            embedding = static_cast<const float*>(v->data);
+        } else if (use_int8 && mitsume_cpu::cpu_features().avx2_fma &&
+                   mitsume_cpu::cpu_features().f16c) {
+            const auto* v = get_req("emb.weight");
+            if (!v || cfg.vocab_size != cfg.output_vocab_size ||
+                !LoadMozkeyMediumEmbedding(*v, cfg.output_vocab_size, D, emb_f16, emb_head)) {
+                err = "invalid packed Medium embedding";
+                return false;
+            }
+            emb_rows = static_cast<int32_t>(v->shape[0]);
+            emb_dim = D;
+        } else {
+            if (!load_charlm_emb_f32(tmap, D, emb_f32, emb_rows, emb_dim, err)) return false;
+            embedding = emb_f32.data();
+        }"""), (
+        "        emb_head.pack_nxk_f32(emb_f32.data(),",
+        "        if (emb_f16.row.empty()) emb_head.pack_nxk_f32(embedding,"), (
+        "                std::memcpy(x_buf.data() + (size_t)t * D, emb_f32.data() + (size_t)tid * D, (size_t)D * sizeof(float));",
+        """                float* dst = x_buf.data() + (size_t)t * D;
+                if (!emb_f16.row.empty()) {
+                    ggml_fp16_to_fp32_row(emb_f16.Lookup(emb_head, tid), dst, D);
+                } else {
+                    std::memcpy(dst, embedding + (size_t)tid * D, (size_t)D * sizeof(float));
+                }"""), (
+        "emb_f32.data() + (size_t)tid * emb_dim,", "embedding + (size_t)tid * emb_dim,"))
+
+
+def linux_embeddings(cpp):
+    """Adapt just the private, revision-pinned CPU bridge."""
+    # Both lookups use the tied embedding. Share its read-only ggml tensor
+    # when the projection would have exactly the same layout and allocation.
+    replace_once(cpp / "ggml_charlm.cpp", (
+        "    uploads.emplace_back(lm->emb_f16, emb_f32);",
+        """    // Modified by Mozkey contributors. Share tied CPU weights.
+    const bool tied = lm->runner.is_cpu && q_head == GGML_TYPE_F16 &&
+                      !(repack_buft && can_cpu_repack(q_head, lm->emb_rows));
+    if (tied) {
+        uploads.emplace_back(lm->emb_f16, std::move(emb_f32));
+    } else {
+        uploads.emplace_back(lm->emb_f16, emb_f32);
+    }"""), (
+        """    lm->emb_head = new_2d_matmul_w(q_head, E, lm->emb_rows);
+    uploads.emplace_back(lm->emb_head, std::move(emb_f32));""",
+        """    if (tied) {
+        lm->emb_head = lm->emb_f16;
+    } else {
+        lm->emb_head = new_2d_matmul_w(q_head, E, lm->emb_rows);
+        uploads.emplace_back(lm->emb_head, std::move(emb_f32));
+    }"""))
+    # Nano expands a low-rank tail once, before the worker can accept input.
+    # Transpose the small projection once. Accumulate in the original order
+    # along k, so the compiler can vectorize independent output columns.
+    replace_once(cpp / "ggml_common.hpp", (
+        "    // tail_full[r, d] = sum_k t_f[r, k] * p_f[d, k]",
+        """    // Modified by Mozkey contributors. Project contiguous rows.
+    std::vector<float> proj(p_f.size());
+    for (int32_t k = 0; k < td; ++k) {
+        for (int32_t d = 0; d < D; ++d) {
+            proj[(size_t)k * D + d] = p_f[(size_t)d * td + k];
+        }
+    }"""), (
+        """        for (int32_t d = 0; d < D; ++d) {
+            const float * prow = p_f.data() + (size_t)d * (size_t)td;
+            float acc = 0.0f;
+            for (int32_t k = 0; k < td; ++k) acc += trow[k] * prow[k];
+            out[d] = acc;
+        }""",
+        """        std::fill_n(out, D, 0.0f);
+        for (int32_t k = 0; k < td; ++k) {
+            const float * row = proj.data() + (size_t)k * D;
+            for (int32_t d = 0; d < D; ++d) out[d] += trow[k] * row[d];
+        }"""))
+
+
 def build_bridge(root, host, target, env, flags):
     # Build in a short directory, independent of Cargo's OUT_DIR layout.
     # Preserve the link directives of the pinned build.rs.
     crate = root / "src/crates/mitsume-ggml"
     cpp = crate / "cpp"
+    if target in LINUX:
+        linux_embeddings(cpp)
+        linux_cpu_budget(cpp)
+        if target == "x86_64-unknown-linux-gnu":
+            linux_f16_tiles(cpp)
+            linux_dense_f16(cpp)
+            linux_mapped_embedding(crate)
+        # GCC/Clang expand __FILE__ in ggml even for release builds. Use
+        # one CMake argument, without interpolating host paths into code.
+        project = "project(mitsume_ggml_bridge C CXX)"
+        replace_once(cpp / "CMakeLists.txt", (project, project + """
+get_filename_component(mozkey_export "${CMAKE_CURRENT_SOURCE_DIR}/../../../.." ABSOLUTE)
+add_compile_options("-ffile-prefix-map=${mozkey_export}=/mozkey/mitsume")"""))
     base = root / "bridge"
     replace_once(cpp / "CMakeLists.txt", *(
         (f'set(GGML_{key} ON CACHE BOOL "" FORCE)',
@@ -121,6 +386,10 @@ def build_bridge(root, host, target, env, flags):
     cmake_env = env
     if target == WIN_ARM:
         cmake_env = arm64_msvc(env, host, tools, flags)
+        options.update(GGML_BLAS="OFF", GGML_ACCELERATE="OFF")
+    elif target in LINUX:
+        # Use baseline ggml and the worker's runtime CPU dispatch. No network
+        # downloads, host-native ISA flags or optional accelerator libraries.
         options.update(GGML_BLAS="OFF", GGML_ACCELERATE="OFF")
     elif target == MAC_INTEL:
         sdk = subprocess.check_output(
