@@ -6,11 +6,18 @@
 
 #include <memory>
 #include <string>
+#include <string_view>
 #include <utility>
 
 #include "zenz/zenz_wire_protocol.h"
 #include "zenz_scorer/llama_backend.h"
+#include "zenz_scorer/nagamochi_runtime.h"
 #include "zenz_scorer/posix_server.h"
+
+#if defined(__linux__) && !defined(__ANDROID__)
+#include "zenz_scorer/linux_inference_binary.h"
+#include "zenz_scorer/linux_inference_threads.h"
+#endif
 
 namespace mozc {
 namespace zenz_scorer {
@@ -18,6 +25,16 @@ namespace {
 
 constexpr int kMinimumNPredict = 4;
 constexpr int kMaximumNPredict = 256;
+
+std::string JoinPath(std::string_view directory, std::string_view name) {
+  if (directory.empty()) {
+    return std::string(name);
+  }
+  if (directory.back() == '/') {
+    return std::string(directory) + std::string(name);
+  }
+  return std::string(directory) + "/" + std::string(name);
+}
 
 PosixZenzResponse ChildUnavailableResponse() {
   PosixZenzResponse response;
@@ -27,6 +44,41 @@ PosixZenzResponse ChildUnavailableResponse() {
 }
 
 }  // namespace
+
+PosixScorerRuntimeOptions BundledPosixRuntimeOptions(
+    std::string_view executable_directory, std::string_view socket_path) {
+  PosixScorerRuntimeOptions options;
+  options.socket_path = std::string(socket_path);
+  auto& server = options.llama_server;
+  server.executable_path = JoinPath(executable_directory, "llama-server");
+  server.guard_executable_path =
+      JoinPath(executable_directory, "mozc_zenz_guard");
+
+  const std::string models = JoinPath(executable_directory, "models");
+  static_assert(zenz::kZenzWireVersion == 1 || zenz::kZenzWireVersion == 2);
+  if constexpr (zenz::kZenzWireVersion == 2) {
+    server.model_path = JoinPath(models, kNagamochiModel);
+    server.context_size = kNagamochiContextSize;
+    server.additional_args = {"--parallel", "1", "--ctx-checkpoints", "2"};
+#if defined(__linux__) && !defined(__ANDROID__)
+    server.executable_path = SelectLinuxInferenceBinary(
+        server.executable_path, SupportsLinuxAvx2Worker());
+    // The pinned Linux server would run a dummy decode, clear its state,
+    // then decode again for WaitUntilReady(). Keep the authenticated
+    // completion as the single warm-up before exposing the scorer socket.
+    server.additional_args.push_back("--no-warmup");
+#endif
+  } else {
+    server.model_path = JoinPath(models, "zenz-v3.2-small-Q5_K_M.gguf");
+    server.context_size = 256;
+  }
+#if defined(__linux__) && !defined(__ANDROID__)
+  server.threads = GetLinuxInferenceThreads(server.threads);
+#endif
+  // Disable the global RAM cache independently from per-request settings.
+  server.disable_global_prompt_cache = true;
+  return options;
+}
 
 PosixScorerRuntime::PosixScorerRuntime(PosixScorerRuntimeOptions options)
     : options_(std::move(options)), llama_process_(options_.llama_server) {}

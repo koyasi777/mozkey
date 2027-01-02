@@ -1,6 +1,7 @@
 #ifndef MOZC_ZENZ_SCORER_LLAMA_HTTP_CLIENT_H_
 #define MOZC_ZENZ_SCORER_LLAMA_HTTP_CLIENT_H_
 
+#include <chrono>
 #include <cstdint>
 #include <string>
 
@@ -28,6 +29,10 @@ struct LlamaHttpCompletionRequest {
   NagamochiSlot* slot = nullptr;
   uint64_t history_scope = 0;
   bool prepare_history = false;
+  // Local only. The incoming request and inference share this monotonic
+  // deadline. Standalone callers still have their usual relative timeout.
+  std::chrono::steady_clock::time_point deadline =
+      std::chrono::steady_clock::time_point::max();
 };
 
 struct LlamaHttpCompletionResponse {

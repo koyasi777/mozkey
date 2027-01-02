@@ -26,7 +26,9 @@
 #include <sys/wait.h>
 #include <unistd.h>
 
+#if defined(__APPLE__)
 extern char** environ;
+#endif
 
 namespace {
 
@@ -261,6 +263,13 @@ int RunGuard(const char* const* argv, int api_key_fd) {
 #if defined(__GLIBC__)
 #if __GLIBC_PREREQ(2, 34)
   if (rc == 0) {
+    rc = ::posix_spawn_file_actions_addchdir_np(&actions, "/");
+  }
+  if (rc == 0) {
+    rc = ::posix_spawn_file_actions_addopen(
+        &actions, STDIN_FILENO, "/dev/null", O_RDONLY, 0);
+  }
+  if (rc == 0) {
     rc = ::posix_spawn_file_actions_addclosefrom_np(
         &actions, kWorkerKeyFd + 1);
   }
@@ -301,27 +310,17 @@ int RunGuard(const char* const* argv, int api_key_fd) {
   }
   worker_argv.push_back(nullptr);
 
-  // Ignore inherited external API credentials: llama.cpp appends keys from
-  // LLAMA_API_KEY and LLAMA_ARG_API_KEY_FILE rather than replacing them.
-  // The one key supplied by Mozkey must be the only accepted credential.
 #if defined(__linux__) && !defined(__ANDROID__)
-  std::vector<char*> worker_environment;
-  for (char** item = environ; *item != nullptr; ++item) {
-    const std::string_view variable(*item);
-    if (variable.starts_with("LLAMA_API_KEY=") ||
-        variable.starts_with("LLAMA_ARG_API_KEY_FILE=")) {
-      continue;
-    }
-    worker_environment.push_back(*item);
-  }
-  worker_environment.push_back(nullptr);
+  // Do not pass through application state or llama.cpp environment options,
+  // even when the guard was started by an earlier version of the scorer.
+  char* worker_environment[] = {nullptr};
 #endif
   pid_t child_pid = -1;
   if (rc == 0) {
     rc = ::posix_spawn(&child_pid, argv[0], &actions, &attributes,
                        const_cast<char* const*>(worker_argv.data()),
 #if defined(__linux__) && !defined(__ANDROID__)
-                       worker_environment.data());
+                       worker_environment);
 #else
                        environ);
 #endif

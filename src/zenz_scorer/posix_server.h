@@ -1,6 +1,7 @@
 #ifndef MOZC_ZENZ_SCORER_POSIX_SERVER_H_
 #define MOZC_ZENZ_SCORER_POSIX_SERVER_H_
 
+#include <chrono>
 #include <cstdint>
 #include <functional>
 #include <string>
@@ -20,6 +21,10 @@ struct PosixZenzRequest {
   int peer_fd = -1;
   uint64_t history_scope = 0;
   bool prepare_history = false;
+  // Local only. The incoming request and inference share this monotonic
+  // deadline. Standalone callers still have their usual relative timeout.
+  std::chrono::steady_clock::time_point deadline =
+      std::chrono::steady_clock::time_point::max();
 };
 
 struct PosixZenzResponse {
@@ -47,6 +52,7 @@ class PosixZenzScorerServer final {
   bool ServeOne(int timeout_msec, std::string* error);
 
  private:
+  friend class ConnectedSocketTestPeer;
   bool HandleClient(int client_fd, std::string* error);
   void Reset();
 

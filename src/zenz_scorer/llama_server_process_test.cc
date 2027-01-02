@@ -103,6 +103,37 @@ LlamaServerProcessOptions MakeOptions(const std::string& model_path) {
   return options;
 }
 
+#if defined(__linux__) && !defined(__ANDROID__)
+TEST(LlamaServerProcessTest, DoesNotInheritApplicationEnvironmentOrDirectory) {
+  TemporaryModel model;
+  ASSERT_FALSE(model.path().empty());
+  ASSERT_NE(std::getenv("TEST_SRCDIR"), nullptr);
+  auto options = MakeOptions(model.path());
+  options.additional_args = {"--test-mode=isolated-linux"};
+  LlamaServerProcess process(std::move(options));
+  std::string error;
+  ASSERT_TRUE(process.Start(&error)) << error;
+  EXPECT_TRUE(process.running());
+  process.Stop();
+}
+
+TEST(LlamaServerProcessTest, RejectsRelativeInputsBeforeChangingDirectory) {
+  TemporaryModel model;
+  ASSERT_FALSE(model.path().empty());
+  for (int i = 0; i < 3; ++i) {
+    auto options = MakeOptions(model.path());
+    if (i == 0) options.executable_path = "./llama";
+    if (i == 1) options.guard_executable_path = "./guard";
+    if (i == 2) options.model_path = "./model";
+    LlamaServerProcess process(std::move(options));
+    std::string error;
+    EXPECT_FALSE(process.Start(&error));
+    EXPECT_EQ(error, "relative_runtime_path");
+    EXPECT_FALSE(process.running());
+  }
+}
+#endif
+
 TEST(LlamaServerProcessTest, StartsWithRandomEndpointAndStopsChild) {
   TemporaryModel model;
   ASSERT_FALSE(model.path().empty());
@@ -162,6 +193,21 @@ TEST(LlamaServerProcessTest, GeneratesNewApiKeyForEachLaunch) {
   ASSERT_TRUE(process.Start(&error)) << error;
   EXPECT_NE(process.api_key(), first_key);
   process.Stop();
+}
+
+TEST(LlamaServerProcessTest, RetriesWhileModelLoads) {
+  TemporaryModel model;
+  ASSERT_FALSE(model.path().empty());
+
+  auto options = MakeOptions(model.path());
+  options.additional_args = {"--test-mode=loading"};
+  options.readiness_probe_interval_msec = 250;
+  LlamaServerProcess process(std::move(options));
+  std::string error;
+  ASSERT_TRUE(process.Start(&error)) << error;
+  EXPECT_TRUE(process.running());
+  process.Stop();
+  EXPECT_FALSE(process.running());
 }
 
 TEST(LlamaServerProcessTest, ReadinessTimeoutTerminatesChild) {

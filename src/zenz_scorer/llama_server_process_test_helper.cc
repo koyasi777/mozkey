@@ -224,6 +224,8 @@ int RunServer(const Options& options) {
     return 21;
   }
 
+  bool first_completion = true;
+  int loading_replies = options.test_mode == "loading" ? 3 : 0;
   while (g_shutdown_requested == 0) {
     pollfd descriptor = {};
     descriptor.fd = listen_fd;
@@ -252,7 +254,8 @@ int RunServer(const Options& options) {
       const std::string authorization =
           "Authorization: Bearer " + options.api_key + "\r\n";
       const bool authenticated = request.find(authorization) != std::string::npos;
-      if (options.test_mode == "never-ready") {
+      if (options.test_mode == "never-ready" || loading_replies > 0) {
+        if (loading_replies > 0) --loading_replies;
         SendAll(client_fd,
                 "HTTP/1.1 503 Service Unavailable\r\n"
                 "Content-Length: 0\r\nConnection: close\r\n\r\n");
@@ -261,11 +264,28 @@ int RunServer(const Options& options) {
                 "HTTP/1.1 401 Unauthorized\r\n"
                 "Content-Length: 0\r\nConnection: close\r\n\r\n");
       } else {
-        constexpr std::string_view kBody = "{\"content\":\"ready\"}";
+        if (first_completion) {
+          // Validate the actual HTTP request made during scorer startup.
+          if ((options.test_mode == "probe-v1" &&
+               request.find("\"prompt\":\"\uEE02\uEE00テスト\uEE01\"") ==
+                   std::string::npos) ||
+              (options.test_mode == "probe-v2" &&
+               request.find("\"prompt\":\"\uEE00テスト\uEE01\"") ==
+                   std::string::npos)) {
+            ::close(client_fd);
+            ::close(listen_fd);
+            return 22;
+          }
+        }
+        // The startup probe accepts at most four characters. Keep its reply
+        // distinct from the result expected by the actual conversion test.
+        const std::string_view body =
+            first_completion ? R"({"content":"ok"})" : R"({"content":"ready"})";
+        first_completion = false;
         const std::string response =
             "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n"
-            "Content-Length: " + std::to_string(kBody.size()) +
-            "\r\nConnection: close\r\n\r\n" + std::string(kBody);
+            "Content-Length: " + std::to_string(body.size()) +
+            "\r\nConnection: close\r\n\r\n" + std::string(body);
         SendAll(client_fd, response);
       }
     }
@@ -325,6 +345,22 @@ int main(int argc, char** argv) {
   if (!ParseOptions(argc, argv, &options)) {
     return 10;
   }
+#if defined(__linux__) && !defined(__ANDROID__)
+  if (options.test_mode == "isolated-linux") {
+    // Test only the child's own attributes. Do not output inherited values.
+    char cwd[2] = {};
+    struct stat input = {}, null_device = {};
+    if (::getenv("TEST_SRCDIR") || ::getenv("TEST_WORKSPACE") ||
+        ::getenv("LLAMA_ARG_LOG_FILE") || ::getenv("HF_REPO") ||
+        ::getenv("AIP_HTTP_PORT") || ::getenv("GGML_BACKEND_PATH") ||
+        ::getcwd(cwd, sizeof(cwd)) == nullptr || std::strcmp(cwd, "/") != 0 ||
+        ::fstat(STDIN_FILENO, &input) != 0 ||
+        ::stat("/dev/null", &null_device) != 0 || !S_ISCHR(input.st_mode) ||
+        input.st_rdev != null_device.st_rdev) {
+      return 74;
+    }
+  }
+#endif
   if (options.test_mode == "exit") {
     return 11;
   }

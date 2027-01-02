@@ -20,10 +20,7 @@
 #include <arpa/inet.h>
 #if defined(__APPLE__)
 #include <crt_externs.h>
-#elif defined(__linux__) && !defined(__ANDROID__)
-// Linux uses the process environment supplied by libc.
-extern char** environ;
-#else
+#elif !defined(__linux__) || defined(__ANDROID__)
 #error "Unsupported POSIX platform for Zenz guard spawning"
 #endif
 #include <fcntl.h>
@@ -36,6 +33,7 @@ extern char** environ;
 #include <sys/wait.h>
 #include <unistd.h>
 
+#include "zenz/zenz_wire_protocol.h"
 #include "zenz_scorer/llama_http_client.h"
 #include "zenz_scorer/llama_server_guard_protocol.h"
 
@@ -58,13 +56,10 @@ constexpr int kStopPollIntervalMsec = 25;
 constexpr size_t kMaximumCapturedOutputBytes = 4096;
 constexpr int kGuardStartupTimeoutMsec = 5000;
 constexpr int kGuardShutdownTimeoutMsec = 4500;
-constexpr char kReadinessPrompt[] =
-#if !defined(__APPLE__)
-    "\xEE\xB8\x82"
-#endif
-    "\xEE\xB8\x80\xE3\x83\x86\xE3\x82\xB9\xE3\x83\x88"
-    "\xEE\xB8\x81";
-
+// Only the legacy model expects a context marker before a standalone query.
+constexpr std::string_view kReadinessPrompt =
+    zenz::kZenzWireVersion == 1 ? "\uEE02\uEE00テスト\uEE01"
+                                : "\uEE00テスト\uEE01";
 
 bool SetCloseOnExec(int fd) {
   int flags;
@@ -262,6 +257,16 @@ bool ValidateModel(const std::string& path, std::string* error) {
 
 bool ValidateOptions(const LlamaServerProcessOptions& options,
                      std::string* error) {
+#if defined(__linux__) && !defined(__ANDROID__)
+  // The child runs in /, independent of the application's current directory.
+  for (const auto* path : {&options.executable_path,
+                           &options.guard_executable_path, &options.model_path}) {
+    if (!path->empty() && path->front() != '/') {
+      *error = "relative_runtime_path";
+      return false;
+    }
+  }
+#endif
   if (!ValidateExecutable(options.executable_path, error) ||
       !ValidateModel(options.model_path, error)) {
     return false;
@@ -600,6 +605,13 @@ bool LlamaServerProcess::Spawn(std::string* error) {
 #if defined(__GLIBC__)
 #if __GLIBC_PREREQ(2, 34)
   if (result == 0) {
+    result = ::posix_spawn_file_actions_addchdir_np(&actions, "/");
+  }
+  if (result == 0) {
+    result = ::posix_spawn_file_actions_addopen(
+        &actions, STDIN_FILENO, "/dev/null", O_RDONLY, 0);
+  }
+  if (result == 0) {
     result = ::posix_spawn_file_actions_addclosefrom_np(
         &actions, kGuardApiKeyFd + 1);
   }
@@ -635,19 +647,10 @@ bool LlamaServerProcess::Spawn(std::string* error) {
 #if defined(__APPLE__)
     char* const* child_environment = *_NSGetEnviron();
 #else
-    // Do not forward externally supplied llama.cpp credential overrides to
-    // guard or worker. Authentication must use only our private key channel.
-    std::vector<char*> private_environment;
-    for (char** item = environ; *item != nullptr; ++item) {
-      const std::string_view variable(*item);
-      if (variable.starts_with("LLAMA_API_KEY=") ||
-          variable.starts_with("LLAMA_ARG_API_KEY_FILE=")) {
-        continue;
-      }
-      private_environment.push_back(*item);
-    }
-    private_environment.push_back(nullptr);
-    char* const* child_environment = private_environment.data();
+    // Guard and worker take all settings from checked arguments and
+    // inherited protocol FDs. Do not expose the desktop environment or
+    // accept implicit model, logging, network or loader overrides.
+    char* child_environment[] = {nullptr};
 #endif
     result = ::posix_spawn(&guard_pid, options_.guard_executable_path.c_str(),
                            &actions, &attributes, argv.data(),
@@ -729,6 +732,18 @@ bool LlamaServerProcess::WaitUntilReady(std::string* error) {
                             options_.readiness_timeout_msec);
   std::string last_debug = "server_not_ready";
 
+  const auto max_interval =
+      std::chrono::milliseconds(options_.readiness_probe_interval_msec);
+  auto interval = max_interval;
+#if defined(__linux__) && !defined(__ANDROID__)
+  if constexpr (zenz::kZenzWireVersion == 2) {
+    // A cached local model can become ready well inside the 250 ms poll
+    // interval. Check early, then back off to the normal cadence on slow
+    // starts. Only the authenticated completion can establish readiness.
+    interval = std::min(max_interval, std::chrono::milliseconds(16));
+  }
+#endif
+
   while (std::chrono::steady_clock::now() < deadline) {
     int status = 0;
     if (ReapIfExited(&status)) {
@@ -751,6 +766,9 @@ bool LlamaServerProcess::WaitUntilReady(std::string* error) {
     // Use the minimum supported generation size so cold-start validation does
     // not spend time producing tokens that will be discarded.
     request.n_predict = 4;
+    // A relative probe timeout is clamped by the HTTP client. Do not let
+    // that minimum or descheduling extend the absolute startup budget.
+    request.deadline = deadline;
     request.timeout_msec = static_cast<uint32_t>(std::min(
         options_.readiness_probe_timeout_msec, remaining_msec));
     request.max_output_chars = 4;
@@ -758,6 +776,10 @@ bool LlamaServerProcess::WaitUntilReady(std::string* error) {
 
     const LlamaHttpCompletionResponse response =
         PostLlamaHttpCompletion(request);
+    if (std::chrono::steady_clock::now() >= deadline) {
+      last_debug = "readiness_probe_expired";
+      break;
+    }
     if (response.status == LlamaHttpCompletionStatus::kOk) {
       return true;
     }
@@ -769,13 +791,8 @@ bool LlamaServerProcess::WaitUntilReady(std::string* error) {
     if (after_probe >= deadline) {
       break;
     }
-    const auto sleep_duration = std::min(
-        std::chrono::milliseconds(options_.readiness_probe_interval_msec),
-        std::chrono::duration_cast<std::chrono::milliseconds>(deadline -
-                                                               after_probe));
-    if (sleep_duration.count() > 0) {
-      std::this_thread::sleep_for(sleep_duration);
-    }
+    std::this_thread::sleep_until(std::min(deadline, after_probe + interval));
+    interval = std::min(max_interval, interval * 2);
   }
 
   int status = 0;

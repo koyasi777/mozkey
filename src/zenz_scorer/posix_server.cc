@@ -39,7 +39,6 @@ using ::mozc::zenz::kZenzWireVersion;
 using ::mozc::zenz::ZenzWireRequestHeader;
 using ::mozc::zenz::ZenzWireResponseHeader;
 
-constexpr uint32_t kMaxPromptBytes = 8192;
 constexpr uint32_t kMaxOutputChars = 256;
 // Production live-conversion requests normally carry their own much shorter
 // deadline. This is only the defensive upper ceiling accepted by the local
@@ -107,6 +106,10 @@ bool WaitForFd(int fd, short events, Deadline deadline, bool* timed_out) {
     descriptor.events = events;
     const int result = ::poll(&descriptor, 1, timeout_msec);
     if (result > 0) {
+      if (Clock::now() >= deadline) {
+        *timed_out = true;
+        return false;
+      }
       if ((descriptor.revents & (POLLERR | POLLHUP | POLLNVAL)) != 0 &&
           (descriptor.revents & events) == 0) {
         return false;
@@ -279,7 +282,8 @@ bool RemoveOwnedSocket(const std::string& socket_path, bool require_socket,
 }
 
 bool SendResponse(int fd, uint32_t generation,
-                  const PosixZenzResponse& response) {
+                  const PosixZenzResponse& response,
+                  Deadline limit = Deadline::max()) {
   ZenzWireResponseHeader header = {};
   header.magic = kZenzWireMagic;
   header.version = kZenzWireVersion;
@@ -290,8 +294,8 @@ bool SendResponse(int fd, uint32_t generation,
   header.value_size = static_cast<uint32_t>(response.value.size());
   header.debug_size = static_cast<uint32_t>(response.debug.size());
 
-  const Deadline deadline =
-      Clock::now() + std::chrono::milliseconds(kResponseWriteTimeoutMsec);
+  const Deadline deadline = std::min(
+      limit, Clock::now() + std::chrono::milliseconds(kResponseWriteTimeoutMsec));
   bool timed_out = false;
   if (!WriteAll(fd, &header, sizeof(header), deadline, &timed_out)) {
     return false;
@@ -304,6 +308,13 @@ bool SendResponse(int fd, uint32_t generation,
   return response.debug.empty() ||
          WriteAll(fd, response.debug.data(), header.debug_size, deadline,
                   &timed_out);
+}
+
+PosixZenzResponse TimeoutResponse() {
+  PosixZenzResponse response;
+  response.status = kZenzWireStatusTimeout;
+  response.debug = "request_timeout";
+  return response;
 }
 
 PosixZenzResponse ErrorResponse(const std::string& debug) {
@@ -479,7 +490,7 @@ bool PosixZenzScorerServer::HandleClient(int client_fd,
                  ErrorResponse("bad_request_header"));
     return true;
   }
-  if (header.prompt_size == 0 || header.prompt_size > kMaxPromptBytes) {
+  if (header.prompt_size == 0 || header.prompt_size > zenz::kPosixMaxPromptBytes) {
     SendResponse(client_fd, header.generation,
                  ErrorResponse(header.prompt_size == 0
                                    ? "empty_prompt"
@@ -489,42 +500,71 @@ bool PosixZenzScorerServer::HandleClient(int client_fd,
 
   PosixZenzRequest request;
   request.generation = header.generation;
-  request.timeout_msec = std::clamp<uint32_t>(
-      header.timeout_msec == 0 ? kMaxRequestTimeoutMsec
-                               : header.timeout_msec,
-      50, kMaxRequestTimeoutMsec);
+  // A nonzero wire value is the client's remaining allowance. A minimum
+  // here would extend short requests, including the final part of startup.
+  // Keep the zero sentinel and upper bound. The HTTP layer also receives
+  // the absolute deadline, even if its relative timeout has a minimum.
+  request.timeout_msec = header.timeout_msec == 0
+                             ? kMaxRequestTimeoutMsec
+                             : std::min(header.timeout_msec, kMaxRequestTimeoutMsec);
   request.max_output_chars = std::clamp<uint32_t>(
       header.max_output_chars == 0 ? kMaxOutputChars
                                    : header.max_output_chars,
       1, kMaxOutputChars);
   request.prompt.resize(header.prompt_size);
 
-  const Deadline request_deadline =
-      Clock::now() + std::chrono::milliseconds(request.timeout_msec);
+  // The wire timeout covers one request. Header, history, body and backend
+  // must not each receive a new allowance. The header itself retains its
+  // independent ceiling until the requested timeout is known.
+  request.deadline = started + std::chrono::milliseconds(request.timeout_msec);
   if (zenz::HasHistoryScope(header.kind)) {
     if (!ReadAll(client_fd, &request.history_scope,
-                 sizeof(request.history_scope), request_deadline, &timed_out) ||
+                 sizeof(request.history_scope), request.deadline, &timed_out) ||
         !request.history_scope) {
       SendResponse(client_fd, request.generation,
-                   ErrorResponse("invalid_scope"));
+                   timed_out ? TimeoutResponse() : ErrorResponse("invalid_scope"));
       return true;
     }
     request.prepare_history = header.kind == zenz::kZenzWireKindPrepare;
   }
   if (!ReadAll(client_fd, request.prompt.data(), header.prompt_size,
-               request_deadline, &timed_out)) {
+               request.deadline, &timed_out)) {
     SendResponse(client_fd, request.generation,
-                 ErrorResponse(timed_out ? "prompt_read_timeout"
-                                         : "prompt_read_failed"));
+                 timed_out ? TimeoutResponse() : ErrorResponse("prompt_read_failed"));
     return true;
   }
 
-  // The synchronous backend can monitor peer closure while it waits for
-  // llama-server. A disconnected client must not occupy the serial scorer.
+#if defined(__linux__) && !defined(__ANDROID__)
+  // A complete frame can outlive its requester in the serial accept queue.
+  // Use the same cancellation contract as the HTTP transport: after the
+  // sole request, readable data (including EOF) is not a new transaction.
+  // Retire it before handing any input to the backend. Keep monitoring
+  // peer_fd during inference for a disconnect racing this check.
+  pollfd peer = {};
+  peer.fd = client_fd;
+  peer.events = POLLIN;
+  int ready;
+  do {
+    ready = ::poll(&peer, 1, 0);
+  } while (ready < 0 && errno == EINTR && Clock::now() < request.deadline);
+  if (ready < 0) {
+    *error = ErrnoTag("request_peer_poll_failed");
+    return true;
+  }
+  if (ready > 0) return true;
+#endif
   request.peer_fd = client_fd;
-  PosixZenzResponse response =
-      backend_ ? backend_(request)
-               : ErrorResponse("backend_unavailable");
+  PosixZenzResponse response;
+  if (Clock::now() >= request.deadline) {
+    response = TimeoutResponse();
+  } else if (backend_) {
+    response = backend_(request);
+    if (response.status == kZenzWireStatusOk && Clock::now() >= request.deadline) {
+      response = TimeoutResponse();
+    }
+  } else {
+    response = ErrorResponse("backend_unavailable");
+  }
   if (response.status != kZenzWireStatusOk &&
       response.status != kZenzWireStatusError &&
       response.status != kZenzWireStatusTimeout) {
@@ -542,7 +582,11 @@ bool PosixZenzScorerServer::HandleClient(int client_fd,
         std::numeric_limits<uint32_t>::max()));
   }
 
-  if (!SendResponse(client_fd, request.generation, response)) {
+  // A timeout notification may still be sent on the bounded error path;
+  // a successful candidate must not get an extra second to be delivered.
+  const auto limit = response.status == kZenzWireStatusOk ? request.deadline
+                                                          : Deadline::max();
+  if (!SendResponse(client_fd, request.generation, response, limit)) {
     *error = "response_write_failed";
   }
   return true;

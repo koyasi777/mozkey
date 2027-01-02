@@ -21,7 +21,10 @@ mozc_cc_test(
 
 mozc_cc_library(
     name = "nagamochi_prompt",
-    hdrs = ["nagamochi_prompt.h"],
+    hdrs = [
+        "completion_response.h",
+        "nagamochi_prompt.h",
+    ],
     deps = [
         "//zenz:nagamochi",
         "//zenz:wire_protocol",
@@ -77,7 +80,10 @@ mozc_cc_library(
         "@platforms//os:macos": [],
         "//conditions:default": ["@platforms//:incompatible"],
     }),
-    deps = [":llama_http_client"],
+    deps = [
+        ":llama_http_client",
+        "//zenz:wire_protocol",
+    ],
 )
 
 mozc_cc_binary(
@@ -169,9 +175,13 @@ mozc_cc_library(
     deps = [
         ":llama_backend",
         ":llama_server_process",
+        ":nagamochi_runtime",
         ":posix_server",
         "//zenz:wire_protocol",
-    ],
+    ] + select({
+        "@platforms//os:linux": [":linux_inference_binary", ":linux_inference_threads"],
+        "//conditions:default": [],
+    }),
 )
 
 mozc_cc_test(
@@ -228,6 +238,23 @@ mozc_cc_test(
 )
 
 mozc_cc_library(
+    name = "linux_inference_binary",
+    hdrs = ["linux_inference_binary.h"],
+    target_compatible_with = ["@platforms//os:linux"],
+)
+
+mozc_cc_test(
+    name = "linux_inference_binary_test",
+    size = "small",
+    srcs = ["linux_inference_binary_test.cc"],
+    target_compatible_with = ["@platforms//os:linux"],
+    deps = [
+        ":linux_inference_binary",
+        "//testing:gunit_main",
+    ],
+)
+
+mozc_cc_library(
     name = "linux_inference_threads",
     hdrs = ["linux_inference_threads.h"],
     target_compatible_with = ["@platforms//os:linux"],
@@ -278,12 +305,10 @@ mozc_cc_binary(
     visibility = ["//visibility:public"],
     deps = ["//zenz:wire_protocol"] + select({
         "@platforms//os:linux": [
-            ":linux_inference_threads",
             ":posix_runtime",
             "//zenz:unix_socket_path",
         ],
         "@platforms//os:macos": [
-            ":nagamochi_runtime",
             ":posix_runtime",
             "//zenz:unix_socket_path",
         ],
@@ -325,7 +350,6 @@ mozc_cc_binary(
     }),
     deps = ["//zenz:wire_protocol"] + select({
         "@platforms//os:macos": [
-            ":nagamochi_runtime",
             ":posix_runtime",
             "//zenz:unix_socket_path",
         ],

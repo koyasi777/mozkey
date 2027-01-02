@@ -20,6 +20,12 @@ namespace mozc {
 namespace zenz {
 namespace {
 
+#if defined(MOZKEY_LINUX_NAGAMOCHI)
+constexpr char kExpectedEndpoint[] = "/scorer-v2.sock";
+#else
+constexpr char kExpectedEndpoint[] = "/scorer.sock";
+#endif
+
 #if defined(__linux__)
 class ScopedXdgRuntimeDir final {
  public:
@@ -105,7 +111,7 @@ TEST(ZenzUnixSocketPathTest, ReturnsPlatformEndpoint) {
 #else
   EXPECT_EQ(directory.find("/tmp/mozc_zenz_"), 0);
 #endif
-  EXPECT_EQ(socket_path, directory + "/scorer.sock");
+  EXPECT_EQ(socket_path, directory + kExpectedEndpoint);
   EXPECT_TRUE(IsValidZenzUnixSocketPath(socket_path));
 #endif  // _WIN32
 }
@@ -175,7 +181,7 @@ TEST(ZenzUnixSocketPathTest, LinuxNormalizesTrailingSlash) {
   ScopedXdgRuntimeDir environment(with_slash.c_str());
   EXPECT_EQ(GetZenzUnixSocketDirectory(), root.path() + "/mozkey-zenz");
   EXPECT_EQ(GetZenzUnixSocketPath(),
-            root.path() + "/mozkey-zenz/scorer.sock");
+            root.path() + "/mozkey-zenz" + kExpectedEndpoint);
 }
 #endif  // __linux__
 

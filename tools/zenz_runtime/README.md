@@ -117,3 +117,35 @@ approved merely because the lock and staged hashes match.
   consumers instead of changing executable build/install logic.  This is
   intentional to keep the first migration low-risk: the lock is the single
   *editing* source, and the CI check enforces that all controlled copies match.
+
+## Linux x86-64 development staging
+
+Build the server and scorer with the same
+`--define=mozkey_linux_nagamochi=1` configuration. Apply the pinned tokenizer
+and both liveness patches as described in the Linux runtime notes before
+building llama-server. Stage in a new, private build directory on Linux with
+Python 3.11 or newer and GNU readelf.
+
+```bash
+python3 -B tools/zenz_runtime/stage_linux_runtime.py \
+  "$build_bin" "$verified_gguf" "$trusted_build_hashes" "$new_output"
+(cd "$new_output" && sha256sum --check SHA256SUMS)
+(cd "$staged_core" && sha256sum --check "$new_output/HOST.sha256")
+```
+
+Use absolute paths and a trusted, immutable build workspace. The input
+manifest is an authenticated build record of the form `sha256  filename`
+with two spaces, lowercase hex and one bare filename per line. Supply
+mozc_server, mozc_zenz_launcher, mozc_zenz_scorer, mozc_zenz_guard and
+llama-server from the same approved build. The format checks catch common
+mix-ups. The build pipeline must establish the provenance of the manifest
+and the artifacts. No network fetches or program execution of the inputs
+take place during staging.
+
+Only package the usr/ subtree of the new output. Keep both manifests for
+verification. The server belongs to the core package. Require that exact
+core when installing or updating the optional package. Runtime files belong
+under /usr/lib/mozkey/ZenzRuntime and require system ownership. This is a
+development payload. Distribution review, target ABI checks, signature
+verification, package dependencies, and updating a running server still
+belong to the release pipeline.

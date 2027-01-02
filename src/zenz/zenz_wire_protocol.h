@@ -15,6 +15,9 @@ namespace zenz {
 // endpoints are local processes built for the same platform and architecture.
 // Keep the constants and field layout stable unless both endpoints are updated
 // together with a protocol version change.
+// Bounded payload accepted by the POSIX server. Reject unrepresentable
+// requests before starting a model process or sending a partial frame.
+inline constexpr uint32_t kPosixMaxPromptBytes = 8192;
 inline constexpr uint32_t kZenzWireMagic = 0x315A4E5A;  // "ZNZ1"
 inline constexpr uint16_t kZenzWireVersion = nagamochi::kDesktop ? 2 : 1;
 inline constexpr uint16_t kZenzWireKindRequest = 1;

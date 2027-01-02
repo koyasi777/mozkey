@@ -2,9 +2,21 @@ load("//:build_defs.bzl", "mozc_cc_library", "mozc_cc_test")
 
 package(default_visibility = ["//visibility:private"])
 
+# One opt-in for every user of the protocol, including the socket path.
+config_setting(
+    name = "linux_with_nagamochi",
+    constraint_values = ["@platforms//os:linux"],
+    define_values = {"mozkey_linux_nagamochi": "1"},
+    visibility = ["//gui/config_dialog:__pkg__"],
+)
+
 mozc_cc_library(
     name = "nagamochi",
     hdrs = ["nagamochi.h"],
+    defines = select({
+        ":linux_with_nagamochi": ["MOZKEY_LINUX_NAGAMOCHI"],
+        "//conditions:default": [],
+    }),
     visibility = [
         "//rewriter:__pkg__",
         "//session:__pkg__",
@@ -31,6 +43,7 @@ mozc_cc_library(
         "//zenz_scorer:__pkg__",
     ],
     deps = [
+        ":nagamochi",
         "@com_google_absl//absl/strings",
     ],
 )

@@ -18,37 +18,11 @@
 #include "zenz/zenz_unix_socket_path.h"
 #include "zenz_scorer/posix_runtime.h"
 
-#if defined(__APPLE__)
-#include "zenz_scorer/nagamochi_runtime.h"
-#elif defined(__linux__) && !defined(__ANDROID__)
-#include "zenz_scorer/linux_inference_threads.h"
-#endif
-
 namespace {
-
-constexpr int kDefaultThreads = 4;
-constexpr int kDefaultNPredict = 64;
-#if defined(__APPLE__)
-constexpr auto kDefaultContextSize = mozc::zenz_scorer::kNagamochiContextSize;
-constexpr auto kModelFileName = mozc::zenz_scorer::kNagamochiModel;
-#else
-constexpr int kDefaultContextSize = 256;
-constexpr char kModelFileName[] = "zenz-v3.2-small-Q5_K_M.gguf";
-#endif
 
 volatile std::sig_atomic_t g_shutdown_requested = 0;
 
 void HandleSignal(int) { g_shutdown_requested = 1; }
-
-std::string JoinPath(std::string_view directory, std::string_view name) {
-  if (directory.empty()) {
-    return std::string(name);
-  }
-  if (directory.back() == '/') {
-    return std::string(directory) + std::string(name);
-  }
-  return std::string(directory) + "/" + std::string(name);
-}
 
 std::string GetExecutablePath() {
 #if defined(__APPLE__)
@@ -95,31 +69,6 @@ std::string DirectoryName(std::string_view path) {
   return std::string(path.substr(0, separator));
 }
 
-mozc::zenz_scorer::PosixScorerRuntimeOptions LoadRuntimeOptions(
-    std::string_view executable_directory, std::string_view socket_path) {
-  mozc::zenz_scorer::PosixScorerRuntimeOptions options;
-  options.socket_path = std::string(socket_path);
-  options.llama_server.executable_path =
-      JoinPath(executable_directory, "llama-server");
-  options.llama_server.guard_executable_path =
-      JoinPath(executable_directory, "mozc_zenz_guard");
-  options.llama_server.model_path =
-      JoinPath(JoinPath(executable_directory, "models"), kModelFileName);
-  options.llama_server.context_size = kDefaultContextSize;
-#if defined(__linux__) && !defined(__ANDROID__)
-  options.llama_server.threads =
-      mozc::zenz_scorer::GetLinuxInferenceThreads(kDefaultThreads);
-#else
-  options.llama_server.threads = kDefaultThreads;
-  options.llama_server.additional_args = {"--parallel", "1",
-                                          "--ctx-checkpoints", "2"};
-#endif
-  // Disable the global RAM cache independently from per-request settings.
-  options.llama_server.disable_global_prompt_cache = true;
-  options.n_predict = kDefaultNPredict;
-  return options;
-}
-
 }  // namespace
 
 int main() {
@@ -131,9 +80,10 @@ int main() {
     std::cerr << "[mozc-zenz-scorer] executable_path_unavailable\n";
     return 1;
   }
-#ifdef MOZC_NAGAMOCHI_PROBE
+#if defined(MOZC_NAGAMOCHI_PROBE) || \
+    (defined(__linux__) && defined(MOZC_TEST_NAGAMOCHI))
   // The harness copies this test-only scorer into a private temporary
-  // directory.
+  // directory. Linux v2 test builds must never use the normal v1 socket.
   if (std::getenv("MOZKEY_NG3_PROBE_ISOLATED_V1") == nullptr) {
     return 2;
   }
@@ -148,7 +98,8 @@ int main() {
   }
 
   mozc::zenz_scorer::PosixScorerRuntime runtime(
-      LoadRuntimeOptions(DirectoryName(executable_path), socket_path));
+      mozc::zenz_scorer::BundledPosixRuntimeOptions(
+          DirectoryName(executable_path), socket_path));
   std::string error;
   if (!runtime.Start(&error)) {
     std::cerr << "[mozc-zenz-scorer] start failed: " << error << '\n';

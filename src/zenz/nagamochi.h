@@ -10,13 +10,20 @@
 
 namespace mozc::nagamochi {
 
-// The Linux package still uses its v1 scorer and Zenz model. The last
-// switch is for exercising the desktop code with a test-only Linux build.
+// Normal Linux builds retain v1. Keep the isolated test scorer's ng3.sock
+// independent of the experimental Linux runtime endpoint.
+#if defined(__linux__) && !defined(__ANDROID__) && \
+    defined(MOZKEY_LINUX_NAGAMOCHI)
+inline constexpr bool kLinuxRuntimeV2 = true;
+#else
+inline constexpr bool kLinuxRuntimeV2 = false;
+#endif
+
 #if defined(_WIN32) || (defined(__APPLE__) && TARGET_OS_OSX) || \
     defined(MOZC_TEST_NAGAMOCHI)
 inline constexpr bool kDesktop = true;
 #else
-inline constexpr bool kDesktop = false;
+inline constexpr bool kDesktop = kLinuxRuntimeV2;
 #endif
 
 // v2: NUL separates complete UTF-8 records in the size-delimited payload.
