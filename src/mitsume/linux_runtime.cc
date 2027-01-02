@@ -45,9 +45,13 @@ namespace {
 // Equal consecutive regions of the exact expanded Nano / packed Medium
 // files below. Generated offline only after checking the full SHA-256.
 // The package audit always uses the original full-file digest.
-constexpr std::array<std::string_view, 2> kNanoRegions = {
-    "7da19deda852393cdeb3b0e167dc7e9307e338934720b9bb592c7cf9c80efecf",
-    "590202287e5d4674406659b365068347d9f19c974703d7a10c53e2acb86ff979"};
+// Both sizes use the same four-lane ceiling. On smaller systems the team
+// shares these regions, with a full-file check on a single allowed CPU.
+constexpr std::array<std::string_view, 4> kNanoRegions = {
+    "13a87a4c843426227bea8454089758fdf879064ab91b208b09f64336e634ba45",
+    "52f6c1a6987baf1df393a339a21c3cac8b1debcb296814a4de72a86125bcccbb",
+    "d6b9f0ef9ab6736a599138b0e8b51498a3fb228e8453e7b2fc660f5b1171ef58",
+    "ac0b8a77c0665536101a40057af658ace7ff7c0e2434788c7fb7cc45b85c6742"};
 constexpr std::array<std::string_view, 4> kMediumRegions = {
     "323529de872d8673d0984230e13898e8f87eb69e72c643918c2adb9779de0c49",
     "747832e29a5ac5d943f4b4af9508e7224d498070dee2658c7e0a094a10ef8e04",
