@@ -292,12 +292,12 @@ mozc_cc_qt_library(
         "command_sequence_delegate.h",
         "command_sequence_editor_dialog.h",
         "config_dialog.h",
-        "linux_ruby_editor.h",
         "generic_table_editor.h",
         "keybinding_editor.h",
         "keybinding_editor_delegate.h",
         "keybinding_label.h",
         "keymap_editor.h",
+        "linux_ruby_editor.h",
         "reference_text_edit.h",
         "roman_table_editor.h",
         ":uic_config_dialog",
@@ -336,6 +336,7 @@ mozc_cc_qt_library(
         "//composer:key_parser",
         "//config:config_handler",
         "//config:external_dictionary_config",
+        "//config:linux_preedit",
         "//config:local_lexicon_config",
         "//config:local_lexicon_id",
         "//config:roman_table_presets",
@@ -345,14 +346,13 @@ mozc_cc_qt_library(
         "//gui/base:gui_base",
         "//gui/base:singleton_window_helper",
         "//protocol:commands_cc_proto",
-        "//config:linux_preedit",
         "//protocol:config_cc_proto",
         "//protocol:renderer_cc_proto",
         "//renderer:candidate_appearance_layout",
         "//renderer:conversion_status_indicator",
-        "//renderer/qt:qt_conversion_badge",
         "//renderer:renderer_color_theme",
         "//renderer:renderer_style_handler",
+        "//renderer/qt:qt_conversion_badge",
         "//session:keymap",
         "//session:zenz_feedback_store",
         "@com_google_absl//absl/container:btree",
@@ -367,7 +367,6 @@ mozc_cc_qt_library(
         "//zenz:linux_with_nagamochi": ["//session:nagamochi_history"],
         "//conditions:default": [],
     }) + mozc_select(
-        oss_linux = ["//mitsume:linux_runtime"],
         macos = [
             "//base:coordinates",
             "//base/mac:mac_util",
@@ -377,6 +376,7 @@ mozc_cc_qt_library(
             "//session:nagamochi_history",
             "//typing_sound:core",
         ],
+        oss_linux = ["//mitsume:linux_runtime"],
         windows = [
             "//base:coordinates",
             "//gui/base:win_util",
@@ -474,14 +474,13 @@ mozc_cc_test(
     ],
 )
 
-
 # Linux Qt reading window. Explicit offscreen test, no running IME needed.
 mozc_cc_test(
     name = "linux_ruby_editor_test",
-    target_compatible_with = ["@platforms//os:linux"],
     size = "small",
     srcs = ["linux_ruby_editor_test.cc"],
     tags = ["manual"],
+    target_compatible_with = ["@platforms//os:linux"],
     deps = [
         ":config_dialog",
         "//base:system_util",

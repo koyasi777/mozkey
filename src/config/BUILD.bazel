@@ -167,10 +167,10 @@ mozc_cc_test(
     data = ["//data/test/config:config_test_data"],
     local_defines = _MITSUME_DEFAULT,
     deps = [
-        ":linux_kana_layout",
-        ":linux_preedit",
         ":config_handler",
         ":external_dictionary_config",
+        ":linux_kana_layout",
+        ":linux_preedit",
         ":local_lexicon_config",
         "//base:clock",
         "//base:clock_mock",

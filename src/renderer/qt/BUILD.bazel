@@ -177,10 +177,13 @@ mozc_cc_qt_library(
 
 mozc_cc_qt_library(
     name = "qt_reading_layout",
-    srcs = ["qt_reading_layout.cc", "vertical_orientation.inc"],
+    srcs = [
+        "qt_reading_layout.cc",
+        "vertical_orientation.inc",
+    ],
     hdrs = ["qt_reading_layout.h"],
-    deps = ["//unix/common:japanese_break"],
     target_compatible_with = ["@platforms//os:linux"],
+    deps = ["//unix/common:japanese_break"],
 )
 
 mozc_cc_qt_library(
@@ -191,13 +194,13 @@ mozc_cc_qt_library(
         ":qt_candidate_footer",
         ":qt_candidate_placement",
         ":qt_conversion_badge",
-        "//protocol:config_cc_proto",
-        "//renderer:conversion_status_indicator",
         "//base:coordinates",
         "//client:client_interface",
         "//protocol:candidate_window_cc_proto",
         "//protocol:commands_cc_proto",
+        "//protocol:config_cc_proto",
         "//protocol:renderer_cc_proto",
+        "//renderer:conversion_status_indicator",
         "//renderer:renderer_style_handler",
         "//renderer:window_effect_util",
         "//renderer:window_util",
@@ -233,15 +236,15 @@ mozc_cc_qt_binary(
     tags = ["manual"],
     target_compatible_with = ["@platforms//os:linux"],
     deps = [
+        ":qt_reading_layout",
         ":qt_window_manager",
         "//base:system_util",
         "//config:config_handler",
+        "//protocol:candidate_window_cc_proto",
+        "//protocol:config_cc_proto",
+        "//protocol:renderer_cc_proto",
         "//renderer:renderer_style_config",
         "//renderer:renderer_style_handler",
-        ":qt_reading_layout",
-        "//protocol:config_cc_proto",
-        "//protocol:candidate_window_cc_proto",
-        "//protocol:renderer_cc_proto",
         "//unix/common:candidate_click",
         "@com_google_absl//absl/log:check",
     ],

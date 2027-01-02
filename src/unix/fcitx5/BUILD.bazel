@@ -20,15 +20,15 @@ mozc_cc_library(
         "//base:const",
         "//base/strings:unicode",
         "//client:client_interface",
-        "//protocol:candidate_window_cc_proto",
-        "//protocol:commands_cc_proto",
         "//config:linux_kana_layout",
         "//config:linux_preedit",
+        "//protocol:candidate_window_cc_proto",
+        "//protocol:commands_cc_proto",
         "//protocol:config_cc_proto",
         "//unix/common:output_util",
         "//unix/common:surrounding_text",
         "//unix/ibus:key_event_handler",
-        "@fcitx5//:fcitx5",
+        "@fcitx5",
     ],
 )
 
@@ -54,7 +54,7 @@ mozc_cc_binary(
         "//config:config_handler",
         "//config:linux_kana_layout",
         "//protocol:commands_cc_proto",
-        "@fcitx5//:fcitx5",
+        "@fcitx5",
     ],
 )
 
@@ -69,7 +69,7 @@ mozc_cc_test(
         "//client:client_mock",
         "//protocol:commands_cc_proto",
         "//testing:gunit_main",
-        "@fcitx5//:fcitx5",
+        "@fcitx5",
     ],
 )
 
@@ -83,6 +83,6 @@ mozc_cc_test(
         ":bridge",
         "//protocol:commands_cc_proto",
         "//testing:gunit_main",
-        "@fcitx5//:fcitx5",
+        "@fcitx5",
     ],
 )

@@ -179,7 +179,10 @@ mozc_cc_library(
         ":posix_server",
         "//zenz:wire_protocol",
     ] + select({
-        "@platforms//os:linux": [":linux_inference_binary", ":linux_inference_threads"],
+        "@platforms//os:linux": [
+            ":linux_inference_binary",
+            ":linux_inference_threads",
+        ],
         "//conditions:default": [],
     }),
 )
